@@ -5,6 +5,8 @@ import {
   createTeammates,
   planTeammates,
   replayTeammates,
+  resolveMember,
+  teammateCapacity,
   transitionTeammates,
 } from '@ih-neo/teammates'
 import { featureJournal } from './feature-journal.mjs'
@@ -281,12 +283,12 @@ function restoreEvents(initial, rows, decode) {
     if (!isRecord(event)) throw invalidLedger()
     const keys = Reflect.ownKeys(event)
     if (
-      keys.length !== EVENT_KEYS.length ||
+      keys.length !== EVENT_KEYS.length + Number(Object.hasOwn(event, 'maxActiveSubagents')) ||
       !EVENT_KEYS.every((key) => Object.hasOwn(event, key)) ||
       (Object.getPrototypeOf(event) !== Object.prototype && Object.getPrototypeOf(event) !== null)
     )
       throw invalidLedger()
-    const next = transitionTeammates(state, event.actor, event.command)
+    const next = transitionTeammates(state, event.actor, event.command, event.maxActiveSubagents)
     if (next.kind !== 'applied' || next.event.seq !== index + 1 || !isDeepStrictEqual(next.event, event))
       throw invalidLedger()
     state = next.state
@@ -378,7 +380,7 @@ function duplicateEvent(initial, events, actorInput, commandInput) {
   let prefix, next
   try {
     prefix = replayTeammates(initial, events.slice(0, expected))
-    next = transitionTeammates(prefix, actorInput, commandInput)
+    next = transitionTeammates(prefix, actorInput, commandInput, event.maxActiveSubagents)
   } catch {
     return undefined
   }
@@ -406,6 +408,18 @@ export function createTeammatesLedger(storage, root, options) {
   if (stateRoot !== undefined && (typeof stateRoot !== 'string' || stateRoot.length === 0))
     throw new TypeError('teammates ledger stateRoot must be a non-empty string when supplied.')
   const initial = createTeammates(config)
+  // The live setting is deliberately outside both immutable journal headers.
+  // New admissions retain any non-default limit on the exact event it governed.
+  const configured = options.maxActiveSubagents
+  if (typeof configured !== 'function') teammateCapacity(initial, configured)
+  async function capacity(state) {
+    if (typeof configured !== 'function') return teammateCapacity(state, configured)
+    try {
+      const limit = await configured()
+      if (limit !== undefined) return teammateCapacity(state, limit)
+    } catch { /* An unverified preference cannot grant new work. */ }
+    throw localFailure('TEAMMATE_CAPACITY_UNAVAILABLE', 'Cannot verify the active subagent limit. Check the team settings.')
+  }
   const effectiveConfig = deepFreeze({
     teamId: initial.teamId,
     rootId: initial.rootId,
@@ -450,7 +464,7 @@ export function createTeammatesLedger(storage, root, options) {
    */
   async function apply(actorInput, commandInput) {
     let outcome
-    await eventLog.change((rows, decode) => {
+    await eventLog.change(async (rows, decode) => {
       const { state, events: appliedEvents } = restoreEvents(initial, rows, decode)
       const duplicate = duplicateEvent(initial, appliedEvents, actorInput, commandInput)
       if (duplicate) {
@@ -463,12 +477,21 @@ export function createTeammatesLedger(storage, root, options) {
         })
         return undefined
       }
-      const next = transitionTeammates(state, actorInput, commandInput)
+      // Sample while holding the writer. A turn with a committed wake
+      // already owns a slot and must settle even if settings are unavailable.
+      const target = commandInput?.type === 'send'
+        ? resolveMember(state, commandInput.target)
+        : commandInput?.type === 'turn-started' && state.members.find(m => m.id === commandInput.memberId)
+      const needsLimit = commandInput?.type === 'spawn' || (target && target.id !== state.rootId &&
+        (target.status === 'idle' || target.status === 'offline') && !target.recovery && !target.wakeId)
+      const limit = needsLimit && configured !== undefined ? (await capacity(state)).limit : undefined
+      const next = transitionTeammates(state, actorInput, commandInput, limit)
       if (next.kind === 'rejected') {
         outcome = deepFreeze({
           status: 'rejected',
           code: next.code,
           reason: next.reason,
+          ...(next.capacity && { capacity: next.capacity }),
           state,
           effects: planTeammates(state),
           revision: state.revision,
@@ -562,6 +585,7 @@ export function createTeammatesLedger(storage, root, options) {
     initial,
     read,
     apply,
+    capacity,
     readDispatches,
     claimDispatch,
     finishDispatch,

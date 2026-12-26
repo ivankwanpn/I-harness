@@ -204,8 +204,14 @@ async function pruneOutputRuns(outputDir) {
   }
 }
 
-function delay(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function closedWithin(closed, graceMs) {
+  return new Promise(resolve => {
+    const deadline = setTimeout(() => resolve(false), graceMs)
+    closed.then(() => {
+      clearTimeout(deadline)
+      resolve(true)
+    })
+  })
 }
 
 async function terminateTree(child, platform, closed, graceMs) {
@@ -244,7 +250,7 @@ async function terminateTree(child, platform, closed, graceMs) {
     if (!accepted) {
       try { child.kill('SIGKILL') } catch {}
     }
-    const closedInTime = await Promise.race([closed.then(() => true), delay(graceMs).then(() => false)])
+    const closedInTime = await closedWithin(closed, graceMs)
     return accepted && closedInTime
   }
   const signalGroup = (signal) => {
@@ -257,10 +263,10 @@ async function terminateTree(child, platform, closed, graceMs) {
     }
   }
   signalGroup('SIGTERM')
-  let closedInTime = await Promise.race([closed.then(() => true), delay(graceMs).then(() => false)])
+  let closedInTime = await closedWithin(closed, graceMs)
   if (!closedInTime) {
     signalGroup('SIGKILL')
-    closedInTime = await Promise.race([closed.then(() => true), delay(graceMs).then(() => false)])
+    closedInTime = await closedWithin(closed, graceMs)
   }
   return closedInTime
 }
@@ -310,10 +316,14 @@ export async function runManagedCommand(args, options) {
   if (platform === 'win32') {
     const systemRoot = Object.entries(base).find(([key]) => key.toUpperCase() === 'SYSTEMROOT')?.[1] || 'C:\\Windows'
     executable = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    // Preserve native exit codes and PowerShell cmdlet failures ($?). A plain
-    // 'exit $LASTEXITCODE' would turn an unset native code after Write-Error into 0.
-    const epilogue = '\nif (-not $?) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 1 }; if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 0'
-    shellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);', request.command + epilogue]
+    shellArgs = [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      '$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);',
+      request.command,
+      // -Command collapses native failures to 1. Check the last pipeline
+      // first, since a successful cmdlet leaves an older LASTEXITCODE intact.
+      '\nif ($?) { exit 0 }\nif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nexit 1',
+    ]
   } else {
     executable = '/bin/sh'
     shellArgs = ['-c', request.command]

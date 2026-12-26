@@ -28,7 +28,7 @@ async function runReview(edit) {
       if (!tools.some((t) => t.name === review)) {
         yield {
           type: 'tool_call',
-          call: { id: 'menu', name: 'find_tools', args: { names: [review, 'read_session_goal'] } },
+          call: { id: 'menu', name: 'tool_search', args: { names: [review, 'read_session_goal'] } },
         }
       } else {
         yield {
@@ -102,7 +102,7 @@ async function runReview(edit) {
         await once(ctx.signal, 'abort')
         return 'deny'
       }
-      return ['find_tools', review].includes(call.name) ? 'allow' : 'deny'
+      return ['tool_search', review].includes(call.name) ? 'allow' : 'deny'
     },
   })
   onTestFinished(() => actor.close())

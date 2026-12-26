@@ -56,7 +56,7 @@ it('runs once in the bound workspace and returns the shell exit code and separat
   expect(validate).toHaveBeenCalledTimes(1)
   expect(spawn).toHaveBeenCalledTimes(1)
   const [, argv, options] = spawn.mock.calls[0]
-  expect(argv.at(-1)).toBe(command)
+  expect(argv.at(windows ? -2 : -1)).toBe(command)
   expect(options.cwd).toBe(workspace)
   expect(options.shell).toBe(false)
   expect(options.windowsHide).toBe(true)
@@ -72,6 +72,26 @@ it('runs once in the bound workspace and returns the shell exit code and separat
   expect(failed.outcomeUnknown).toBeUndefined()
   expect(JSON.parse(failed.content).exitCode).toBe(7)
 })
+
+it.skipIf(!windows)('reports the final PowerShell command status and preserves native failures', async () => {
+  const { runner, signal } = await fixture()
+  vi.stubEnv('PATH', path.dirname(process.execPath) + path.delimiter + process.env.PATH)
+  for (const [command, expected] of [
+    ['cmd /c exit 7', 7],
+    ['node -e "process.exit(3)" # final call', 3],
+    ["cmd /c exit 7; Write-Output '已處理 🌱'", 0],
+    ["Write-Error 'cmdlet failed'", 1],
+    ["throw 'terminating failure'", 1],
+    ['cmd /c exit 7; exit 11', 11],
+  ]) {
+    const result = await runner.run({ command }, signal, allow)
+    expect(result.errorCode, command).toBe(expected === 0 ? undefined : 'COMMAND_FAILED')
+    const output = JSON.parse(result.content)
+    expect(output.exitCode, command).toBe(expected)
+    if (expected === 0) expect(output.stdout.trim()).toBe('已處理 🌱')
+    if (expected === 1) expect(output.stderr).toContain('fail')
+  }
+}, 20000)
 
 it('retains system paths, closes stdin and excludes even locale-prefixed auth variables', async () => {
   const { runner, signal } = await fixture()
@@ -146,25 +166,24 @@ it('rejects invalid requests and requires a synchronous true grant immediately b
   await expect(stat(path.join(workspace, 'marker'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('ignores timeoutMs for background requests and starts no timer, while foreground still validates it', async () => {
-  const { runner, signal } = await fixture()
-  // Background starts accept any timeoutMs value and ignore it completely.
-  for (const timeoutMs of [0, 600_001, -1, 1.5, 'soon', null]) {
+it.each([0, 600_001, -1, 1.5, 'soon', null])(
+  'ignores timeoutMs %j in the background and rejects it in the foreground', async timeoutMs => {
+    const { runner, signal } = await fixture()
     const handle = await runner.start({ command: write, run_in_background: true, timeoutMs }, signal, allow)
     const result = await handle.done
     expect(result.errorCode).toBeUndefined()
     expect(JSON.parse(result.content)).toMatchObject({ exitCode: 0 })
-  }
-  // Even a 1ms foreground-wait value must not arm a timer for a background run.
+    const failure = await runner.run({ command: write, timeoutMs }, signal, allow)
+    expect(failure.errorCode).toBe('COMMAND_REQUEST_INVALID')
+  },
+)
+
+it('does not arm a 1ms foreground timer for a background run', async () => {
+  const { runner, signal } = await fixture()
   const wait = windows ? 'Start-Sleep -Milliseconds 150' : 'sleep 0.15'
   const result = await runner.run({ command: wait, run_in_background: true, timeoutMs: 1 }, signal, allow)
   expect(result.errorCode).toBeUndefined()
   expect(JSON.parse(result.content)).toMatchObject({ exitCode: 0 })
-  // Foreground validation is unchanged.
-  for (const timeoutMs of [0, 600_001, -1, 1.5, 'soon', null]) {
-    const failure = await runner.run({ command: write, timeoutMs }, signal, allow)
-    expect(failure.errorCode).toBe('COMMAND_REQUEST_INVALID')
-  }
 })
 
 it('handles a failed launch before any pipes exist without exposing the host error', async () => {

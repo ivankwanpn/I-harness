@@ -125,6 +125,8 @@ const desktopRequestKinds = Object.freeze([
   'settings/reviewer',
   'settings/role-models',
   'settings/save-role-model',
+  'settings/subagent-capacity',
+  'settings/save-subagent-capacity',
   'settings/save-reviewer',
   'approval/revoke',
   'question/answer',

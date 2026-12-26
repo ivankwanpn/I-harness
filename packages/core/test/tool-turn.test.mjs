@@ -186,7 +186,7 @@ it('exposes a discovered tool only on the next model step and resets selection f
       if (last.role === 'user')
         return {
           type: 'tools',
-          calls: [call('select', 'tool', 'find_tools'), call('early', 'tool', 'selected_tool')],
+          calls: [call('select', 'tool', 'tool_search'), call('early', 'tool', 'selected_tool')],
         }
       if (last.callId === 'early') return { type: 'tools', calls: [call('allowed', 'tool', 'selected_tool')] }
       emit(last.content)
@@ -198,7 +198,7 @@ it('exposes a discovered tool only on the next model step and resets selection f
       let next = []
       return {
         tool: {
-          definition: { ...def, name: 'find_tools' },
+          definition: { ...def, name: 'tool_search' },
           execute: () => {
             next = [hidden]
             return { content: 'found' }
@@ -222,10 +222,10 @@ it('exposes a discovered tool only on the next model step and resets selection f
       j.data.find((r) => r.fact.type === 'tool/result' && r.fact.callId === 'early').fact.errorCode,
     ).toBe('TOOL_UNAVAILABLE')
     expect(observed).toEqual([
-      ['first', ['find_tools']],
-      ['first', ['find_tools', 'selected_tool']],
-      ['first', ['find_tools', 'selected_tool']],
-      ['second', ['find_tools']],
+      ['first', ['tool_search']],
+      ['first', ['tool_search', 'selected_tool']],
+      ['first', ['tool_search', 'selected_tool']],
+      ['second', ['tool_search']],
     ])
   } finally {
     await s.close()

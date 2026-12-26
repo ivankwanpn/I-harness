@@ -3,11 +3,10 @@
  *
  * Isolation model:
  * - The guest runs inside QuickJS-ng compiled to WebAssembly (RELEASE_SYNC).
- * - The guest global has ONLY ECMAScript intrinsics. No host object, proxy,
- *   path, secret or function from Node is ever installed on it.
- * - One host function (sendCall) is passed directly to the generated SDK
- *   factory and never published as a global. It cannot be reached by guest code
- *   except through the generated tools.* closures.
+ * - Guest timer functions are created inside QuickJS. Only numeric timer ids
+ *   cross back to the guest. No Node object or API is installed on its global.
+ * - Private bridges are passed directly to the SDK and timer factories.
+ *   Guest code only uses them through their QuickJS closures.
  * - Guest -> host frames are validated and canonically encoded here, then
  *   re-validated by the parent supervisor and the protocol broker.
  * - Host -> guest replies arrive from the parent as validated PTC frames,
@@ -42,6 +41,7 @@ import { parseDeadlineEnvelope, parseFrameEnvelope, parseInitData, type QuickJsI
 
 const MAX_JOBS_PER_BATCH = 10_000
 const MAX_ERROR_MESSAGE_LENGTH = 1024
+const MAX_PENDING_TIMERS = 256
 
 interface WorkerState {
   disposed: boolean
@@ -70,6 +70,81 @@ const state: WorkerState = { disposed: false, outcomeSent: false, interruptReaso
 let revoked = false
 let driver: QuickJSHandle | null = null
 let savedNames: readonly string[] = []
+
+// Keep callbacks and their arguments in the guest heap. The worker holds one
+// handle per live timer and never exposes the host's timer object to QuickJS.
+const timers = new Map<number, { callback: QuickJSHandle; timer: ReturnType<typeof setTimeout> }>()
+let nextTimerId = 0
+
+function dropTimer(id: number): void {
+  const entry = timers.get(id)
+  if (!entry) return
+  timers.delete(id)
+  clearTimeout(entry.timer)
+  safeDisposeHandle(entry.callback)
+}
+
+function clearTimers(): void {
+  for (const id of timers.keys()) dropTimer(id)
+}
+
+function fireTimer(owner: string, id: number, repeat: boolean): void {
+  const entry = timers.get(id)
+  if (!entry || init?.runId !== owner || !context || state.disposed || state.outcomeSent || revoked) return
+  // A callback can cancel its own interval. Retain its handle through the call.
+  const callback = entry.callback.dup()
+  if (!repeat) dropTimer(id)
+  try {
+    const result = context.callFunction(callback, context.undefined)
+    safeDisposeHandle(callback)
+    if (result.error) {
+      const message = describeGuestError(result.error)
+      safeDisposeHandle(result.error)
+      failFromErrorText(message, 'guest-error')
+      return
+    }
+    safeDisposeHandle(result.value)
+    pump()
+  } catch {
+    safeDisposeHandle(callback)
+    sendFail('runtime-error', 'The guest timer could not run.')
+  }
+}
+
+function installTimers(ctx: QuickJSContext): void {
+  const factory = ctx.unwrapResult(ctx.evalCode(`((schedule, cancel) => {
+    const register = repeat => (fn, delay = 0, ...args) => {
+      if (typeof fn !== "function") throw new TypeError("Expected a timer callback")
+      return schedule(() => fn(...args), +delay, repeat)
+    }
+    const clear = id => { if (typeof id === "number") cancel(id) }
+    Object.defineProperties(globalThis, {
+      setTimeout: {value: register(0)}, clearTimeout: {value: clear},
+      setInterval: {value: register(1)}, clearInterval: {value: clear}
+    })
+  })`, 'ptc-timers.js', { type: 'global' }))
+  const schedule = ctx.newFunction('schedule', (fn, delay, interval) => {
+    const owner = init?.runId
+    if (!owner || state.outcomeSent || revoked) throw Error('The PTC run is closed.')
+    if (timers.size >= MAX_PENDING_TIMERS) throw Error('Too many pending timers.')
+    const ms = ctx.getNumber(delay)
+    if (!Number.isFinite(ms) || ms > 0x7fffffff) throw Error('Invalid timer delay.')
+    const id = ++nextTimerId
+    const repeat = ctx.getNumber(interval) === 1
+    const fire = () => fireTimer(owner, id, repeat)
+    const timeout = Math.max(1, Math.trunc(ms))
+    timers.set(id, { callback: fn.dup(), timer: repeat ? setInterval(fire, timeout) : setTimeout(fire, timeout) })
+    return ctx.newNumber(id)
+  })
+  const cancel = ctx.newFunction('cancel', id => dropTimer(ctx.getNumber(id)))
+  try {
+    ctx.unwrapResult(ctx.callFunction(factory, ctx.undefined, schedule, cancel)).dispose()
+  } finally {
+    factory.dispose()
+    schedule.dispose()
+    cancel.dispose()
+  }
+}
 
 function safeDisposeHandle(handle: QuickJSHandle | null | undefined): void {
   if (handle === null || handle === undefined) return
@@ -133,6 +208,7 @@ function postGuestFrame(frame: PtcGuestToHostFrame, wire?: string): boolean {
 function disposeQuickJs(): void {
   if (state.disposed) return
   state.disposed = true
+  clearTimers()
   for (const deferred of pendingCalls.values()) {
     try {
       deferred.dispose()
@@ -205,6 +281,7 @@ function sendFail(code: string, rawMessage: unknown, fallback = 'Guest execution
 function sendComplete(wire: string): void {
   if (state.outcomeSent) return
   state.outcomeSent = true
+  clearTimers()
   // Never carry an outstanding call or a pending microtask into a different
   // admission. A clean scope keeps only its guest VM and captured bindings.
   const keep = init?.language === 'scoped-typescript' && driver && !revoked &&
@@ -405,6 +482,7 @@ function finishFulfilled(valueHandle: QuickJSHandle): void {
     return
   }
   let value: PtcJsonValue | null = null
+  let failure: [code: string, message: string] | undefined
   try {
     if (currentContext.typeof(valueHandle) !== 'undefined') {
       const stringified = currentContext.callFunction(jsonStringify, currentContext.undefined, valueHandle)
@@ -412,25 +490,25 @@ function finishFulfilled(valueHandle: QuickJSHandle): void {
       if (stringifyError !== undefined) {
         const message = describeGuestError(stringifyError)
         safeDisposeHandle(stringifyError)
-        sendFail('invalid-result', `The guest result is not JSON-serializable: ${message}`)
+        failure = ['invalid-result', `The guest result is not JSON-serializable: ${message}`]
         return
       }
       const stringHandle = stringified.value as QuickJSHandle
       try {
         if (currentContext.typeof(stringHandle) !== 'string') {
-          sendFail('invalid-result', 'The guest result is not JSON-serializable.')
+          failure = ['invalid-result', 'The guest result is not JSON-serializable.']
           return
         }
         const text = currentContext.getString(stringHandle)
         const byteLength = Buffer.byteLength(text, 'utf8')
         if (byteLength > limits.maxOutputBytes) {
-          sendFail('output-limit', 'The guest result exceeds the configured maxOutputBytes.')
+          failure = ['output-limit', 'The guest result exceeds the configured maxOutputBytes.']
           return
         }
         try {
           value = JSON.parse(text) as PtcJsonValue
         } catch {
-          sendFail('invalid-result', 'The guest result is not valid JSON.')
+          failure = ['invalid-result', 'The guest result is not valid JSON.']
           return
         }
       } finally {
@@ -439,6 +517,8 @@ function finishFulfilled(valueHandle: QuickJSHandle): void {
     }
   } finally {
     safeDisposeHandle(valueHandle)
+    // sendFail disposes the VM. Release both local handles before teardown.
+    if (failure) sendFail(...failure)
   }
   if (state.disposed || state.outcomeSent || limits === null) return
   const candidate = { protocol: 1 as const, type: 'complete' as const, value }
@@ -554,6 +634,7 @@ function receiveHostFrame(frame: PtcHostToGuestFrame): void {
   }
   if (frame.type === 'revoke') {
     revoked = true
+    clearTimers()
     for (const [callId, deferred] of pendingCalls) {
       pendingCalls.delete(callId)
       rejectDeferred(deferred, 'run-closed', 'The host revoked this run.')
@@ -614,6 +695,7 @@ async function runGuest(parsedInit: QuickJsInitData): Promise<void> {
       runtime.setMemoryLimit(parsedInit.worker.memoryLimitBytes)
       runtime.setMaxStackSize(parsedInit.worker.maxStackSizeBytes)
       context = runtime.newContext()
+      installTimers(context)
       const jsonObject = context.getProp(context.global, 'JSON')
       try {
         jsonParse = context.getProp(jsonObject, 'parse')

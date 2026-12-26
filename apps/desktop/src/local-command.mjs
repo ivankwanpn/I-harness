@@ -352,6 +352,9 @@ export async function openLocalRunner({ workspace, directoryId }) {
           '$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);',
           ...(admission ? [admission.windowsPrelude] : []),
           command,
+          // -Command collapses native failures to 1. Check the last pipeline
+          // first, since a successful cmdlet leaves an older LASTEXITCODE intact.
+          '\nif ($?) { exit 0 }\nif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\nexit 1',
         ]
       : ['-c', '--', command]
     const options = {

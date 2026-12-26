@@ -45,6 +45,8 @@ export function teammateReport(text) {
   if (typeof text !== 'string') return ''
   try {
     const report = JSON.parse(text)
+    if (report?.kind === 'progress' && typeof report.message === 'string' && typeof report.name === 'string')
+      return report.name + ' · ' + report.message
     const status = turnLabels.get(report?.status)
     if (status) {
       const answer = (typeof report.answer === 'string' && report.answer) ||

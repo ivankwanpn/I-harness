@@ -11,6 +11,7 @@ import {
   pendingMessages,
   planTeammates,
   resolveMember,
+  teammateCapacity,
   transitionTeammates,
   waitMessages,
 } from '@ih-neo/teammates'
@@ -242,6 +243,55 @@ describe('spawn acceptance, launch and initial brief', () => {
 })
 
 describe('spawn policy, capacity, names, roles and bounds', () => {
+  it('charges a child across admission, queued mail and interruption until its last turn settles', () => {
+    const h = driver({ limits: { ...DEFAULT_LIMITS, maxMembers: 1 } })
+    const usage = () => teammateCapacity(h.state)
+    h.startTurn('root', 'parent')
+    expect(usage()).toEqual({ active: 0, limit: 1 })
+    h.spawnLaunched('idle', 'reviewer')
+    h.apply(HOST, { type: 'member-offline', memberId: h.member('idle').id })
+    h.spawn('alpha', 'reviewer', { brief: 'Inspect.' })
+    expect(usage().active).toBe(1)
+    h.launch('alpha', 'session-alpha')
+    const alpha = h.member('alpha')
+    expect(alpha.status).toBe('idle')
+    expect(usage().active).toBe(1)
+    const wake = { type: 'send', target: { kind: 'name', name: 'idle' }, messageId: 'wake', body: 'Inspect.' }
+    h.reject(rootActor, wake, 'capacity')
+    h.reject(HOST, { type: 'turn-started', memberId: h.member('idle').id, turnId: 'other' }, 'capacity')
+    h.startTurn(alpha.id, 'first')
+    h.ack(h.state.messages[0].id, alpha.id, 'first-input', 'first')
+    h.send('root', byName, 'Follow up.', 'followup')
+    h.apply(rootActor, { type: 'interrupt', target: byName, requestId: 'stop' })
+    h.reject(rootActor, wake, 'capacity')
+    h.apply(HOST, { type: 'interrupt-result', requestId: 'stop', outcome: 'interrupted' })
+    expect(usage().active).toBe(1)
+    h.reject(rootActor, wake, 'capacity')
+    h.startTurn('alpha', 'again')
+    h.ack('followup', alpha.id, 'next-input', 'again')
+    h.finishTurn('alpha', 'again', 'turn-stopped')
+    expect(usage().active).toBe(0)
+    h.apply(rootActor, wake)
+    expect(usage().active).toBe(1)
+    expect(h.replay()).toEqual(h.state)
+  })
+
+  it('retains an uncertain slot until operator disposition without ever reactivating that child', () => {
+    const h = driver({ limits: { ...DEFAULT_LIMITS, maxMembers: 1 } })
+    const { member } = h.spawnLaunched('alpha')
+    h.startTurn('alpha', 'first')
+    h.apply(HOST, { type: 'recover-quarantine', memberId: member.id, code: 'orphan-running' })
+    expect(teammateCapacity(h.state).active).toBe(1)
+    h.apply(HOST, { type: 'operator-abandon-quarantine', memberId: member.id, code: 'orphan-running',
+      turnId: 'first', operatorId: 'operator', reason: 'Checked the original work.' })
+    expect(teammateCapacity(h.state).active).toBe(0)
+    h.spawn('beta')
+    h.reject(rootActor, { type: 'send', target: byName, messageId: 'late', body: 'Run again' }, 'target-quarantined')
+    h.finishTurn('alpha', 'first')
+    expect(teammateCapacity(h.state).active).toBe(1)
+    expect(h.replay()).toEqual(h.state)
+  })
+
   it('rejects malformed, reserved, role-escalating and over-bound spawns without changing state', () => {
     const limits = {
       ...DEFAULT_LIMITS,
@@ -285,8 +335,8 @@ describe('spawn policy, capacity, names, roles and bounds', () => {
     expect(h.reopen()).toEqual(createInitial({ limits }))
   })
 
-  it('counts the lead in maxMembers, frees capacity on dispose and keeps active names unique', () => {
-    const h = driver({ limits: { ...DEFAULT_LIMITS, maxMembers: 3 } })
+  it('reserves accepted children, frees capacity on dispose and keeps active names unique', () => {
+    const h = driver({ limits: { ...DEFAULT_LIMITS, maxMembers: 2 } })
     const a = h.spawn('alpha', 'architect')
     const b = h.spawn('beta', 'reviewer')
     expect(h.state.members.filter((m) => m.status !== 'dead')).toHaveLength(3)
@@ -371,14 +421,15 @@ describe('spawn policy, capacity, names, roles and bounds', () => {
     expect(() => createTeammates({ ...DEFAULT_OPTIONS, teamId: 'bad team' })).toThrow(TypeError)
     expect(() => createTeammates({ ...DEFAULT_OPTIONS, extra: true })).toThrow(TypeError)
     expect(() => createTeammates({ ...DEFAULT_OPTIONS, limits: { ...DEFAULT_LIMITS, maxMembers: 1 } })).not.toThrow()
-    // maxMembers: 1 allows only the lead.
+    // The lead does not consume the only child slot.
     const singleton = driver({ limits: { ...DEFAULT_LIMITS, maxMembers: 1 } })
+    singleton.spawn('first', 'architect')
     singleton.reject(rootActor, {
       type: 'spawn', operationId: 'op-one', name: 'alpha', role: 'architect', description: 'work', kind: 'fresh',
     }, 'capacity')
   })
 
-  it('accepts values exactly at each bound and defaults to eight non-dead members including the lead', () => {
+  it('accepts values exactly at each bound and defaults to eight simultaneous children', () => {
     const limits = {
       maxMembers: 2,
       maxNameChars: 8,
@@ -412,7 +463,7 @@ describe('spawn policy, capacity, names, roles and bounds', () => {
       availableCapabilities: ALL_CAPABILITIES,
     })
     expect(state.limits).toEqual(TEAMMATES_DEFAULT_LIMITS)
-    for (let index = 0; index < 7; index++) {
+    for (let index = 0; index < 8; index++) {
       const result = transitionTeammates(state, rootActor, {
         type: 'spawn',
         expectedRevision: state.revision,
@@ -425,7 +476,7 @@ describe('spawn policy, capacity, names, roles and bounds', () => {
       expect(result.kind).toBe('applied')
       state = result.state
     }
-    expect(state.members).toHaveLength(8)
+    expect(state.members).toHaveLength(9)
     const overflow = transitionTeammates(state, rootActor, {
       type: 'spawn',
       expectedRevision: state.revision,

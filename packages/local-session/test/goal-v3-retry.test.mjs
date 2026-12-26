@@ -141,7 +141,7 @@ it.each(['finish', 'retry'])('counts earlier tool steps without interrupting a n
         if (!calls.length) {
           calls.push('tool')
           yield { type: 'usage', usage: usage(first) }
-          yield { type: 'tool_call', call: { id: 'lookup', name: 'find_tools', args: { names: ['read_file'] } } }
+          yield { type: 'tool_call', call: { id: 'lookup', name: 'tool_search', args: { names: ['read_file'] } } }
         } else {
           calls.push('next')
           yield { type: 'usage', usage: usage(5) }

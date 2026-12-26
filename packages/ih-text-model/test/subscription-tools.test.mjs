@@ -19,7 +19,7 @@ const readFile = {
   },
 }
 const findTools = {
-  name: 'find_tools',
+  name: 'tool_search',
   description: 'Search by topic or select names',
   inputSchema: {
     type: 'object',
@@ -114,7 +114,7 @@ it.each([false, true])('projects the shared tool definitions (prepared=%s)', asy
   }
 })
 
-it.each([false, true])('restores read_file and find_tools arguments (prepared=%s)', async (prepared) => {
+it.each([false, true])('restores read_file and tool_search arguments (prepared=%s)', async (prepared) => {
   const version = 'a'.repeat(64)
   const { received } = await exchange(
     [readFile, findTools],
@@ -130,8 +130,8 @@ it.each([false, true])('restores read_file and find_tools arguments (prepared=%s
         name: 'read_file',
         args: { path: 'fixture.txt', offset: null, maxBytes: null, version: '', inline: null },
       },
-      { id: 'topic', name: 'find_tools', args: { query: '', names: null, offset: 0 } },
-      { id: 'exact', name: 'find_tools', args: { query: null, names: ['list_tasks'], offset: null } },
+      { id: 'topic', name: 'tool_search', args: { query: '', names: null, offset: 0 } },
+      { id: 'exact', name: 'tool_search', args: { query: null, names: ['list_tasks'], offset: null } },
     ],
     { prepared },
   )
@@ -139,8 +139,8 @@ it.each([false, true])('restores read_file and find_tools arguments (prepared=%s
     { id: 'first', name: 'read_file', args: { path: 'fixture.txt', offset: 0, inline: false } },
     { id: 'next', name: 'read_file', args: { path: 'fixture.txt', offset: 16, maxBytes: 8, version } },
     { id: 'empty', name: 'read_file', args: { path: 'fixture.txt', version: '' } },
-    { id: 'topic', name: 'find_tools', args: { query: '', offset: 0 } },
-    { id: 'exact', name: 'find_tools', args: { names: ['list_tasks'] } },
+    { id: 'topic', name: 'tool_search', args: { query: '', offset: 0 } },
+    { id: 'exact', name: 'tool_search', args: { names: ['list_tasks'] } },
   ])
 })
 

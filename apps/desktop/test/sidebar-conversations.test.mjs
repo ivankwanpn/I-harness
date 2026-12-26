@@ -1,13 +1,14 @@
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { startLocalModels } from '@ih-neo/test-support'
+import { toolContextJournalHeader, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { mkdir, mkdtempDisposable } from 'node:fs/promises'
 import path from 'node:path'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
 import { projectNavigation } from '../src/project-navigation.mjs'
-import { conversationPage } from '../src/conversation-reference.mjs'
+import { conversationPage, readConversationPage } from '../src/conversation-reference.mjs'
 
-async function workspaces(emit = () => {}) {
+async function workspaces(emit = () => {}, mobileAnswer) {
   const scratch = await mkdtempDisposable(
     path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'sidebar-rows-'),
   )
@@ -25,7 +26,7 @@ async function workspaces(emit = () => {}) {
       const loc = ws.location(sessionId, { workspaceEdits: true })
       const model = {
         async generate(_req, emit) {
-          emit('Answer for ' + who)
+          emit(who === 'mobile' && mobileAnswer ? mobileAnswer : 'Answer for ' + who)
           return { type: 'end' }
         },
       }
@@ -133,6 +134,90 @@ it('references only visible text, in source order, inside the page limit', () =>
   expect(before.messages.map((m) => m.text)).toEqual(['old', '新'.repeat(3753)])
   expect(() => conversationPage(history, { cursor: '24' })).toThrow()
 })
+
+it.each([false, true])('references only applied user steering across page boundaries (legacy %s)', legacy => {
+  const sessionId = 'source'
+  const origin = kind => legacy ? {} : { origin: kind === 'human' ? { kind } : { kind, purpose: 'teammate' } }
+  const turn = { inputId: 'main', start: 2 }
+  const steer = (steerId, kind) => ({ type: 'steer/admitted', ...turn, steerId, text: steerId, ...origin(kind) })
+  const report = legacy ? 'team-report:result' : 'notice'
+  const facts = [
+    { type: 'input/admitted', inputId: 'main', text: 'first', ...origin('human') },
+    { type: 'turn/start', inputId: 'main' },
+    steer('visible', 'human'),
+    steer(report, 'host'),
+    steer('cancelled', 'human'),
+    { type: 'steer/cancelled', ...turn, steerId: 'cancelled' },
+    { type: 'steer/applied', ...turn, after: turn.start, steerIds: ['visible', report] },
+    steer('pending', 'human'),
+    { type: 'input/admitted', inputId: 'next', text: 'queued', ...origin('human') },
+    { type: 'input/admitted', inputId: 'discard', text: 'not sent', ...origin('human') },
+    { type: 'input/cancelled', inputId: 'discard' },
+  ]
+  const log = {
+    sessionId, open: true,
+    header: () => (legacy ? toolContextJournalHeader : turnOriginJournalHeader)(sessionId),
+    records: () => [
+      { seq: 1, digest: 'a'.repeat(64), entries: [], ops: [{ kind: 'header' }] },
+      ...facts.map((neoTextFact, i) => ({
+        seq: i + 2, digest: String(i + 1).padStart(64, '0'), entries: [],
+        ops: [{ kind: 'meta', patch: { neoTextFact } }],
+      })),
+    ],
+  }
+  const page = readConversationPage(log, { limit: 1 })
+  expect(page.messages).toEqual([{ role: 'user', text: 'visible', revision: 3 }])
+  expect(readConversationPage(log, { cursor: page.nextCursor }).messages.map(m => m.text)).toEqual(['first'])
+  facts.push({ type: 'turn/stopped', ...turn })
+  expect(readConversationPage(log).messages.map(m => m.text)).toEqual(['first', 'visible'])
+})
+
+it('delivers complete Chinese reference pages with their own cursors to the model', async () => {
+  const chat = '早前：' + '甲'.repeat(12000)
+  const attachment = '乙'.repeat(12000) + '末尾。'
+  const pages = []
+  const model = await startLocalModels({
+    handleTool({ result }) {
+      if (!result) return { tool: 'read_session', id: 'recent', args: { sessionId: 'chat', limit: 1 } }
+      const page = JSON.parse(result.content)
+      pages.push(page)
+      if (result.id === 'recent')
+        return { tool: 'read_session', id: 'older', args: { sessionId: 'chat', limit: 1, cursor: page.nextCursor } }
+      if (result.id === 'older')
+        return { tool: 'read_attachment', id: 'head', args: { attachmentId: 'file', limit: 12000 } }
+      if (result.id === 'head')
+        return { tool: 'read_attachment', id: 'tail', args: { attachmentId: 'file', offset: page.nextOffset } }
+      return { text: 'Done' }
+    },
+  })
+  onTestFinished(() => model.close())
+  onTestFinished(() => vi.unstubAllEnvs())
+  vi.stubEnv('IH_NEO_BASE_URL', model.baseUrl)
+  vi.stubEnv('IH_NEO_MODEL', 'fixture')
+  vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
+  vi.stubEnv('IH_NEO_API_KEY', 'synthetic')
+  vi.stubEnv('NO_PROXY', '*')
+  const finished = Promise.withResolvers()
+  const { request, target } = await workspaces(({ record }) => {
+    if (['turn/end', 'turn/failed'].includes(record?.fact.type)) finished.resolve(record.fact)
+  }, chat)
+  const { sessionId } = target
+  await request('open', { sessionId })
+  await request('submit', {
+    sessionId, inputId: 'pages', text: 'Read both references.', mode: 'workspace', approval: 'ask-changes',
+    references: [
+      { kind: 'conversation', name: 'Mobile', id: 'chat', target },
+      { kind: 'file', name: 'selected.md', id: 'file', content: attachment },
+    ],
+  })
+  expect((await finished.promise).type).toBe('turn/end')
+  expect(pages).toHaveLength(4)
+  expect(pages[0].nextCursor).toEqual(expect.any(String))
+  expect(pages[1].messages[0].text + pages[0].messages[0].text).toBe(chat)
+  expect(pages[2].nextOffset).toBe(12000)
+  expect(pages[3].offset).toBe(12000)
+  expect(pages[2].text + pages[3].text).toBe(attachment)
+}, 75000)
 
 it('sends handles, serves only explicitly requested pages and retires both readers on the next turn', async () => {
   const steps = []

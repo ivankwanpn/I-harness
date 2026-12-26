@@ -190,7 +190,8 @@ export interface ComputerUseHost {
   readonly consentStore: ConsentStore
   readonly consent: CuaConsent
   getCapabilities(): Promise<ComputerUseCapabilitiesReport>
-  openSession(scope: HostSessionScope): Promise<ComputerUseSession>
+  /** Only a trusted foreground owner can extend session consent across remounts. */
+  openSession(scope: HostSessionScope, consentLifetime?: AbortSignal): Promise<ComputerUseSession>
   closeSession(sessionId: string): Promise<void>
   /** Forget cached in-memory system-input approvals for all open sessions; later actions ask again. */
   revokeSystemInput(): void
@@ -242,6 +243,8 @@ export interface ComputerUseToolService {
 /** Structural subset of @ih-neo/package-host PackageScope. */
 export interface ComputerUseToolScope {
   readonly signal?: AbortSignal
+  /** Host-owned identity for the visible conversation. Never read from tool arguments. */
+  readonly consentLifetime?: (context: ComputerUseToolContext) => AbortSignal | undefined
   onDispose(release: () => void | Promise<void>): void
 }
 

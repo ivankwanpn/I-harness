@@ -34,7 +34,7 @@ Roots are absolute normalized state-root paths; target must be absent or empty; 
 
 `ws.ptcRuns(sessionId, birth)` 提供 `list()`、`read(runId)`、`replay(runId)`。這份獨立的本機紀錄包含程式摘要、工具參數和結果。讀取不會重跑工具。記錄失敗會回報 `PTC_RECORD_UNCONFIRMED`，之前的操作可能已生效。詳見[主機代理 PTC](../../docs/ptc-host-brokered.md)。
 
-一般前景會話的 host-fallback 工具探索預設廣告 `tool_search`（只搜尋目前授權 deferred catalog 的公開 metadata）和 always-nondeferred 的唯讀 `get_tool_details`。後者可查本回合已提供的工具（`available`）與獲准按需載入的工具（`deferred`）。查詢只傳回公開定義與參數格式，不會選取或執行工具。使用會話工具清單的 PTC 可查詢同一批已提供及按需工具。固定清單模式只提供原有的按需工具目錄。所選工具只在下一個模型請求加入 handler；未廣告的舊 `find_tools` 僅作隱藏輸入相容，既有 journal 不改寫。主機可在開啟工作區時注入 `toolDiscoveryProfile: 'mcp'`，廣告 `search_tools` 而非 `tool_search`；預設為 `canonical`，不從可變環境選擇。此為模型層 host fallback，不是 provider-native tool search wire，也未改動並行 body 執行或 PTC。詳見[工具探索命名與限制](../../docs/tool-discovery-invocation-standards.md)。
+一般前景會話的 host-fallback 工具探索預設廣告 `tool_search`（只搜尋目前授權 deferred catalog 的公開 metadata）和 always-nondeferred 的唯讀 `get_tool_details`。後者可查本回合已提供的工具（`available`）與獲准按需載入的工具（`deferred`）。查詢只傳回公開定義與參數格式，不會選取或執行工具。使用會話工具清單的 PTC 可查詢同一批已提供及按需工具。固定清單模式只提供原有的按需工具目錄。搜尋命中的工具從下一次模型請求開始可用。同一會話曾成功使用的工具會在後續回合依現有權限重新綁定。一般工具搜尋只提供 `tool_search`。原生供應商協議由模型轉接器處理。詳見[工具探索命名與限制](../../docs/tool-discovery-invocation-standards.md)。
 
 ```js
 import { localWorkspace, withResource } from '@ih-neo/local-session'
@@ -244,7 +244,7 @@ const tools = goalV3Tools({
 
 [子代理服務](src/teammates-service.mjs)和[模型工具](src/teammates-tools.mjs)透過 `createTeammatesService`、`createTeammatesTools` 接入主會話。模型可以使用 `subagent`、`list_agents`、`send_message`、`wait_agent` 與 `interrupt_agent`。派工成功表示主機已受理。完成狀態與報告可從子代理的回合紀錄核對。[服務契約](teammates-service.md)列出訊息、回報和復原規則。
 
-[桌面 Team](teammates-desktop.md) 預設關閉，開關隨會話保存。開啟後主代理可以直接使用子代理，角色工具由主機按權限提供。主機以 `origin: { kind: "host", purpose: "teammate" }` 傳遞訊息。當同一份完整報告已送達模型且主回合順利結束，主機只取消重複的待處理通知。
+[桌面 Team](teammates-desktop.md) 預設關閉，開關隨會話保存。開啟後主代理可以直接使用子代理，角色工具由主機按權限提供。主機以 `origin: { kind: "host", purpose: "teammate" }` 傳遞訊息。主代理工作中，通知於下一次正常模型請求前合併。確認已交付的完整報告會消除重複喚醒。閒置子代理自動釋放資源，重啟時沿用原會話與模型。
 
 [等待服務](src/teammates-wait.mjs) 在第一次讀取前訂閱本機紀錄，收到變更時重讀狀態。其他程序的變更以低頻補查處理。直接呼叫和 PTC 都能取消等待。子代理可以繼續工作，稍後的報告會直接顯示。主回合停止等待後，主機只確認收件，不會為轉述再呼叫模型。[使用方式與模型設定](../../docs/agent-teams.md)。
 
@@ -266,7 +266,7 @@ C6b 新增 [team-board.mjs](src/team-board.mjs) 與 [team-board-tools.mjs](src/t
 
 四個模型工具 `team_task_create`／`team_task_list`／`team_task_get`／`team_task_update` 對應任務板 create／list／get／update，schema 不接受 actor、owner、lead 或 grants；工具建立時绑定 host-derived actor 與 session，`ctx.sessionId` 不符即拒絕。子角色工具由 actor host 依實際 launched child 的 member id/name 建立 `lead:false` actor，root 工具使用固定 root actor；`team_task_update` 的 `reassign` 僅 root actor 可執行，目標字串由 host 從即時隊友清單解析成 member identity 後才送入純領域。Desktop 只在 opt-in Team mode 的 root service 建立對應 board journal，將四個工具與五個隊友工具一起掛到 root；同一 service 啟動的 live children 也在其 model frame 取得四個工具。完整契約、schema、actor 邊界、journal 格式、測試證據與已知限制見 [team-board.md](team-board.md)。
 
-G1 新增被動人類唯讀投影：`readTeamBoardPassive(root, {sessionId,birth,config})` 只讀 commit-log generation 檔，不建立目錄、lock、journal、coordinator 或 mode；Desktop RPC `team-board/read {sessionId}` 回傳 `{supported,enabled,revision,maxTasks,tasks,reasonCode?}`，Team mode 關閉／尚未建立／損壞／legacy／唯讀均有安全空結果。Board service 與 tools 接受選填 `onChanged`，只於 durable append 成功後通知；Desktop host 將其轉為 `team-board/changed {sessionId,birth,revision}`，不喚醒隊友。目前右側欄切換按鈕旁專用 Neo 浮動 `模型工作能力` 面板加入 compact 唯讀 `TeamBoardControl`（三語、a11y、空狀態、角色 alert、session/birth/reopen/事件刷新與過期回應防護），與 TeamModeControl 同面板；沒有編輯控制且不改 legacy `TeamPanel`。Tools 只啟動工作，PTC 開關位於擴充管理。
+G1 新增被動人類唯讀投影：`readTeamBoardPassive(root, {sessionId,birth,config})` 只讀 commit-log generation 檔，不建立目錄、lock、journal、coordinator 或 mode；Desktop RPC `team-board/read {sessionId}` 回傳 `{supported,enabled,revision,maxTasks,tasks,reasonCode?}`，Team mode 關閉／尚未建立／損壞／legacy／唯讀均有安全空結果。Board service 與 tools 接受選填 `onChanged`，只於 durable append 成功後通知；Desktop host 將其轉為 `team-board/changed {sessionId,birth,revision}`，不喚醒隊友。Team 浮動面板顯示共享任務板，點選成員可到右側頁面查看完整回報。Tools 只啟動工作，PTC 開關位於擴充管理。
 
 ## 註冊會話通知
 

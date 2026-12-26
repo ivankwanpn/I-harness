@@ -1,40 +1,68 @@
-import { createToolCatalog, toolDiscoveryNames } from '@ih-neo/tool-discovery'
+import { createToolCatalog, toolSearchNames as names } from '@ih-neo/tool_search'
+import { discoveredTools } from './discovered-tools.mjs'
+
+// Keep the initial catalog useful without copying tool descriptions or
+// schemas into every request. Large catalogs stay searchable in full.
+function describeSearch(handlers) {
+  const names = [...handlers.keys()].sort()
+  let hint = 'Search optional tools by query or select exact names. Matches load on the next model request. Call tools already offered directly.'
+  for (const [i, name] of names.entries()) {
+    if (hint.length + name.length + 16 > 1024) return hint + ' …'
+    hint += (i ? ', ' : ' Searchable: ') + name
+  }
+  return hint
+}
 
 /**
  * Create the host-fallback discovery controls per live turn. A listing is metadata until the
- * next model request consumes the selected names. `profile` is injected by the host/model adapter;
- * it is never read from mutable process environment.
+ * next model request consumes the selected names.
  */
-export function sessionToolCatalog(tools, version = 2, canDelegate = () => false, { profile = 'canonical', programRegistry = false } = {}) {
-  const names = toolDiscoveryNames(profile)
+export function sessionToolCatalog(tools, version = 2, canDelegate = () => false, {
+  programRegistry = false, log, currentApproval,
+} = {}) {
   const optional = tools.filter((t) => t.deferred === true)
+  const deferredNames = new Set(optional.map(t => t.definition.name))
   const initial = tools.filter((t) => t.deferred !== true)
-  function open(live, approval) {
-    const available = optional.filter(
-      (t) =>
-        (live || t.requiresLiveAdmission === false) &&
-        (t.definition.name !== 'start_team' || canDelegate()) &&
-        (t.definition.name !== 'code_mode' || ['scoped', 'ask-changes'].includes(approval ?? 'scoped')) &&
-        (!t.confirmEachCall || ['ask-changes', 'ask-all', 'delegate', 'full-access'].includes(approval)),
-    )
-    if (!available.length) return
-    const handlers = new Map(available.map((t) => [t.definition.name, t]))
-    const catalog = createToolCatalog({
-      // Only public definition fields cross into the catalog. Host handlers and private
-      // extension metadata stay outside; the catalog sanitizes the schema on inspection.
-      tools: available.map((t) => ({
-        name: t.definition.name,
-        description: t.definition.description,
-        inputSchema: t.definition.inputSchema,
-        effect: t.effect,
-        availability: 'deferred',
-      })),
-      allowedNames: new Set(handlers.keys()),
-    })
-    const selected = new Set(),
-      queued = new Map()
+  const remembered = log && optional.length ? discoveredTools(log, optional, names) : undefined
+  function eligible(t, policy, restricted) {
+    return (t.definition.name !== 'start_team' || canDelegate()) &&
+      (t.definition.name !== 'code_mode' || ['scoped', 'ask-changes'].includes(policy)) &&
+      (t.requiredApprovalPolicy === undefined || t.requiredApprovalPolicy === policy) &&
+      (!t.confirmEachCall || (!restricted && ['ask-changes', 'ask-all', 'delegate', 'full-access'].includes(policy)))
+  }
+  function open(live, approval = 'scoped', restrictConfirmedTools = () => false) {
+    // Crossing scoped closes per-call tools until the next turn, even if the
+    // operator later returns to the policy under which this catalog opened.
+    const restricted = restrictConfirmedTools()
+    const admitted = optional.filter(t => (live || t.requiresLiveAdmission === false) && eligible(t, approval, restricted))
+    if (!admitted.length) return
+    let snapshot
+    function current() {
+      const policy = currentApproval?.() ?? approval
+      const blocked = restrictConfirmedTools()
+      const available = admitted.filter(t => eligible(t, policy, blocked))
+      if (snapshot && available.length === snapshot.handlers.size &&
+          available.every(t => snapshot.handlers.has(t.definition.name))) return snapshot
+      const handlers = new Map(available.map(t => [t.definition.name, t]))
+      const catalog = createToolCatalog({
+        tools: available.map(t => ({
+          name: t.definition.name,
+          description: t.definition.description,
+          inputSchema: t.definition.inputSchema,
+          effect: t.effect,
+          availability: 'deferred',
+        })),
+        allowedNames: new Set(handlers.keys()),
+      })
+      snapshot = { handlers, catalog, description: describeSearch(handlers) }
+      return snapshot
+    }
+    const selected = new Set()
+    const queued = new Set(remembered?.())
     let directLookup
     return {
+      hasRetained: queued.size > 0,
+      searchDescription: () => current().description,
       bindDirectLookup(lookup) {
         directLookup = lookup
       },
@@ -88,13 +116,17 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
               errorCode: 'INVALID_TOOL_QUERY',
               content: 'Search by query and offset, or select exact names.',
             }
+          const { catalog } = current()
           const items = names && [...new Set(names)].map((n) => catalog.read(n)).filter(Boolean)
           const page = items
             ? { items, total: items.length }
-            : catalog.search(args.query ?? '', { offset: args.offset, limit: 5 })
-          for (const item of page.items)
-            if (!selected.has(item.name)) queued.set(item.name, handlers.get(item.name))
-          return { content: JSON.stringify(page), inline: true }
+            : catalog.search(args.query ?? '', { offset: args.offset, limit: 5, lexicalFallback: true })
+          const matches = page.items.map(item => {
+            if (selected.has(item.name)) return { ...item, availability: 'available' }
+            queued.add(item.name)
+            return item
+          })
+          return { content: JSON.stringify({ ...page, items: matches }), inline: true }
         },
       },
       additionalTools: [
@@ -135,10 +167,12 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
                 errorCode: 'INVALID_TOOL_DETAILS_REQUEST',
                 content: 'Provide exactly one canonical tool name.',
               }
-            let details = catalog.inspect(args.name)
+            let details = current().catalog.inspect(args.name)
+            if (details && selected.has(args.name) && (!ctx.nestedCall || programRegistry))
+              details = { ...details, availability: 'available' }
             // Registry programs can query the same scoped metadata as a direct
             // call. Fixed host programs retain their deferred-only contract.
-            if (!details && (!ctx.nestedCall || programRegistry)) {
+            if (!details && !deferredNames.has(args.name) && (!ctx.nestedCall || programRegistry)) {
               const offered = directLookup?.(args.name)
               if (offered) {
                 details = createToolCatalog({
@@ -156,14 +190,14 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
           },
         },
       ],
-      inputAliases: Object.fromEntries(names.inputAliases.map((alias) => [alias, names.search])),
       /** Complete authorized deferred subset; only the core native opt-in mounts these handlers. */
       nativeCandidates() {
-        return [...available]
+        return [...current().handlers.values()]
       },
       /** Pure host-authorized metadata search used to answer client-executed tool_search_call. */
       nativeSearch(args) {
         if (args === null || typeof args !== 'object' || Array.isArray(args)) return []
+        const { handlers, catalog } = current()
         const keys = Object.keys(args)
         const { names, query, offset } = args
         if (keys.some((key) => !['names', 'query', 'offset'].includes(key))) return []
@@ -175,17 +209,24 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
         if (query !== undefined && typeof query !== 'string') return []
         if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) return []
         return catalog
-          .search(query ?? '', { offset, limit: 5 })
+          .search(query ?? '', { offset, limit: 5, lexicalFallback: true })
           .items.map((item) => handlers.get(item.name))
           .filter(Boolean)
       },
       takeSelected() {
+        if (!queued.size) return []
+        const { handlers } = current()
         // The local reader must be callable in the very program that fetches
         // a paged response. Only bind an independently eligible catalog tool.
-        if (programRegistry && queued.has('web_fetch') && handlers.has('read_saved_output') &&
-            !selected.has('read_saved_output')) queued.set('read_saved_output', handlers.get('read_saved_output'))
-        const additions = [...queued.values()]
-        for (const name of queued.keys()) selected.add(name)
+        if (programRegistry && queued.has('web_fetch') && handlers.has('web_fetch') &&
+            !selected.has('read_saved_output')) queued.add('read_saved_output')
+        const additions = []
+        for (const name of queued) {
+          const tool = handlers.get(name)
+          if (!tool) continue
+          selected.add(name)
+          additions.push(tool)
+        }
         queued.clear()
         return additions
       },

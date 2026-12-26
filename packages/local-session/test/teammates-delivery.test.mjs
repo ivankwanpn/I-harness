@@ -5,7 +5,7 @@ import { acknowledgeInterruptedTurn, cancelQueuedInput, openTextSession } from '
 import { makeCompletionMessageId } from '@ih-neo/teammates'
 import { programReceipts } from '../src/ptc-receipts.mjs'
 import {
-  createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, settledTeamNoticeIds,
+  createTeamPresentationIndex, handledTeamNotice, inlineTeamInputs, observedTeamNotices, settledTeamNoticeIds,
 } from '../src/teammates-delivery.mjs'
 
 const root = 'lead'
@@ -201,6 +201,60 @@ it('does not retain a late delivery if another submission won while validating i
   expect(live.remembered(notice)).toBe(false)
 })
 
+it('does not inject an already presented completion when a new human turn overtakes it', () => {
+  const active = { type: 'input/admitted', inputId: 'a', text: 'First task', origin: { kind: 'human' } }
+  const next = { ...active, inputId: 'b', text: 'Newer work' }
+  const live = createTeamPresentationIndex()
+  live.observe({ type: 'model/presentation', reading: {
+    inputId: 'a', start: 2, step: 4, status: 'completed', inputMeter: { attempts: 1, outcome: 'end' },
+  } })
+  const log = journal([
+    active, { type: 'turn/start', inputId: 'a' },
+    { type: 'tool/request', inputId: 'a', start: 2, text: '',
+      calls: [{ id: 'watch', name: 'wait_agent', argumentsJson: '{}' }] },
+    { type: 'tool/result', inputId: 'a', start: 2, request: 3, callId: 'watch', content: JSON.stringify(wait) },
+    notice, next, { type: 'turn/end', inputId: 'a', start: 2, answer: 'Confirmed' },
+    { type: 'turn/start', inputId: 'b', beforeQueued: 5 },
+  ])()
+  const [, queued, current] = openTextEventHistory(log).inputs
+  expect(inlineTeamInputs(log, root, teamId, current, [queued], live).size).toBe(0)
+  expect(handledTeamNotice(log, root, teamId, queued, 0, live)).toBe(true)
+})
+
+it('does not deliver a child progress message twice when wait already carries it', () => {
+  const item = { ...message, kind: 'message', id: 'teammate-report-' + 'a'.repeat(32) }
+  const log = journal([
+    { type: 'input/admitted', inputId: 'a', text: 'Review', origin: { kind: 'human' } },
+    { type: 'turn/start', inputId: 'a' },
+    { type: 'tool/request', inputId: 'a', start: 2, text: '',
+      calls: [{ id: 'watch', name: 'wait_agent', argumentsJson: '{}' }] },
+    { ...notice, inputId: 'teammate:' + item.id },
+    { type: 'tool/result', inputId: 'a', start: 2, request: 3, callId: 'watch',
+      content: JSON.stringify({ messages: [item] }) },
+  ])()
+  const [current, queued] = openTextEventHistory(log).inputs
+  expect(inlineTeamInputs(log, root, teamId, current, [queued], createTeamPresentationIndex()).size).toBe(0)
+})
+
+it('stopping a queued follow-up holds its own completion, not the earlier turn on the same member', async () => {
+  const messageId = 'teammate-message-' + '2'.repeat(32)
+  const follow = { ...notice, inputId: 'teammate:' + id(messageId) }
+  const log = journal([
+    { type: 'input/admitted', inputId: 'a', text: 'Follow up', origin: { kind: 'human' } },
+    { type: 'turn/start', inputId: 'a' },
+    { type: 'tool/request', inputId: 'a', start: 2, text: '',
+      calls: [{ id: 'send', name: 'send_message', argumentsJson: '{}' }] },
+    { type: 'tool/result', inputId: 'a', start: 2, request: 3, callId: 'send', content: JSON.stringify({
+      accepted: true, messageId, target: { id: 'worker', parentId: root, activeTurnId: 'first', status: 'running' },
+    }) },
+    { type: 'turn/stopped', inputId: 'a', start: 2 }, notice, follow,
+  ])()
+  const [, first, second] = openTextEventHistory(log).inputs
+  expect(handledTeamNotice(log, root, teamId, first)).toBe(false)
+  expect(handledTeamNotice(log, root, teamId, second)).toBe(true)
+  expect(await settledTeamNoticeIds(log, root, teamId, { read: async () => [] })).toEqual([follow.inputId])
+})
+
 it('checks multiple late and new deliveries without replaying the opening prefix', async () => {
   const { inputId, start, facts, queued, presentations } = readTwo()
   const turns = []
@@ -270,6 +324,37 @@ it.each([{ targets: ['alpha'] }, { targets: ['worker'] }, { targets: [] }])('sto
   expect(history.inputs.filter(q => handledTeamNotice(log, root, teamId, q, history.headRevision))
     .map(q => q.inputId)).toEqual(expected)
   expect(await settledTeamNoticeIds(log, root, teamId, presentations)).toEqual(expected)
+})
+
+it.each([
+  ['停止', false, true], ['用中文回覆', true, false], ['目前進度如何？', false, false],
+])('applies only concrete human stops to a matching assignment (%s)', async (direction, cancelledWait, held) => {
+  const inputId = 'root', start = 2, origin = { kind: 'human' }
+  const facts = [
+    { type: 'input/admitted', inputId, text: 'Review', origin }, { type: 'turn/start', inputId },
+    { type: 'tool/request', inputId, start, text: '',
+      calls: [{ id: 'delegate', name: 'subagent', argumentsJson: '{}' }] },
+    { type: 'tool/result', inputId, start, request: 3, callId: 'delegate', content: JSON.stringify({
+      accepted: true, member: { id: 'worker', parentId: root, name: 'alpha', activeTurnId: 'first' },
+    }) },
+  ]
+  if (cancelledWait) facts.push(
+    { type: 'tool/request', inputId, start, text: '',
+      calls: [{ id: 'wait', name: 'wait_agent', argumentsJson: '{}' }] },
+    { type: 'steer/admitted', inputId, start, steerId: 'old', text: 'Stop.', origin },
+    { type: 'steer/cancelled', inputId, start, steerId: 'old' },
+    { type: 'tool/result', inputId, start, request: 5, callId: 'wait',
+      errorCode: 'TOOL_WAIT_INTERRUPTED', content: 'interrupted' },
+  )
+  const after = facts.length
+  const log = journal([...facts,
+    { type: 'steer/admitted', inputId, start, steerId: 'new', text: direction, origin },
+    { type: 'steer/applied', inputId, start, after, steerIds: ['new'] },
+    { type: 'turn/end', inputId, start, answer: 'Acknowledged.' }, notice,
+  ])()
+  const h = openTextEventHistory(log)
+  expect(handledTeamNotice(log, root, teamId, h.inputs.at(-1))).toBe(held)
+  expect(await settledTeamNoticeIds(log, root, teamId, { read: async () => [] })).toEqual(held ? [notice.inputId] : [])
 })
 
 it('requires a genuine host wait failure rather than a script value, error message or abandoned call', () => {

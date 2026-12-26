@@ -151,6 +151,42 @@ const goalCall = (program, tool, id, args) => program
   ? { tool: 'run_code', id, args: { code: 'return await tools.' + tool + '(' + JSON.stringify(args) + ')' } }
   : { tool, id, args }
 
+it.each([[false, false], [true, false], [false, true], [true, true]])(
+  'a read-only assignment can continue without enabling commands or edits (PTC %s, steer %s)', async (program, steer) => {
+  const f = await fixture('ask-changes')
+  const text = program ? '不要修改任何檔案，請分兩個回合唯讀審查架構，再提交書面分析。'
+    : 'Please do not edit the files. Analyze the issues in two separate replies.'
+  if (program) await f.rpc('ptc/mode', { enabled: true })
+  await f.rpc('submit', { mode: 'workspace', inputId: 'read-only',
+    text: steer ? 'Check the fixture.' : text, selection, approval: 'ask-changes' })
+  let first = await f.next('model')
+  if (steer) {
+    await f.rpc('steer', { steerId: 'restriction', text })
+    await f.rpc('steer', { steerId: 'language', text: 'Use Traditional Chinese.' })
+    first.reply({ text: 'Reviewing the request.' })
+    first = await f.next('model')
+  }
+  first.reply(goalCall(program, 'create_goal', 'create', { objective, max_goal_rounds: 1 }))
+  const created = await f.next('model')
+  expect(created.result.content).toContain('"activation":"armed"')
+  created.reply(goalCall(program, 'create_workspace_file', 'write', { path: 'no.txt', content: 'no' }))
+  const rejected = await f.next('model')
+  expect(rejected.result.content).toContain('TOOL_EFFECT_UNRESOLVED')
+  rejected.reply({ text: 'First analysis.' })
+  await f.next('turn/end')
+  const next = await f.next('model')
+  next.reply(goalCall(program, 'run_command', 'exec', { command: 'node --version' }))
+  const blocked = await f.next('model')
+  expect(blocked.result.content).toContain('TOOL_EFFECT_UNRESOLVED')
+  blocked.reply(goalCall(program, 'read_file', 'read', { path: 'item.txt' }))
+  const last = await f.next('model')
+  expect(last.result.content).toContain('fixture contents')
+  last.reply({ text: 'Second analysis.' })
+  await f.next('turn/end')
+  expect(f.run).not.toHaveBeenCalled()
+  expect(await readdir(f.workspace)).toEqual(['item.txt'])
+}, 30000)
+
 it.each(['ask-changes', 'delegate', 'full-access'].flatMap(policy => [[policy, false], [policy, true]]))(
   'creates and verifies a new Goal in its human turn with no extra prompt or round (%s, PTC %s)',
   async (approval, program) => {
@@ -390,4 +426,28 @@ it('uses the current policy when a delayed Team report wakes the idle lead', asy
   await f.rpc('approval/reset', { birth: f.birth, policy: 'ask-all' })
   f.child.resolve({ text: 'Ready to inspect.' })
   await checkReads(f, { kind: 'host', purpose: 'teammate' })
+}, 30000)
+
+it('retains the human no-edit constraint on a delayed Team delivery after the lead has settled', async () => {
+  const f = await fixture('full-access', true)
+  await f.rpc('submit', { mode: 'workspace', inputId: 'owner', text: 'Have a reviewer check the fixture.',
+    selection, approval: 'full-access' })
+  const first = await f.next('model')
+  first.reply({ tool: 'subagent', id: 'check', args: {
+    name: 'late', role: 'reviewer', description: 'Review', prompt: 'Send the result.',
+  } })
+  const assigned = await f.next('model')
+  await f.rpc('steer', { steerId: 'read', text: '不要修改任何檔案，請唯讀審查。' })
+  assigned.reply({ text: 'Started.' })
+  const acknowledged = await f.next('model')
+  acknowledged.reply({ text: 'Read only.' })
+  await f.next('turn/end')
+  f.child.resolve({ text: 'The file is ready.' })
+  const followup = await f.next('model')
+  followup.reply({ tool: 'create_workspace_file', id: 'new', args: { path: 'blocked.txt', content: 'forbidden' } })
+  const blocked = await f.next('model')
+  expect(blocked.result.content).toContain('TOOL_EFFECT_UNRESOLVED')
+  expect(await readdir(f.workspace)).toEqual(['item.txt'])
+  blocked.reply({ text: 'Review complete.' })
+  await f.next('turn/end')
 }, 30000)

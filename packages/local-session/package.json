@@ -86,7 +86,7 @@
     "@ih-neo/test-catalog": "workspace:*",
     "@ih-neo/token-meter": "workspace:*",
     "@ih-neo/tool-deadline": "workspace:*",
-    "@ih-neo/tool-discovery": "workspace:*",
+    "@ih-neo/tool_search": "workspace:*",
     "@ih-neo/typescript-check": "workspace:*",
     "@ih-neo/usage-pricing": "workspace:*",
     "@ih-neo/user-questions": "workspace:*",

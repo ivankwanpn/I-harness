@@ -1019,9 +1019,17 @@ it('regenerates program bindings for scoped permissions, Team and newly discover
   await f.submit('fresh', 'Start a new question.')
   const next = await f.next('model')
   expect(next.offered).toEqual(['run_code'])
-  expect(next.body.tools[0].function.description).not.toContain('"code_mode"(')
+  const restored = next.body.tools[0].function.description
+  expect(restored).toContain('"code_mode"(')
+  for (const name of names.slice(1)) expect(restored).not.toContain('"' + name + '"(')
+  next.reply({ tool: 'run_code', id: 'reuse', args: {
+    code: "inspect(await tools.code_mode({steps:[{id:'check',tool:'read_file',args:{path:'target.txt'}}]}))",
+  } })
+  const reused = await f.next('model')
+  expect(JSON.parse(reused.result.content).calls).toEqual([{ tool: 'code_mode', status: 'success' }])
+  expect(reused.result.content).toContain('original')
   expect(f.notices.filter(n => n.type === 'approval/pending' && n.item)).toEqual([])
-  next.reply({ text: 'Ready.' })
+  reused.reply({ text: 'Ready.' })
   await f.next('turn/end')
 }, 45000)
 

@@ -613,7 +613,7 @@ export function createPtcRunCodeTool({
     (readNames.includes('read_file')
       ? '. Start with await tools.read_file({path:"README.md"}); omit unused fields. For another page use the returned version and nextOffset as offset'
       : '') +
-    '. Each tool call is authorized separately by host policy; a denial rejects that call with a catchable error. No filesystem, network, timers or host APIs exist in the guest.' +
+    '. Each tool call is authorized separately by host policy; a denial rejects that call with a catchable error. Guest timers end with the program and count toward its timeout. No direct filesystem, network or process APIs are available.' +
     (writeNames.length > 0
       ? ` Host-opted nested workspace writes: ${writeAllowlistText}. The program is otherwise confined, but these write tools change workspace files when each individual nested call is approved by normal host policy; approval of the outer run_code never authorizes a nested write, and a denied or cancelled write rejects that call with a catchable error.`
       : '')

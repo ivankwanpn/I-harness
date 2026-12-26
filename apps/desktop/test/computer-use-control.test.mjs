@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
 import {
+  bindComputerUseConversation,
   computerUseControlGrantsPath,
   computerUseGrantsPath,
   createComputerUseBroker,
@@ -153,6 +154,156 @@ async function mountPackage(service) {
 const context = (sessionId) => ({ sessionId, signal: new AbortController().signal })
 const parse = (output) => JSON.parse(output.content)
 const dispatchCalls = (fake) => fake.state.calls.filter((call) => call.method === 'dispatch')
+
+async function foregroundSession() {
+  const prompts = []
+  const answers = []
+  const grantsPath = { load: () => ({ status: 'missing' }), save: vi.fn() }
+  const broker = createComputerUseBroker(({ item }) => {
+    if (!item) return
+    prompts.push(item.mode ?? item.kind)
+    const decision = answers.length ? answers.shift() : item.kind === 'system-input' ? 'granted' : 'allow'
+    if (decision) broker.answer({ requestId: item.requestId, sessionId: item.sessionId, decision })
+  })
+  const fake = controlledNative()
+  const read = await createDesktopComputerUse({ broker, grantsPath, native: controlledNative().native })
+  const control = await createDesktopComputerUseControl({ broker, grantsPath, native: fake.native })
+  onTestFinished(async () => {
+    await Promise.all([read.close(), control.close()])
+    broker.close()
+    expect(grantsPath.save).not.toHaveBeenCalled()
+  })
+  const pane = { version: 1, view: { id: 'main', birth: 'first', version: 1 } }
+  const state = { visible: true, birth: 'first', mode: 'ask-changes', origin: 'human' }
+  const actors = new Map()
+  const revoke = bindComputerUseConversation([read, control], {
+    primaryPane: pane, actors, visible: () => state.visible,
+  })
+  let sequence = 0
+  async function mount(runtime = control) {
+    const { service, release } = await mountPackage(runtime)
+    const start = ++sequence
+    const ctx = { ...context('main'), liveAdmission: true, inputId: 'turn-' + start, start }
+    actors.set('main', {
+      log: { open: true, records: () => [{ digest: state.birth }] },
+      live: { inputId: ctx.inputId, start, approval: state.mode },
+      operatorInputs: new Map([[ctx.inputId, { workspaceEdits: true }]]),
+      session: { input: () => ({ origin: { kind: state.origin }, status: 'started', start }) },
+    })
+    const observe = args => service.execute('cua_observe', args, ctx)
+    const app = () => observe({ action: 'getApp', selector: 'Demo' })
+    async function click() {
+      const { appHandle } = parse(await app())
+      const [{ windowId }] = parse(await observe({ action: 'listWindows', appHandle }))
+      await observe({ action: 'getAccessibilityTree', appHandle, windowId })
+      const result = await service.execute('cua_control', {
+        action: 'click', appHandle, windowId, target: { x: 500, y: 500, relative: true },
+      }, ctx)
+      return { appHandle, windowId, result }
+    }
+    return { app, click, observe, release, ctx }
+  }
+  return { mount, read, control, revoke, prompts, answers, pane, state, fake }
+}
+
+it('retains foreground consent across idle remounts but never a handle, observation, or read/control grant', async () => {
+  const { mount, read, control, revoke, prompts, fake } = await foregroundSession()
+  const first = await mount()
+  const previous = await first.click()
+  expect(previous.result.errorCode).toBeUndefined()
+  await first.release()
+  expect(prompts).toEqual(['control', 'system-input'])
+  revoke('other')
+  const second = await mount()
+  expect(await second.observe({ action: 'listWindows', appHandle: previous.appHandle }))
+    .toMatchObject({ errorCode: 'CUA_INVALID_HANDLE' })
+  const next = await second.click()
+  expect(next.result.errorCode).toBeUndefined()
+  expect(next.appHandle).not.toBe(previous.appHandle)
+  expect(next.windowId).not.toBe(previous.windowId)
+  expect(dispatchCalls(fake)).toHaveLength(2)
+  expect(prompts).toEqual(['control', 'system-input'])
+  expect(control.toolPackage.tools.find(t => t.definition.name === 'cua_control'))
+    .toMatchObject({ confirmEachCall: true, requiresLiveAdmission: true })
+  await second.release()
+  for (let i = 0; i < 2; i++) {
+    const observation = await mount(read)
+    expect((await observation.app()).errorCode).toBeUndefined()
+    await observation.release()
+  }
+  expect(prompts).toEqual(['control', 'system-input', 'read'])
+  revoke('main')
+  const afterStop = await mount()
+  expect((await afterStop.click()).result.errorCode).toBeUndefined()
+  await afterStop.release()
+  expect(prompts).toEqual(['control', 'system-input', 'read', 'control', 'system-input'])
+})
+
+it.each([
+  ['another view', ({ pane }) => { pane.view = { ...pane.view } }],
+  ['another birth', ({ pane, state }) => { pane.view.birth = state.birth = 'new' }],
+  ['another mode', ({ state }) => { state.mode = 'ask-all' }],
+  ['a background workspace', ({ state }) => { state.visible = false }],
+  ['a historical view', ({ pane }) => { pane.view.restrictedTools = true }],
+  ['an automated turn', ({ state }) => { state.origin = 'host' }],
+  ['another application with the same display details', ({ fake }) => { fake.state.selector.id = 'unrelated' }],
+])('does not inherit foreground consent in %s', async (_, change) => {
+  const fixture = await foregroundSession()
+  const first = await fixture.mount()
+  expect((await first.app()).errorCode).toBeUndefined()
+  await first.release()
+  change(fixture)
+  const second = await fixture.mount()
+  fixture.answers.push('deny')
+  expect((await second.app()).errorCode).toBe('APP_ACCESS_DENIED')
+  await second.release()
+  expect(fixture.prompts).toEqual(['control', 'control'])
+})
+
+it('does not carry a rejected input request or a late foreground answer through idle', async () => {
+  const { mount, control, prompts, answers, revoke, fake } = await foregroundSession()
+  answers.push('allow', 'denied')
+  const first = await mount()
+  expect((await first.click()).result.errorCode).toBeDefined()
+  await first.release()
+  answers.push(null)
+  const second = await mount()
+  const pending = second.app()
+  await vi.waitFor(() => expect(control.pending()).toHaveLength(1))
+  const [item] = control.pending()
+  revoke()
+  expect(() => control.answer({ ...item, decision: 'allow' }))
+    .toThrowError(expect.objectContaining({ code: 'COMPUTER_USE_REQUEST_UNKNOWN' }))
+  expect((await pending).errorCode).toBeDefined()
+  await second.release()
+  expect(dispatchCalls(fake)).toHaveLength(0)
+  const third = await mount()
+  expect((await third.click()).result.errorCode).toBeUndefined()
+  await third.release()
+  expect(prompts).toEqual(['control', 'system-input', 'control', 'control', 'system-input'])
+})
+
+it('checks foreground revocation again after the quiet-input gate on an idle remount', async () => {
+  const { mount, prompts, revoke, fake } = await foregroundSession()
+  const first = await mount()
+  expect((await first.click()).result.errorCode).toBeUndefined()
+  await first.release()
+  const entered = Promise.withResolvers()
+  const quiet = Promise.withResolvers()
+  fake.native.getInputActivity = () => {
+    entered.resolve()
+    return quiet.promise
+  }
+  const second = await mount()
+  const pending = second.click()
+  await entered.promise
+  revoke()
+  quiet.resolve({})
+  expect((await pending).result.errorCode).toBeDefined()
+  expect(dispatchCalls(fake)).toHaveLength(1)
+  expect(prompts).toEqual(['control', 'system-input'])
+  await second.release()
+})
 
 it('validates pending answers per item kind and dismisses every prompt on close', async () => {
   const broker = createComputerUseBroker(() => {})
@@ -733,6 +884,95 @@ async function startHost(workspace, home, readFake, controlFake, bus, handleTool
   )
   return { peer, host }
 }
+
+it.each(['switches', 'revocation'])('keeps foreground consent only across real idle actor disposal (%s)', async scenario => {
+  const { workspace, home } = await fixture()
+  const fake = controlledNative()
+  fake.native.show = vi.fn(async () => ({ dispatched: true }))
+  const bus = events()
+  const handles = []
+  const { peer, host } = await startHost(workspace, home, controlledNative(), fake, bus, ({ result }) => {
+    if (!result) return { tool: 'cua_observe', id: 'app', args: { action: 'getApp', selector: 'Demo' } }
+    if (result.id === 'app') {
+      const { appHandle } = parse(result)
+      handles.push(appHandle)
+      return { tool: 'cua_control', id: 'show', args: { action: 'show', appHandle } }
+    }
+    return { text: 'Done.' }
+  })
+  onTestFinished(async () => {
+    await host.close()
+    await peer.close()
+  })
+  let state = await host.request('extensions/list')
+  for (const bundleId of ['computer-use', 'computer-use-control']) {
+    state = await host.request('extensions/change', {
+      operationId: 'enable-' + bundleId, expectedRevision: state.snapshot.revision, bundleId, action: 'enable',
+    })
+  }
+  const sessionId = 'main'
+  async function run(inputId, stop = false) {
+    const seen = new Set(bus.log)
+    const prompts = []
+    await host.request('submit', {
+      sessionId, inputId, text: 'Show Demo.', mode: 'workspace', approval: 'ask-changes',
+    })
+    while (true) {
+      const notice = await bus.wait(n => !seen.has(n) && (
+        isPrompt(n) || (n.type === 'approval/pending' && n.item) ||
+        (n.type === 'committed' && n.record.fact.inputId === inputId &&
+          ['turn/end', 'turn/failed', 'turn/stopped'].includes(n.record.fact.type))))
+      seen.add(notice)
+      if (notice.type === 'committed') {
+        expect(notice.record.fact.type).toBe(stop ? 'turn/stopped' : 'turn/end')
+        return prompts
+      }
+      const { item } = notice
+      if (notice.type === 'approval/pending') {
+        expect(item).toMatchObject({ tool: 'cua_control', repeatable: false })
+        prompts.push(item.tool)
+        if (stop) await host.request('cancel', { sessionId, inputId })
+        else await host.request('approval/decide', { sessionId, token: item.token, decision: 'allow' })
+      } else {
+        prompts.push(item.kind)
+        await host.request('computer-use/answer', {
+          sessionId, requestId: item.requestId, decision: item.kind === 'system-input' ? 'granted' : 'allow',
+        })
+      }
+    }
+  }
+  const all = ['application', 'cua_control', 'system-input']
+  await host.request('open', { sessionId })
+  expect(await run('first')).toEqual(all)
+  if (scenario === 'switches') {
+    expect(await run('second')).toEqual(['cua_control'])
+    await host.request('open', await host.request('create'))
+    await host.request('open', { sessionId })
+    expect(await run('back')).toEqual(all)
+    await host.request('workspace/deactivated')
+    await host.request('workspace/activated')
+    expect(await run('return')).toEqual(all)
+  } else {
+    expect(await run('cancelled', true)).toEqual(['cua_control'])
+    expect(await run('after-stop')).toEqual(all)
+    await host.request('workspace/forget-computer-use')
+    expect(await run('after-reload')).toEqual(all)
+    const { directoryId } = await host.request('bootstrap')
+    const { token } = await host.request('settings/bind-folder', { workspace, directoryId })
+    for (const action of ['disable', 'enable']) {
+      state = await host.request('settings/for-folder', {
+        token, kind: 'extensions/change', params: {
+          operationId: 'control-' + action, expectedRevision: state.snapshot.revision,
+          bundleId: 'computer-use-control', action,
+        },
+      })
+    }
+    await host.request('settings/unbind', { token })
+    expect(await run('after-extension-change')).toEqual(all)
+  }
+  expect(fake.native.show).toHaveBeenCalledTimes(4)
+  expect(new Set(handles).size).toBe(scenario === 'switches' ? 4 : 5)
+}, 30000)
 
 it('adds the default-off control row, requires the read row first, and disposes both runtimes on close', async () => {
   const { workspace, home } = await fixture()

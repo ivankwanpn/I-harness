@@ -31,7 +31,7 @@ export type RequestId = string
 export type TeammateWakeId = string
 
 export interface TeammatesLimits {
-  /** Maximum non-dead members including the root lead. Default 8; minimum 1. */
+  /** Default concurrent child limit. Retains the original journal header key. */
   readonly maxMembers: number
   /** Maximum child name length in UTF-16 code units. Default 64; minimum 1. */
   readonly maxNameChars: number
@@ -155,7 +155,7 @@ export interface TeammateDelivery {
   readonly turnId: TurnId | null
   /** The host committed this child input to an independent turn. Absent on legacy deliveries. */
   readonly separateTurn?: true
-  /** The root stored a completion without requesting another turn. */
+  /** The root stored a completion or child progress report without requesting another turn. */
   readonly reportOnly?: true
 }
 
@@ -359,6 +359,13 @@ export interface TeammateEvent {
   readonly revision: number
   readonly actor: TeammateActor
   readonly command: TeammateCommand
+  /** Host override at admission. Absent for the header default and legacy events. */
+  readonly maxActiveSubagents?: number
+}
+
+export interface TeammateCapacity {
+  readonly active: number
+  readonly limit: number
 }
 
 export type TeammateEffect =
@@ -472,6 +479,7 @@ export interface TeammateRejected {
   readonly kind: 'rejected'
   readonly code: TeammateRejectionCode
   readonly reason: string
+  readonly capacity?: TeammateCapacity
 }
 
 export type TeammateTransition = TeammateApplied | TeammateRejected
@@ -1298,6 +1306,20 @@ function appendTerminal(
   return { ok: true, members: frozenMembers, messages: frozenMessages, receipts, interrupts }
 }
 
+/** A committed wake owns one slot across launch, delivery, interruption and queued follow-ups. */
+export function occupiesTeammateSlot(member: TeammateMember): boolean {
+  return member.parentId !== null && member.status !== 'dead' && !member.disposition &&
+    (member.status === 'accepted' || member.status === 'running' || member.wakeId !== null || member.recovery !== null)
+}
+
+/** Observe the same slots used by the command planner, without reserving one. */
+export function teammateCapacity(state: TeammateState, maxActiveSubagents?: number): TeammateCapacity {
+  requireState(state)
+  const limit = maxActiveSubagents === undefined ? state.limits.maxMembers : maxActiveSubagents
+  if (!positiveSafeInteger(limit)) throw new TypeError('maxActiveSubagents must be a positive safe integer')
+  return Object.freeze({ active: state.members.filter(occupiesTeammateSlot).length, limit })
+}
+
 function finish(
   state: TeammateState,
   actor: TeammateActor,
@@ -1308,7 +1330,20 @@ function finish(
     readonly receipts?: readonly TeammateTurnReceipt[]
     readonly interrupts?: readonly TeammateInterrupt[]
   },
-): TeammateApplied {
+  // Only transitions acquiring a new child slot pass a limit. Settlements
+  // and already reserved work remain legal if the operator lowers it.
+  admissionLimit?: number,
+): TeammateTransition {
+  if (admissionLimit !== undefined) {
+    const capacity = teammateCapacity(state, admissionLimit)
+    if (capacity.active >= capacity.limit)
+      return Object.freeze({
+        ...rejected('capacity',
+          'Active subagent limit reached (' + capacity.active + '/' + capacity.limit + '). ' +
+          'Use list_agents to check capacity. Wait for a running teammate with wait_agent or continue with the active team.'),
+        capacity,
+      })
+  }
   const revision = state.revision + 1
   const nextState = snapshot({
     version: 1,
@@ -1329,6 +1364,8 @@ function finish(
     revision,
     actor,
     command,
+    ...(admissionLimit !== undefined && admissionLimit !== state.limits.maxMembers &&
+      { maxActiveSubagents: admissionLimit }),
   })
   return Object.freeze({
     kind: 'applied' as const,
@@ -1338,7 +1375,10 @@ function finish(
   })
 }
 
-function decide(state: TeammateState, actor: TeammateActor, command: TeammateCommand): TeammateTransition {
+function decide(
+  state: TeammateState, actor: TeammateActor, command: TeammateCommand,
+  maxActiveSubagents = state.limits.maxMembers,
+): TeammateTransition {
   if (command.expectedRevision !== state.revision)
     return rejected('stale-revision', `Expected revision ${state.revision}, got ${command.expectedRevision}`)
   const revision = state.revision + 1
@@ -1373,9 +1413,6 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       return rejected('duplicate-operation', 'Spawn operationId was already accepted')
     if (state.members.some((member) => member.status !== 'dead' && member.name === command.name))
       return rejected('name-taken', 'An active member already uses this name')
-    if (state.members.filter((member) => member.status !== 'dead').length >= state.limits.maxMembers)
-      return rejected('capacity', 'The non-dead member budget including lead is full')
-
     const memberId = makeMemberId(state.teamId, command.operationId)
     if (state.members.some((member) => member.id === memberId))
       return rejected('duplicate-operation', 'Generated member id already exists')
@@ -1417,7 +1454,7 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
         }),
       ])
     }
-    return finish(state, actor, command, { members, messages })
+    return finish(state, actor, command, { members, messages }, maxActiveSubagents)
   }
 
   if (command.type === 'member-launched') {
@@ -1482,6 +1519,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if ((target.status === 'idle' || target.status === 'offline') && target.wakeId === null) {
       const updated = freezeMember({ ...target, wakeId: makeWakeId(state.teamId, target.id, revision) })
       members = Object.freeze(state.members.map((item) => (item.id === target.id ? updated : item)))
+      if (target.parentId !== null)
+        return finish(state, actor, command, { members, messages }, maxActiveSubagents)
     }
     return finish(state, actor, command, { members, messages })
   }
@@ -1497,8 +1536,12 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if (!message) return rejected('message-not-found', 'Message does not exist')
     if (message.to !== command.memberId)
       return rejected('not-recipient', 'Acknowledging member is not the message recipient')
-    if (command.reportOnly && (message.kind !== 'completion' || message.to !== state.rootId))
-      return rejected('invalid-message', 'Only a root completion can be delivered without a turn')
+    if (command.reportOnly) {
+      const progress = message.kind === 'message' && /^teammate-report-[a-f0-9]{32}$/.test(message.id) &&
+        state.members.some(sender => sender.id === message.from && sender.parentId === state.rootId)
+      if (message.to !== state.rootId || (message.kind !== 'completion' && !progress))
+        return rejected('invalid-message', 'Only a completion or direct child progress report to the root can be delivered without a turn')
+    }
     if (command.separateTurn && message.to === state.rootId)
       return rejected('invalid-message', 'Only child inputs can request a separate turn')
     if (message.status !== 'pending')
@@ -1556,7 +1599,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       wakeId: null,
     })
     const members = Object.freeze(state.members.map((item) => (item.id === member.id ? updated : item)))
-    return finish(state, actor, command, { members, messages: state.messages })
+    const needsSlot = member.parentId !== null && member.wakeId === null
+    return finish(state, actor, command, { members, messages: state.messages }, needsSlot ? maxActiveSubagents : undefined)
   }
 
   if (
@@ -1871,13 +1915,16 @@ export function transitionTeammates(
   state: TeammateState,
   actorInput: TeammateActor,
   commandInput: TeammateCommand,
+  maxActiveSubagents?: number,
 ): TeammateTransition {
   requireState(state)
+  if (maxActiveSubagents !== undefined && !positiveSafeInteger(maxActiveSubagents))
+    throw new TypeError('maxActiveSubagents must be a positive safe integer')
   const actor = readActor(actorInput)
   if (!actor) return rejected('invalid-actor', 'Actor must be {kind:"host"} or {kind:"member",id}')
   const command = readCommand(commandInput)
   if (!command) return rejected('invalid-command', 'Command does not match the protocol shape')
-  return decide(state, actor, command)
+  return decide(state, actor, command, maxActiveSubagents)
 }
 
 /**
@@ -1894,7 +1941,7 @@ export function replayTeammates(initial: TeammateState, events: readonly unknown
   const appliedEvents: TeammateEvent[] = []
   for (const raw of events) {
     if (
-      !record(raw, ['version', 'teamId', 'seq', 'revision', 'actor', 'command']) ||
+      !record(raw, ['version', 'teamId', 'seq', 'revision', 'actor', 'command', 'maxActiveSubagents']) ||
       raw.version !== 1 ||
       raw.teamId !== state.teamId
     )
@@ -1914,6 +1961,8 @@ export function replayTeammates(initial: TeammateState, events: readonly unknown
     if (!actor) throw new TypeError('Invalid teammates event actor')
     const command = readCommand(raw.command)
     if (!command) throw new TypeError('Invalid teammates event command')
+    const limit = raw.maxActiveSubagents
+    if (limit !== undefined && !positiveSafeInteger(limit)) throw new TypeError('Invalid teammates admission limit')
     const candidate: TeammateEvent = deepFreeze({
       version: 1 as const,
       teamId: state.teamId,
@@ -1921,6 +1970,7 @@ export function replayTeammates(initial: TeammateState, events: readonly unknown
       revision,
       actor,
       command,
+      ...(limit !== undefined && { maxActiveSubagents: limit }),
     })
     if (seq <= appliedEvents.length) {
       if (!isDeepStrictEqual(candidate, appliedEvents[seq - 1]))
@@ -1928,8 +1978,9 @@ export function replayTeammates(initial: TeammateState, events: readonly unknown
       continue
     }
     if (seq !== appliedEvents.length + 1) throw new TypeError('Non-contiguous teammates event sequence')
-    const result = decide(state, actor, command)
-    if (result.kind !== 'applied' || result.event.seq !== seq || result.event.revision !== revision)
+    const result = decide(state, actor, command, limit)
+    if (result.kind !== 'applied' || result.event.seq !== seq || result.event.revision !== revision ||
+        result.event.maxActiveSubagents !== limit)
       throw new TypeError('Inconsistent teammates history')
     appliedEvents.push(result.event)
     state = result.state

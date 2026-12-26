@@ -44,6 +44,22 @@ export function initialView(data) {
   return { ...data, records: data.events, issue: null }
 }
 
+// A report folded into this turn has one transcript row, not another
+// cancellable queue entry or text the user can recover as their own draft.
+export function composerPending(view) {
+  const steering = []
+  const carried = new Set()
+  for (const item of view?.steering ?? []) {
+    if (isTeammateNotice(item)) {
+      if (view.live && view.live.inputId === item.inputId && view.live.start === item.start &&
+          (item.status === 'pending' || item.status === 'applied')) carried.add(item.steerId)
+    } else if (item.status === 'pending' || item.status === 'unapplied') steering.push(item)
+  }
+  const queued = view?.pending?.filter(item => item.status === 'queued' &&
+    !(isTeammateNotice(item) && carried.has(item.inputId))) ?? []
+  return { queued, steering }
+}
+
 // V3 records the origin on the admission itself. Older goal runs can
 // supply a host-verified description alongside the committed fact.
 function goalOrigin(fact, verified) {
@@ -344,18 +360,25 @@ export function timelineRows(records, steering = [], historical = false, pending
     calls = new Map(),
     steps = new Map()
   const terminal = new Set()
-  const lateReports = new Set()
+  const teammateReports = new Map()
   const backgroundStarts = new Map()
   const finished = new Set(localCommands.filter(job => !runningCommand(job) && job.status !== 'unconfirmed').map(job => job.id))
-  let noLeadReply = false
-  for (const { fact } of records) {
-    if (fact.type === 'input/cancelled') {
+  for (const { revision, fact, teammateReportOnly, teammateReportText } of records) {
+    if (['input/cancelled', 'turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type))
       terminal.add(fact.inputId)
-      if (noLeadReply && fact.inputId.startsWith('teammate:~tm-c-')) lateReports.add(fact.inputId)
-    } else if (['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type)) {
-      terminal.add(fact.inputId)
-      noLeadReply = fact.type === 'turn/stopped' || fact.type === 'turn/interrupted'
-    } else if (fact.type === 'turn/start') noLeadReply = false
+    // Admission, live steering and retirement all refer to the same report.
+    // A page can begin after its admission. Only the host can attest which
+    // reports belong to stopped waits, independent of other turns in between.
+    const retired = fact.type === 'input/cancelled' && (typeof teammateReportText === 'string' || teammateReportOnly === true)
+    const admitted = (fact.type === 'input/admitted' || fact.type === 'steer/admitted') && isTeammateNotice(fact)
+    if (!retired && !admitted) continue
+    const key = fact.type === 'steer/admitted' ? fact.steerId : fact.inputId
+    const prior = teammateReports.get(key)
+    teammateReports.set(key, {
+      revision: prior?.revision ?? revision,
+      text: prior?.text ?? (retired ? teammateReportText : fact.text),
+      inline: teammateReportOnly === true || !!prior?.inline,
+    })
   }
   const statuses = new Map(steering.map((s) => [s.steerId, s.status]))
   const inputs = new Map(
@@ -412,12 +435,13 @@ export function timelineRows(records, steering = [], historical = false, pending
       })
       continue
     }
-    if (f.type === 'input/admitted' && isTeammateNotice(f)) {
-      // A stopped or interrupted lead has no reply. Show the original
-      // report in full using the transcript's Markdown renderer.
-      if (lateReports.has(f.inputId)) {
+    const report = f.type === 'input/cancelled' ? teammateReports.get(f.inputId)
+      : controlId && isTeammateNotice(f) ? teammateReports.get(controlId) : undefined
+    if (report) {
+      if (report.revision !== revision) continue
+      if (report.inline) {
         rows.push({
-          ...message('assistant', '**' + uiText('子代理回報') + '**\n\n' + teammateReport(f.text)),
+          ...message('assistant', '**' + uiText('子代理回報') + '**\n\n' + teammateReport(report.text)),
           id: 'teammate-report:' + revision,
         })
         continue
@@ -427,11 +451,13 @@ export function timelineRows(records, steering = [], historical = false, pending
         kind: 'other',
         label: 'team',
         title: uiText('收到隊友回報'),
-        detail: teammateReport(f.text),
+        detail: teammateReport(report.text),
         seqs: [revision],
         turn,
       })
-    } else if (goal) {
+      continue
+    }
+    if (goal) {
       rows.push({
         id: 'goal-input:' + revision,
         kind: 'other',
@@ -723,10 +749,6 @@ export function timelineRows(records, steering = [], historical = false, pending
         ...edits,
         ...(source && { source }),
       })
-    // A completion already presented to the lead retains its original
-    // received card. Retiring a redundant system wake is not a user action.
-    if (f.type === 'input/cancelled' && isTeammateNotice(inputs.get(f.inputId)?.fact) &&
-        f.inputId.startsWith('teammate:~tm-c-')) continue
     const outcome = {
       'turn/stopped': '已停止本回合',
       'turn/interrupted': '回合已中斷',

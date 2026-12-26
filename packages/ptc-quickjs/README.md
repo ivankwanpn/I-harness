@@ -115,11 +115,14 @@ return { sum: reply.sum, x: x.text, y: y.text };
   completes with `null`.
 - Every tool call returns a Promise; rejection is a catchable
   `PtcToolCallError` with `code`, `message`, `tool` and `callId`.
-- There are no timers, console, modules, `require`, `process`, `fetch`,
-  `TextEncoder`/`URL` or other host/Web APIs in the guest. Only ECMAScript
-  intrinsics from QuickJS (including `Object`, `Array`, `Promise`, `JSON`,
-  `Math`, `Date`, `Map`, `Set`, `TypedArray`, `eval`, `Function`, etc.) plus the
-  generated `tools` object exist.
+- For a short wait, use `await new Promise(resolve => setTimeout(resolve, ms))`.
+  `setTimeout` and `setInterval` accept a function, milliseconds and optional
+  callback arguments. Both return a numeric id for `clearTimeout` or
+  `clearInterval`. Up to 256 timers can be pending. The program's active
+  deadline still applies. Outstanding timers are cleared at the end of each
+  program, including when a later invocation reuses its scope.
+- JavaScript guests have no console, modules, `require`, `process`, `fetch`,
+  `TextEncoder`, `URL` or other host APIs.
 - `import`/`export` syntax is a compile error; dynamic `import('fs')` rejects
   inside QuickJS because no module loader is registered.
 
@@ -132,7 +135,7 @@ return { sum: reply.sum, x: x.text, y: y.text };
 | `signal` aborted | `cancelled` | `reason: 'cancelled'` (or `'runtime-closed'` from `runtime.dispose()`). |
 | Guest syntax/compile error | `failed` | `error.code: 'compile-error'`. |
 | Guest throws / rejects / promise job fails | `failed` | `error.code: 'guest-error'` (or `'memory-limit'`, `'timeout'` from the soft interrupt backup). |
-| QuickJS memory limit exceeded | `failed` | `error.code: 'memory-limit'`. |
+| QuickJS refuses an allocation for lack of memory | `failed` | `error.code: 'memory-limit'`. |
 | Result not JSON-serializable (cycle, BigInt, function) | `failed` | `error.code: 'invalid-result'`. |
 | Result exceeds output/frame/shape limits | `failed` | `error.code: 'output-limit'` (never truncated). |
 | Worker error/crash or invalid worker envelope/frame | `failed` or `cancelled` | `error.code: 'runtime-error'`/`'guest-error'`/`'internal-error'` if a fail frame could reach the broker; otherwise broker revoke reason `'runtime-failed'` (or `'timeout'` if the parent deadline won). |
@@ -197,9 +200,8 @@ Protected boundaries:
   QuickJS is not Node and has no WASI/host imports for files, network, process
   or environment. The worker's Node globals (`process`, `require`, `fs`,
   `fetch`, env, handlers, secrets) live in the worker JS realm and are never
-  installed on the QuickJS global. No host function is handed to the guest
-  except the closure-private `sendCall` used by generated `tools.*`; no live
-  host object, Proxy or function is ever returned into the guest.
+  installed on the QuickJS global. Guest closures keep the tool and timer
+  bridges private. Timer arguments and callbacks stay in the guest heap.
 - **Every call is concrete and authorized.** Guest → host frames are encoded
   by the worker with `encodeFrame`, decoded again by the parent with
   `decodeFrame`, then passed to `PtcRunBroker.receiveGuestFrame`. The broker
@@ -220,9 +222,12 @@ Protected boundaries:
   attempts to send forbidden keys or accessors are rejected before dispatch.
 - **Memory/time denial-of-service.** Parent-owned wall timer terminates the
   worker on deadline even for a guest infinite loop or a wasm call that never
-  returns. QuickJS `setMemoryLimit`, `setMaxStackSize` and an interrupt handler
-  (soft deadline backup) bound guest heap, recursion and CPU. Node worker
-  `resourceLimits` bound the worker's V8 heap/native stack. Protocol
+  returns. QuickJS enforces a stack limit and checks a backup interrupt deadline.
+  The host also configures `setMemoryLimit`. In the 0.32.0 WASM build, a single
+  oversized allocation can fail while multiple smaller allocations together
+  exceed the configured size. Do not rely on this setting as a hard bound on
+  total memory. Node worker `resourceLimits` apply to V8 heap and native stack.
+  Protocol
   `maxCalls`, `maxFrameBytes`, `maxOutputBytes`, `maxStructuredDepth`,
   `maxStructuredKeys`, `maxStructuredStringLength` bound calls, frames and
   payloads; the worker also caps concurrently pending guest calls at
@@ -243,7 +248,7 @@ Protected boundaries:
 | --- | --- | --- |
 | `timeoutMs` | 5000 | Parent active wall timer (excludes `pauseTimeout()` waits) + worker terminate; worker interrupt handler has a +75 ms soft deadline backup extended with each validated host deadline update |
 | `maxScriptBytes` | 131072 | Parent `run()` validation |
-| `memoryLimitBytes` | 33554432 (32 MiB) | QuickJS runtime `setMemoryLimit` |
+| `memoryLimitBytes` | 33554432 (32 MiB) | QuickJS runtime `setMemoryLimit`. See the [aggregate memory caveat](#isolation-and-threat-model). |
 | `maxStackSizeBytes` | 524288 (512 KiB) | QuickJS runtime `setMaxStackSize` |
 | `workerMaxOldGenerationSizeMb` | 64 | Node worker `resourceLimits.maxOldGenerationSizeMb` |
 | `workerMaxYoungGenerationSizeMb` | 16 | Node worker `resourceLimits.maxYoungGenerationSizeMb` |
@@ -281,7 +286,7 @@ Error codes in fail frames are canonical protocol codes: `compile-error`,
 - **Cancellation and timeouts do not roll back side effects.** A handler
   may finish after the broker abandons it. A late result cannot change a
   settled record. Check the original operation before repeating it.
-- **Guest APIs.** The guest has no module loader, host network, process APIs, timers or shared-memory bridge. The optional TypeScript console captures values inside QuickJS.
+- **Guest APIs.** The guest has no module loader, host network, process APIs or shared-memory bridge. The optional TypeScript console captures values inside QuickJS.
   (QuickJS's `SharedArrayBuffer`/`Atomics` intrinsics can only share memory
   within the guest's own wasm realm and cannot block the parent thread.)
 - **No determinism for Date/Math.random.** Guests may observe wall-clock time
@@ -327,6 +332,6 @@ handler errors, `maxCalls`, optional scheduler, hostile global/prototype/
 dynamic-import/forbidden-key attempts, wall-timeout of an infinite loop,
 host-wait pause beyond the original deadline (allow, denial, post-wait CPU
 timeout, cancel/dispose cleanup),
-memory bomb capping, huge output/frame/shape rejection, compile/runtime/
+timer cleanup, oversized array rejection, huge output/frame/shape rejection, compile/runtime/
 non-JSON/stack failures, late handler settlement after timeout, cancellation
 before and during runs, disposal and configuration validation.

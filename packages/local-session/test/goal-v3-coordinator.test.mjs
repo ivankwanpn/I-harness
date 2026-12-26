@@ -308,7 +308,9 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     expect(dispatch.anchor).toEqual(DEFAULT_ANCHOR)
     expect(dispatch.text).toContain('Goal round 1 of 3')
     expect(dispatch.text).toContain('Objective: Ship the verified feature')
-    expect(dispatch.text).toContain('get_goal')
+    expect(dispatch.text).toContain(JSON.stringify({ goal_id: goal.id, revision: 1 }))
+    expect(dispatch.text).toContain('Use get_goal only if')
+    expect(dispatch.text).not.toContain('Call get_goal')
     expect(dispatch.text).toContain('update_goal')
     expect(dispatch.text).toContain('leave the goal active')
     expect(dispatch.text).not.toMatch(/report_goal_round|independently check|goalEvidence/i)
@@ -1130,6 +1132,7 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     )
     expect(fresh.text).toContain('Goal round 2 of 5')
     expect(fresh.text).toContain('Updated objective')
+    expect(fresh.text).toContain(JSON.stringify({ goal_id: goal.id, revision: 3 }))
     state = await f.store.state()
     expect(state.goal).toMatchObject({
       status: 'active',
@@ -1602,6 +1605,16 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     expect(unlimited.split('\n')[0]).toBe('Goal round 257')
     expect(unlimited).not.toMatch(/of null|of undefined|256/)
     expect(unlimited).toContain('Never add or change a limit')
+    for (const goal of [
+      undefined,
+      { status: 'paused', objective: 'Continue', openRound: 2, roundsStarted: 2, ref: { id: 'old', revision: 2 } },
+      { status: 'active', objective: 'Changed', openRound: 2, roundsStarted: 2, ref: { id: 'old', revision: 2 } },
+      { status: 'active', objective: 'Continue', openRound: 1, roundsStarted: 1, ref: { id: 'old', revision: 1 } },
+    ]) {
+      const fallback = goalV3RoundPrompt({ objective: 'Continue', round: 2, goal })
+      expect(fallback).toContain('Call get_goal')
+      expect(fallback).not.toContain('"old"')
+    }
   })
 
   it('wires the coordinator factory through a real local workspace for schema-4 sessions and refuses legacy schema-3 sessions', async () => {

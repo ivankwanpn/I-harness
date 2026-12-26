@@ -722,12 +722,122 @@ const replacement = { ...choice, profile: 'second' }
 async function openAgentPreferences(handlers) {
   const bridge = bridgeFor({
     'settings/question-wait': () => ({ revision: 1, idleMinutes: 5 }),
+    'settings/subagent-capacity': () => ({ revision: 0, maxActiveSubagents: 8 }),
     'settings/role-models': () => ({ revision: 2, shared: null, byRole: {} }),
     ...handlers,
   })
   await render(<WorkbenchSettings section="agents" info={info} bridge={bridge} />)
   return bridge
 }
+
+const capacityLabel = '同時執行的子代理數'
+const saveCapacity = '儲存子代理數量上限'
+const agentDefaults = {
+  models: () => ({ choices: [] }),
+  'settings/reviewer': () => ({ revision: 0, reviewer: null }),
+}
+
+it('offers one shared subagent limit and only saves a changed positive safe integer', async () => {
+  const pending = Promise.withResolvers()
+  const save = vi.fn(() => pending.promise)
+  await openAgentPreferences({ ...agentDefaults, 'settings/save-subagent-capacity': save })
+  const field = named(capacityLabel)
+  expect(field.value).toBe('8')
+  expect(field.min).toBe('1')
+  expect(field.max).toBe(String(Number.MAX_SAFE_INTEGER))
+  expect(document.querySelectorAll('.neo-subagent-capacity input')).toHaveLength(1)
+  expect(field.closest('.neo-pref-card').querySelectorAll('[data-role-key]')).toHaveLength(6)
+  expect(field.form.textContent).toMatch(/所有角色共用.*下次啟動或恢復.*執行中的工作不受影響/)
+  expect(named(saveCapacity).disabled).toBe(true)
+  for (const value of ['', '0', '-1', '1.5', '9007199254740992']) {
+    await change(field, value)
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(field.form.querySelector('[role=alert]').textContent).toContain('大於零的整數')
+    await act(async () => field.form.requestSubmit())
+  }
+  expect(save).not.toHaveBeenCalled()
+  await change(field, '1')
+  expect(named(saveCapacity).disabled).toBe(false)
+  await key(field, 'Escape')
+  expect(field.value).toBe('8')
+  await change(field, String(Number.MAX_SAFE_INTEGER))
+  expect(named(saveCapacity).disabled).toBe(false)
+  await change(field, '12')
+  await act(async () => { field.form.requestSubmit(); field.form.requestSubmit() })
+  expect(save.mock.calls).toStrictEqual([[{ revision: 0, maxActiveSubagents: 12 }]])
+  expect(field.disabled).toBe(true)
+  await act(async () => pending.resolve({ revision: 1, maxActiveSubagents: 12 }))
+  expect(field.value).toBe('12')
+  expect(field.disabled).toBe(false)
+  expect(named(saveCapacity).disabled).toBe(true)
+})
+
+it('protects an unsaved subagent limit from another window and reloads only on request', async () => {
+  let current = { revision: 2, maxActiveSubagents: 4 }
+  const save = vi.fn()
+  const bridge = await openAgentPreferences({
+    ...agentDefaults,
+    'settings/subagent-capacity': () => current,
+    'settings/save-subagent-capacity': save,
+  })
+  const field = named(capacityLabel)
+  expect(field.value).toBe('4')
+  await change(field, '5')
+  current = { revision: 3, maxActiveSubagents: 3 }
+  await bridge.emit('subagent-capacity/changed')
+  expect(field.value).toBe('5')
+  expect(field.form.querySelector('[role=alert]').textContent).toContain('上限已有變更')
+  expect(named(saveCapacity)).toBeNull()
+  await act(async () => field.form.requestSubmit())
+  expect(save).not.toHaveBeenCalled()
+  await act(async () => field.form.querySelector('button').click())
+  expect(field.value).toBe('3')
+  expect(field.form.querySelector('[role=alert]')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('keeps a newer saved limit if an earlier focus refresh finishes late', async () => {
+  const delayed = Promise.withResolvers()
+  const read = vi.fn().mockResolvedValueOnce({ revision: 2, maxActiveSubagents: 8 })
+    .mockReturnValueOnce(delayed.promise)
+  const save = vi.fn().mockResolvedValueOnce({ revision: 3, maxActiveSubagents: 6 })
+  await openAgentPreferences({
+    ...agentDefaults,
+    'settings/subagent-capacity': read,
+    'settings/save-subagent-capacity': save,
+  })
+  const field = named(capacityLabel)
+  await act(async () => window.dispatchEvent(new window.Event('focus')))
+  expect(read).toHaveBeenCalledTimes(2)
+  await change(field, '6')
+  await click(saveCapacity)
+  await act(async () => delayed.resolve({ revision: 2, maxActiveSubagents: 8 }))
+  expect(field.value).toBe('6')
+  expect(named(saveCapacity).disabled).toBe(true)
+  expect(save).toHaveBeenCalledExactlyOnceWith({ revision: 2, maxActiveSubagents: 6 })
+})
+
+it('allows retrying a failed limit read and never reports an unsuccessful write as saved', async () => {
+  const read = vi.fn().mockRejectedValueOnce(Error('read failed')).mockResolvedValue({ revision: 3, maxActiveSubagents: 2 })
+  const save = vi.fn().mockRejectedValueOnce(Error('write failed'))
+  await openAgentPreferences({
+    ...agentDefaults,
+    'settings/subagent-capacity': read,
+    'settings/save-subagent-capacity': save,
+  })
+  const field = named(capacityLabel)
+  expect(field.disabled).toBe(true)
+  expect(field.form.textContent).toContain('read failed')
+  await act(async () => field.form.querySelector('button').click())
+  expect(field.value).toBe('2')
+  await change(field, '6')
+  await click(saveCapacity)
+  expect(field.form.textContent).toContain('write failed')
+  expect(field.value).toBe('6')
+  await act(async () => field.form.querySelector('button').click())
+  expect(field.value).toBe('2')
+  expect(save.mock.calls).toStrictEqual([[{ revision: 3, maxActiveSubagents: 6 }]])
+})
 
 it('keeps the review model after role preferences with its own selection and revision', async () => {
   const role = { profile: 'team', model: 'role-model' }

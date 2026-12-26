@@ -261,6 +261,7 @@ class Session implements TextSession {
   private readonly effectRecovery: SessionOptions['effectRecovery']
   private readonly authorizeEffect: SessionOptions['authorizeEffect']
   private readonly handledHostInput: SessionOptions['handledHostInput']
+  private readonly inlineHostInputs: SessionOptions['inlineHostInputs']
   private readonly requestApproval: SessionOptions['requestApproval']
   private readonly separateApprovalSignal: boolean
   private readonly openToolBatchPolicy: SessionOptions['openToolBatchPolicy']
@@ -300,7 +301,7 @@ class Session implements TextSession {
     this.history = new TextHistory(
       options.selectHistory !== undefined,
       options.openToolResultPages !== undefined || options.openActiveTurnWindow !== undefined ||
-        !!options.effectRecovery?.notice,
+        !!options.effectRecovery?.notice || (!!journal.supportsToolFacts && !journal.supportsResultContext),
       options.inheritedTurns,
       options.completedContext,
     )
@@ -312,6 +313,7 @@ class Session implements TextSession {
     this.effectRecovery = options.effectRecovery
     this.authorizeEffect = options.authorizeEffect
     this.handledHostInput = options.handledHostInput
+    this.inlineHostInputs = options.inlineHostInputs
     if (this.handledHostInput !== undefined && typeof this.handledHostInput !== 'function')
       throw Error('handledHostInput must be a synchronous host predicate')
     if (this.claimApproval !== undefined && typeof this.claimApproval !== 'function')
@@ -1007,7 +1009,16 @@ class Session implements TextSession {
 
   private nextClaim(): string | undefined {
     if (this.queueSignal?.aborted) return
-    if (!this.queueDeferred) return this.history.next()
+    if (!this.queueDeferred) {
+      const head = this.history.next()
+      if (this.inlineHostInputs && head && this.history.input(head)?.origin?.kind === 'host') {
+        for (const id of this.freshAdmissions.keys()) {
+          const queued = this.history.input(id)
+          if (queued?.status === 'queued' && queued.origin?.kind === 'human') return id
+        }
+      }
+      return head
+    }
     if (this.deferredThrough === undefined) return
     for (const id of this.freshAdmissions.keys()) {
       const input = this.history.input(id)
@@ -1140,7 +1151,8 @@ class Session implements TextSession {
             return
           }
         }
-        if (record.fact.type === 'steer/applied') {
+        if (record.fact.type === 'steer/applied' &&
+            record.fact.steerIds.some(id => this.history.steerState(id)?.origin?.kind !== 'host')) {
           try {
             flight.batchObserver?.reset()
             flight.policyStop = undefined
@@ -1167,9 +1179,39 @@ class Session implements TextSession {
     })
   }
 
+  // Keep the original admission until the host has evidence of delivery. A
+  // crash between admission and presentation must not silently lose the mail.
+  private async attachHostInputs(flight: Flight) {
+    if (!this.inlineHostInputs || !this.freshAdmissions.size ||
+        this.queueSignal?.aborted || flight.policyStop || flight.stopping ||
+        this.journal.supportsSteering === false || this.journal.supportsTurnOrigin !== true) return
+    const active = this.history.input(flight.id)!
+    const through = this.queueDeferred ? this.deferredThrough ?? this.history.revision : 0
+    if (active.admitted <= through) return
+    const notices: InputState[] = []
+    for (const id of this.freshAdmissions.keys()) {
+      const input = this.history.input(id)
+      if (input?.status !== 'queued' || input.admitted <= through) continue
+      if (input.origin?.kind === 'human') return
+      if (input.origin?.kind === 'host' && !this.history.steerState(id)) notices.push(input)
+    }
+    if (!notices.length) return
+    const selected = this.inlineHostInputs(active, notices)
+    for (const notice of notices) {
+      if (!selected.has(notice.inputId)) continue
+      if (flight.controller.signal.aborted || this.closed || this.fault || this.flight !== flight) return
+      await this.commit({
+        type: 'steer/admitted', inputId: flight.id, start: flight.start,
+        steerId: notice.inputId, text: notice.text, origin: notice.origin,
+      })
+    }
+  }
+
   /** Cut the pending steering at one serialized boundary, after the entire committed tool batch. */
   private async beforeModel(flight: Flight) {
     const receipt = await this.serial(async () => {
+      if (this.closed || this.fault || this.flight !== flight || flight.controller.signal.aborted) return
+      if (!this.history.pendingSteerIds().length) await this.attachHostInputs(flight)
       if (this.closed || this.fault || this.flight !== flight || flight.controller.signal.aborted) return
       const steerIds = this.history.pendingSteerIds()
       if (steerIds.length)
@@ -1276,7 +1318,8 @@ class Session implements TextSession {
           isActive: () => this.flight === flight && this.history.active === id && !this.closed && !this.fault,
         })
         if (scoped?.length) flight.tools = new SessionTools({ tools: scoped }, flight.tools)
-        flight.discovery = this.openToolDiscovery?.(flight.liveAdmission, this.history.approval!.policy)
+        flight.discovery = this.openToolDiscovery?.(flight.liveAdmission, this.history.approval!.policy,
+          () => !!flight.restrictConfirmedTools)
         if (flight.discovery) {
           // Capture only this input's direct tools, before adding the discovery
           // controls or deferred candidates. A policy change can narrow them.
@@ -1295,14 +1338,7 @@ class Session implements TextSession {
             { tools: [flight.discovery.tool, ...(flight.discovery.additionalTools ?? [])] },
             flight.tools,
           )
-          flight.tools.setInputAliases(flight.discovery.inputAliases)
         }
-      } else if (!toolBudgetExhausted && flight.discovery) {
-        // All results from the preceding batch have committed before generate is reachable.
-        const additions = flight.discovery
-          .takeSelected()
-          .filter((tool) => !flight.tools.definitions.some((definition) => definition.name === tool.definition.name))
-        if (additions.length) flight.tools = new SessionTools({ tools: additions }, flight.tools)
       }
       if (!flight.model) {
         const binding = this.history.input(id)!.binding
@@ -1352,6 +1388,14 @@ class Session implements TextSession {
           flight.extension = { port, lookup, candidates: names }
         }
         }
+      }
+      // A native catalog already owns its candidates. Otherwise mount only
+      // currently available selections from this session or the previous batch.
+      if (!toolBudgetExhausted && flight.discovery && (!first || (!flight.extension && flight.discovery.hasRetained))) {
+        const additions = flight.discovery
+          .takeSelected()
+          .filter((tool) => !flight.tools.definitions.some((definition) => definition.name === tool.definition.name))
+        if (additions.length) flight.tools = new SessionTools({ tools: additions }, flight.tools)
       }
       const selector = this.selectHistory
       const prefix = first && selector ? this.history.completedPrefix() : undefined
@@ -1413,6 +1457,12 @@ class Session implements TextSession {
         let tools = toolBudgetExhausted
           ? []
           : h.tools.offered(flight.liveAdmission, approval?.policy, flight.restrictConfirmedTools)
+        const discovery = flight.discovery
+        if (tools.length && !flight.extension && discovery?.searchDescription) {
+          const description = discovery.searchDescription()
+          tools = Object.freeze(tools.map(t => t.name === discovery.tool.definition.name
+            ? Object.freeze({ ...t, description }) : t))
+        }
         if (this.toolEntry && tools.length) {
           const direct = h.tools.entryPoint(tools, this.toolEntry)
           const names = new Set(tools.map((t) => t.name))

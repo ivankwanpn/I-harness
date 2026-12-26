@@ -28,7 +28,25 @@ The model sees inspected values and call statuses. A JSON return value is also a
 
 The program executes inside a QuickJS worker. File access, commands and other external operations go through the host. Starting a program grants none of its child operations. Under `ask-changes`, searches, reads and session bookkeeping proceed under the same rules as direct calls. The normal approval card displays the specific write or execution request. A denied call rejects in the program. Requests that require explicit confirmation still follow the normal Desktop decision path under full access. An existing restricted, read-only or role-specific selection stays restricted.
 
-The host serializes writes and commands. Up to ten safe reads may run together. The default active budget is 120 seconds and a caller may request at most 300 seconds. The call allowance scales with the selected time at 1,024 calls per minute, with a minimum of one and an upper bound of 2,048. Invalid attempts count. The script limit is 64 KiB. A frame is limited to 256 KiB and one value to 192 KiB. Typed program traffic has a 16 MiB aggregate limit. Human approval waits and host persistence of per-call intents and receipts pause the active deadline. Target execution remains timed, and cancellation still applies during a wait.
+## Scheduling and waits
+
+The Desktop registry runs up to ten independent, concurrency-safe reads at once. Use `Promise.all` for reads such as `read_file`, `find_files` and `search_text`. Writes and foreground commands run one at a time, even inside `Promise.all`. The host treats shell commands as execution regardless of the command text. Each call goes through the current permission checks.
+
+When the host offers `run_in_background` and `check_local_command`, independent commands can run as background jobs. The host launches them in order. The processes can overlap once started. A command that finishes immediately may already have an exit receipt. Check each returned `jobId` before relying on its output. For example, in a workspace with two independent checks, the following program starts both and reads their current states.
+
+```ts
+const launches = await Promise.all(['node check-a.cjs', 'node check-b.cjs'].map(command =>
+  tools.run_local_command({ command, run_in_background: true })))
+for (const launch of launches) {
+  inspect(launch.jobId ? await tools.check_local_command({ id: launch.jobId }) : launch)
+}
+```
+
+For a short delay, use `await new Promise(resolve => setTimeout(resolve, 100))`. QuickJS provides `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval`. A timer accepts a function, a delay in milliseconds and optional callback arguments. It returns a numeric id. Up to 256 timers may be pending. Timers count toward the active deadline. They are cleared when the program ends, even if the next step reuses the same QuickJS scope. Use a job or agent's own status or wait tools to track work.
+
+The default active budget is 120 seconds and a caller may request at most 300 seconds. The call allowance scales with the selected time at 1,024 calls per minute, with a minimum of one and an upper bound of 2,048. Invalid attempts count. The script limit is 64 KiB. A frame is limited to 256 KiB and one value to 192 KiB. Typed program traffic has a 16 MiB aggregate limit. Human approval waits and host persistence of per-call intents and receipts pause the active deadline. Target execution remains timed, and cancellation still applies during a wait.
+
+The reference for this scheduling rule is DSH `0.3.0-rc.4` (`22a53e17`). Its `packages/core/tool-registry-ptc/src/ptc.ts` asks the tool pipeline for each call's execution mode. In `packages/core/tools/src/pipeline.ts`, only an explicit `isConcurrencySafe()` result of `true` permits overlap. The Bash and PowerShell tools omit this declaration. DSH's `packages/ptc-runtime/ptc-runtime-node/src/node-api-policy.ts` also retains the four timer functions when Node APIs are disabled. Neo implements those functions in QuickJS and clears timers after each program.
 
 ## Embedding
 
@@ -87,7 +105,7 @@ workspace, runtime or other host resource is created:
 - An unset environment variable selects the scoped registry described above.
 - An explicitly empty value selects four read bindings. The host supplies
   `read_file`, `find_files`, `search_text` and `get_tool_details`.
-  Fixed Desktop bindings use a 1,500 ms ceiling and two parallel calls.
+  Fixed Desktop bindings use a 1,500 ms ceiling and up to two concurrent safe reads.
 - A nonempty value accepts `create_workspace_file` and/or
   `edit_workspace_file`, comma-separated, nonempty, unique and canonical with
   no whitespace or empty entries. Any other name (including `apply_patch`,
@@ -214,12 +232,10 @@ The per-run host scheduler (`createBoundedPtcScheduler`) is a FIFO
 reader/writer barrier. Only descriptors explicitly attested
 `effect: 'read' && concurrencySafe: true` are shared, up to
 `maxConcurrentCalls`. Every other call (writes, reads without the attestation,
-execute, unclassified or unknown metadata) is exclusive: it cannot start until
-all earlier running reads have fully settled, it runs alone in admission order,
-and no later read may enter while it is active or queued ahead of it. Reads and
-writes mixed in one `Promise.all` therefore drain and commit in model-visible
-request order even when the guest awaits them in reverse; the broker records
-receipts in admission order. Aborted queued entries are removed and never
+execute, unclassified or unknown metadata) runs alone. It waits for earlier
+reads to settle and blocks later reads until it finishes. Independent reads
+can finish out of order. The broker lists receipts in admission order.
+Aborted queued entries are removed and never
 launch. Each runtime run gets a fresh scheduler, so a late abandoned handler
 from a timed-out run cannot block a later run.
 
@@ -227,14 +243,14 @@ The broker's `dispatched` field means a call was admitted to host execution
 (including waiting behind the barrier). To keep abandoned queued calls
 unambiguous, the outer durable `ptc/run` record adds `handlerInvoked` and
 `started` (both booleans) to every call receipt: `true` only when the adapter
-handler for that call was actually entered. A write queued behind a read and
-aborted by timeout/cancel has `dispatched: true` (admitted), `status:
-'abandoned'`, `outcome.kind: 'abandoned'`, `handlerInvoked: false`,
-`started: false`, no approval question and **no file effect**. An in-flight
-write awaiting approval or executing that is abandoned has `handlerInvoked:
-true`; its side effects are not rolled back and `partial: true` records that
-uncertainty. Late guest/handler/approval settlement after abandonment changes
-neither the file nor the durable record.
+handler for that call was actually entered. A write still queued behind a read
+when the deadline expires has `handlerInvoked: false`, `started: false` and
+`notStarted: true`. No target runs and no approval is requested. The scheduler
+can acknowledge this cancellation during cleanup with `status: 'settled'`
+and `outcome.kind: 'cancelled'`. An abandoned request can also have
+`handlerInvoked: true` while still awaiting approval. Check `notStarted`,
+`errorCode` and `outcomeUnknown` for target evidence. Cancellation cannot undo
+earlier effects. A late reply cannot rewrite a settled program record.
 
 Write failures returned by the real workspace tool (for example stale
 `version` → `FILE_CHANGED`, missing match → `EDIT_NOT_FOUND`) remain structured
@@ -250,16 +266,16 @@ handler.
 
 `run_code` accepts only `{ code, description?, timeoutMs? }` (unknown fields
 are rejected before any worker starts). Guest code is the body of an async
-function in QuickJS-ng WASM with only `tools` and ECMAScript intrinsics. No
-Node/host APIs, filesystem, network, timers, modules, MCP, CUA or secrets are
-exposed. Without the F2 `writeTools` opt-in there are no write descriptors at
+function in QuickJS-ng WASM with `tools`, ECMAScript intrinsics and the
+per-program timers described above. The guest has no direct Node, filesystem,
+network, module or process access. Without the F2 `writeTools` opt-in there are no write descriptors at
 all; with it, only the opted real built-in workspace file write tools are
 reachable through the broker.
 
 Each guest `tools.<name>(args)` call is validated by the strict protocol broker
 (descriptor schema, closed objects, forbidden keys, frame/output/call limits)
 and dispatched through a bounded host scheduler (default 2 concurrent calls,
-configurable 1–8). Only descriptors attested `effect: 'read'` and
+configurable 1–10). Only descriptors attested `effect: 'read'` and
 `concurrencySafe: true` share slots, so only those safe reads may overlap.
 Explicitly opted writes (F2) and any non-attested kind are exclusive barriers
 as described above; the outer `run_code` body is itself marked
@@ -323,7 +339,7 @@ Core records the outer exchange normally:
       "args": { "id": "a" },
       "effect": "read",
       "concurrencySafe": true,
-      "status": "settled | abandoned | pending | submitted",
+      "status": "settled | abandoned",
       "dispatched": true,
       "handlerInvoked": true,
       "started": true,
@@ -340,11 +356,14 @@ outer `errorCode` `PTC_RUN_FAILED`, `PTC_RUN_TIMEOUT`, `PTC_RUN_CANCELLED` or
 without starting a guest. With the F3 recorder, a persistence failure replaces
 the outer code with `PTC_RECORD_UNCONFIRMED` while keeping the actual runtime
 outcome in the content described above. The turn stays valid for subsequent
-inputs. On wall
-timeout or cancellation the QuickJS worker is terminated, in-flight dispatched
-calls are recorded `abandoned` with `partial: true` where applicable, and any
-late handler settlement is ignored by the runtime and never changes the durable
-record.
+inputs. At timeout the supervisor stops the guest immediately and signals
+outstanding calls. Handlers can return cleanup receipts during the configured
+termination grace period. A confirmed shell termination can therefore appear
+as a cancelled command inside a timed-out program. Unresolved dispatched
+calls are abandoned and make the program partial. An unconfirmed effect
+can set the outer error to `TOOL_EXECUTION_OUTCOME_UNKNOWN` while the
+program record retains `reason: 'timeout'`. Verify external state before
+retrying the operation.
 
 Replay is plain core history replay: reopening the workspace re-renders the
 stored `tool/request` and `tool/result` content without starting the PTC
@@ -420,8 +439,8 @@ Run recording adds evidence after a program finishes. A crash between a file cha
 
 ## Human approval wait is excluded from the guest timeout
 
-The wall deadline bounds guest execution and host tool work, not the time a
-person takes to read and answer an approval card. Without this distinction a
+The wall deadline covers guest execution and host tool work. The host pauses
+it while a person reads and answers an approval card. Without this distinction a
 normal PTC nested write (`run_code` → `create_workspace_file` → native
 approval card) could hit `PTC_RUN_TIMEOUT` while the card was still waiting for
 a human, abandoning the dispatched handler before any file was written.
@@ -432,27 +451,24 @@ a human, abandoning the dispatched handler before any file was written.
   validated internal deadline update to the worker so QuickJS's soft interrupt
   backup moves with the parent deadline. CPU time spent before or after the
   wait is still bounded; an infinite loop still times out and can be terminated.
-- `local-session` registers a pause only for the exact internally generated
+- `local-session` registers an approval pause for the exact internally generated
   `ptc:<runId>:<callId>` while its real `invokeNestedTool` is pending. Its
   `requestApproval` wrapper pauses only when core marks the context with the
   trusted `nestedCall: true` marker and that exact call id is registered.
-  Top-level approvals, model-chosen ids resembling PTC ids, slow target-tool
-  handlers, scheduler queue time before a handler starts, and other host work
-  do not pause the guest budget. No approval is granted, cached or bypassed by
-  pausing; allow/deny still comes from the normal per-call card and propagates
-  as success/`denied`.
+  The host separately pauses while writing per-call intents and receipts.
+  Slow target handlers and time spent in the scheduler queue do not request
+  a pause. No pause grants or caches permission.
 - Explicit turn cancellation, `AbortSignal`, runtime `dispose()` and close
   still abort and clean pending approvals immediately, including while paused.
-  The abandoned/partial evidence rules are unchanged. The fixed Desktop catalog has a 1,500 ms ceiling. The scoped Desktop registry
+  The fixed Desktop catalog has a 1,500 ms ceiling. The scoped Desktop registry
   uses 120,000 ms by default. Approval waiting can exceed the active budget.
 
-Regression coverage uses real QuickJS and real Desktop host/RPC:
-`packages/ptc-quickjs/test/runtime.test.mjs` pauses a 200 ms budget across a
-450 ms host wait (allow succeeds; policy denial is catchable with no host
-write; CPU loop after a 500 ms wait still times out; cancel/dispose clean up).
-`packages/local-session/test/ptc-host.test.mjs` drives two 450 ms human approval
-waits under a 200 ms run budget through real core/session composition (allow
-executes, deny never reaches the target handler). The Desktop guarded-write E2E
+Regression coverage uses real QuickJS and the Desktop host.
+`packages/ptc-quickjs/test/runtime.test.mjs` checks long approval waits, CPU
+timeouts after a pause, timer cleanup across programs and cancellation.
+`packages/local-session/test/ptc-host.test.mjs` drives two 1,250 ms approval
+waits under a 1,000 ms run budget. The allowed call executes and the denied
+call never reaches the target handler. The Desktop guarded-write E2E
 waits 1000 ms on each of two native cards under a 700 ms timeout: allow creates
 the file, deny leaves the second file absent and returns `denied`, with normal
 receipts and no lingering approvals or grants. Existing slow-host-handler and
@@ -462,9 +478,10 @@ queued-behind-barrier timeout tests remain in place.
 
 The library defaults to a 750 ms active wall timeout (the fixed Desktop catalog uses
 1500 ms max override; explicit host configuration may request up to 300000 ms),
-6 calls, 8 KiB frame/output, 8 MiB guest heap, 128 KiB guest stack, 4096-byte
-script and 2 concurrent nested calls. All are host-configurable through the
-opt-in object.
+6 calls, 8 KiB frame/output, an 8 MiB QuickJS memory setting, a 128 KiB guest
+stack, a 4,096-byte script and 2 concurrent safe reads. All are configurable
+through the host opt-in object. The [QuickJS memory setting](../packages/ptc-quickjs/README.md#isolation-and-threat-model)
+can reject an oversized allocation while smaller allocations together exceed it.
 
 Tests in `packages/local-session/test/ptc-host.test.mjs` use a fake streaming
 `TextModel` with real model request frames through `localWorkspace`, real

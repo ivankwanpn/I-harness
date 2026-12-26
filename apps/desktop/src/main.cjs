@@ -296,13 +296,17 @@ function createWindow() {
   win.webContents.on('will-attach-webview', (event) => event.preventDefault())
   for (const event of ['maximize', 'unmaximize'])
     win.on(event, () => router.active?.output({ kind: 'window/state', maximized: win.isMaximized() }))
-  win.webContents.on('render-process-gone', () => void router.cancel())
+  win.webContents.on('render-process-gone', () => {
+    router.active?.forgetComputerUse?.()
+    void router.cancel()
+  })
   win.on('closed', () => {
     workspaceConfirmations.cancelAll('window-closed')
   })
   win.webContents.on('did-start-navigation', (event) => {
     if (event.isMainFrame && !event.isSameDocument) {
       readyForNavigation = false
+      router.active?.forgetComputerUse?.()
       void router.cancel()
     }
   })
@@ -621,10 +625,13 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           }
           if (
             msg.event.type === 'models/changed' ||
-            (msg.event.settingsWorkspace && msg.event.type === 'question-wait/changed')
+            (msg.event.settingsWorkspace && (msg.event.type === 'question-wait/changed' ||
+              (msg.event.type === 'extensions/changed' &&
+                ['computer-use', 'computer-use-control'].includes(msg.event.bundleId))))
           ) {
             for (const item of router.list()) {
               if (item.home || !item.online() || (item === instance && !msg.event.settingsWorkspace)) continue
+              if (item === instance && msg.event.type === 'extensions/changed') continue
               if (!msg.event.settingsWorkspace || item.scope === msg.event.settingsWorkspace)
                 item.settingsChanged(msg.event.type)
             }
@@ -1263,8 +1270,12 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       register() {
         return rpc('settings/register-folder', { workspace: folder, directoryId }).then(announceFolders)
       },
+      forgetComputerUse() {
+        if (!home) void rpc('workspace/forget-computer-use', {}).catch(() => {})
+      },
       leave() {
         accessDialog?.abort()
+        if (!home) void rpc('workspace/deactivated', {}).catch(() => {})
         const pendingCheck = workspaceConfirmations.pendingFor(channel)
         workspaceConfirmations.cancelOwner(channel, 'view-replaced')
         if (pendingCheck)

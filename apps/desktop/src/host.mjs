@@ -30,7 +30,7 @@ import {
 } from '@ih-neo/commit-log-journal'
 import { outputBrowser } from './output-browser.mjs'
 import { unconfirmedTool } from './unconfirmed-tool.mjs'
-import { continuationRequested, holdRequested, recoveryEvidence, recoveryPolicy } from './turn-recovery.mjs'
+import { continuationRequested, holdRequested, readOnlyAssignment, recoveryEvidence, recoveryPolicy } from './turn-recovery.mjs'
 import { sourceLink, sourceRevision, listRecordedSources, openRecordedSource } from './recorded-sources.mjs'
 import { choiceOf, sameSelection } from './model-choice.mjs'
 import { manualTerminals } from './manual-terminals.mjs'
@@ -56,6 +56,7 @@ import {
   COMPUTER_USE_EXTENSION_PACKAGE,
   createDesktopComputerUse,
   createDesktopComputerUseControl,
+  bindComputerUseConversation,
 } from './computer-use.mjs'
 import {
   localWorkspace,
@@ -376,11 +377,16 @@ async function hostForWorkspace(
     })
   const finder = conversationFinder(config, ws, navigation, emit)
   const hostLifetime = new AbortController()
-  const targets = settingsTargets(config, ws, emit, [
+  const targets = settingsTargets(config, ws, notice => {
+    if (notice.settingsWorkspace === ws.sessionScope && notice.type === 'extensions/changed' &&
+        ['computer-use', 'computer-use-control'].includes(notice.bundleId)) revokeComputerUse()
+    emit(notice)
+  }, [
     COMPUTER_USE_EXTENSION_PACKAGE,
     COMPUTER_USE_CONTROL_EXTENSION_PACKAGE,
   ])
   const originBySnapshot = new WeakMap()
+  const reportsBySnapshot = new WeakMap()
   const approvalOrigins = new WeakMap()
   let goalDriver
   const goalV3Coordinators = new Map()
@@ -482,6 +488,10 @@ async function hostForWorkspace(
   // never replace the main file reader, terminal, or approval selection.
   const primaryPane = { version: 0 }
   const sidePane = { version: 0 }
+  let workspaceVisible = !config.deferred
+  const revokeComputerUse = bindComputerUseConversation([computerUse, computerUseControl], {
+    primaryPane, actors, visible: () => !closed && workspaceVisible,
+  })
   const paneFor = id => id && sidePane.view?.id === id ? sidePane : primaryPane
   function detachSide() {
     sidePane.version++
@@ -1158,10 +1168,8 @@ async function hostForWorkspace(
     // Operator recovery must not require a configured model just to record a durable disposition.
     // Derive the same real session binding lazily; selectedClient is only invoked when an actor
     // actually needs a model (for example the optional one-shot operator notice turn).
-    const selection = choiceOf(
-      client?.binding ??
-        (actors.get(id)?.session.snapshot().inputs.at(-1) ?? paneFor(id).view?.snapshot?.inputs?.at(-1))?.binding,
-    )
+    const initialBinding = client?.binding ??
+      (actors.get(id)?.session.snapshot().inputs.at(-1) ?? paneFor(id).view?.snapshot?.inputs?.at(-1))?.binding
     const rootQueue = []
     const rootObservedTurns = new Set()
     let resumeRecovery
@@ -1169,6 +1177,10 @@ async function hostForWorkspace(
       deferRecovery(resume) { resumeRecovery = resume },
       async deliverMessage(effect) {
         const rootInputId = 'teammate:' + effect.messageId
+        const owner = teamServices.get(id)
+        if (owner?.rootQueue !== rootQueue || owner.disabled)
+          throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
+        const route = owner.leadBinding
         const grant = policies.current(id, birth)
         const approval = grant?.policy ?? actors.get(id)?.session.snapshot().inputs
           .findLast(i => i.origin?.kind === 'human')?.approval ?? 'scoped'
@@ -1176,17 +1188,18 @@ async function hostForWorkspace(
           id,
           rootInputId,
           effect.body,
-          selection,
+          choiceOf(route),
           'workspace',
           undefined,
           undefined,
           approval,
-          undefined,
+          { teamNotice: owner, birth, fingerprint: route?.fingerprint },
           undefined,
           undefined,
           { kind: 'host', purpose: 'teammate' },
         )
-        if (effect.kind === 'completion' && admitted.status === 'cancelled' && !rootQueue.length)
+        if ((effect.kind === 'completion' || effect.kind === 'message') &&
+            admitted.status === 'cancelled' && !rootQueue.length)
           return { inputId: admitted.inputId, reportOnly: true }
         const known = actors.get(id)?.session.input(admitted.inputId)
         if (!rootObservedTurns.has(admitted.inputId) && !TEAMMATE_ROOT_INPUT_TERMINAL_STATUS[known?.status])
@@ -1235,6 +1248,7 @@ async function hostForWorkspace(
       stateRoot: ws.stateRoot,
       root: { sessionId: id, birth, memberId: id },
       config: teammateConfig(id),
+      maxActiveSubagents: async () => (await ws.subagentCapacity.read()).maxActiveSubagents,
       ledgerRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'ledger'),
       actorRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'actors'),
       modelFactory: async ({ role, previousBinding }) => {
@@ -1243,7 +1257,7 @@ async function hostForWorkspace(
           return restoreInputModel(ws.load, previousBinding, ws.load.signal)
         }
         const active = actors.get(id)?.session.snapshot().inputs.findLast((input) => input.status === 'started')
-        const parent = choiceOf(active?.binding) ?? selection
+        const parent = choiceOf(active?.binding ?? teamServices.get(id)?.leadBinding ?? initialBinding)
         return ws.teams.models.openMember(role, parent, (choice) => selectedClient(choice, false))
       },
       maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
@@ -1271,6 +1285,7 @@ async function hostForWorkspace(
       birth,
       service,
       tools: [...createTeammatesTools(service), ...service.boardTools],
+      leadBinding: initialBinding,
       rootQueue,
       rootObservedTurns,
       resumeRecovery,
@@ -1330,6 +1345,10 @@ async function hostForWorkspace(
       // Starts committed after close is not accepted; already-observed turns
       // remain reachable through close so their terminal facts persist.
       if (closed) return
+      // A service can outlive several root actors and model selections.
+      // A notification never chooses a new model on its own.
+      const input = actor.session.input(turnId)
+      if (input?.binding && input.origin?.kind !== 'host') entry.leadBinding = input.binding
       entry.rootObservedTurns.add(turnId)
       enqueueTeamRootLifecycle(id, entry, async () => {
         if (entry.disabled) return
@@ -2124,6 +2143,8 @@ async function hostForWorkspace(
     }
     if (notice.type === 'committed') {
       const { fact } = notice.record
+      if (['turn/stopped', 'turn/interrupted', 'turn/failed', 'turn/approval-policy'].includes(fact.type))
+        revokeComputerUse(id)
       const rootTeam = teamServices.get(id)
       if (fact.type === 'input/cancelled' && rootTeam && rootTeam.birth === actor.log.records()[0]?.digest) {
         const index = rootTeam.rootQueue.indexOf(fact.inputId)
@@ -2194,9 +2215,12 @@ async function hostForWorkspace(
       if (fact.type === 'tool/request' && actor.live) actor.live = { ...actor.live, phase: 'tool', text: '' }
       if (fact.type === 'steer/applied' && actor.live) {
         const owner = actor.operatorInputs.get(fact.inputId)
-        const latest = fact.steerIds.map(key => actor.session.steerState(key))
-          .findLast(s => s?.origin?.kind === 'human')
-        if (owner && latest) owner.progressOnly = holdRequested(latest.text)
+        const human = fact.steerIds.map(key => actor.session.steerState(key))
+          .filter(s => s?.origin?.kind === 'human')
+        if (owner && human.length) {
+          owner.progressOnly = holdRequested(human.at(-1).text)
+          if (human.some(s => readOnlyAssignment(s.text))) owner.readOnlyAssignment = true
+        }
         actor.live = { ...actor.live, step: notice.record.revision, phase: 'requesting', text: '' }
       }
       if (
@@ -2216,6 +2240,8 @@ async function hostForWorkspace(
           : undefined,
         actor.log.records()[0].digest,
       )
+      if (fact.type === 'input/cancelled' && fact.inputId.startsWith('teammate:'))
+        attachRetiredReport(displayed, id, openTextEventHistory(actor.log))
       if (fact.type === 'input/admitted' && !['goal', 'host'].includes(fact.origin?.kind))
         displayed.title = localSessionTitle(fact.text || fact.references?.[0]?.name)
       const approvalOrigin = approvalOrigins
@@ -2283,6 +2309,7 @@ async function hostForWorkspace(
       return
     }
     if (notice.type === 'fault') {
+      revokeComputerUse(id)
       if (
         notice.error.code === 'TURN_OUTCOME_UNKNOWN' &&
         actor.session.unconfirmedTurn === notice.error.inputId
@@ -2415,7 +2442,7 @@ async function hostForWorkspace(
         for (let r = priorHead + 1; r <= snapshot.headRevision; r++) {
           const { record } = snapshot.entryAt(r)
           if (record.fact.type === 'turn/interrupted' || record.fact.type === 'input/cancelled')
-            post(id, { type: 'committed', record: displayRecord(record) })
+            post(id, { type: 'committed', record: attachRetiredReport(displayRecord(record), id, snapshot) })
         }
       }
       if (receipt) {
@@ -2595,9 +2622,12 @@ async function hostForWorkspace(
           signal,
           projectSource,
           goalTool,
+          builtInServiceRead,
         ) => {
           const context = { ...original, signal: signal ?? original.signal }
           context.signal.throwIfAborted()
+          if (operatorInputs.get(context.inputId)?.readOnlyAssignment && effect !== 'read' &&
+              goalTool?.builtIn !== true) return 'deny'
           let rename
           if (call.name === 'apply_symbol_rename') {
             try {
@@ -2626,6 +2656,7 @@ async function hostForWorkspace(
             birth: log.records()[0].digest,
             policy: policyInfo?.policy ?? 'ask-all',
             ...(policyInfo?.confirmEachCall && { confirmEachCall: true }),
+            ...(builtInServiceRead === call.name && effect === 'read' && { builtInServiceRead }),
             ...(goalTool?.builtIn === true && goalV3Coordinator && context.liveAdmission === true &&
               { builtInGoal: true }),
             ...(call.name === 'run_command' && operatorInputs.get(context.inputId)?.workspaceEdits &&
@@ -2924,7 +2955,7 @@ async function hostForWorkspace(
     const internal = !!scheduled?.goalTicket || !!scheduled?.goalV3Ticket
     if ((isGoalInput(inputId) || isGoalV3RoundInput(inputId)) && !internal)
       reject('GOAL_AUTHORITY_REQUIRED', '這類輸入身分保留給原目標呼叫者。')
-    const done = internal ? null : goalDriver?.userPending(id)
+    const done = internal || scheduled?.teamNotice ? null : goalDriver?.userPending(id)
     try {
       return await admitInput(
         id,
@@ -2983,6 +3014,8 @@ async function hostForWorkspace(
       if (closed) reject('HOST_CLOSED', 'The desktop host closed.')
       const goalTicket = scheduled?.goalTicket
       const goalV3Ticket = scheduled?.goalV3Ticket
+      if (scheduled?.teamNotice && (scheduled.teamNotice !== teamServices.get(id) || scheduled.teamNotice.disabled))
+        reject('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       if (goalV3Ticket && !await goalV3Ticket.authorize('admit'))
         reject('GOAL_AUTHORITY_REQUIRED', '目標已停止或執行權已變更。')
       goalTicket?.check()
@@ -3060,7 +3093,7 @@ async function hostForWorkspace(
           reject('VIDEO_SOURCE_MISSING', '請重新選擇這個會話的影片。')
       }
       const interactive =
-        !scheduled && !inputId.startsWith('team-review:') && !inputId.startsWith('team-report:')
+        (!scheduled || !!scheduled.teamNotice) && !inputId.startsWith('team-review:') && !inputId.startsWith('team-report:')
       // Video inputs keep their own attachment-only tools in local-session.
       const controlled = !!goalTicket || !!goalV3Ticket || interactive
       const human = interactive && origin?.kind === 'human'
@@ -3151,6 +3184,14 @@ async function hostForWorkspace(
                 continuing: human && continuationRequested(text),
                 ...(workspaceSession && { readTeam: () => teammateQuarantineStatus(id) }),
               }) : null
+          const ownerId = goalV3Ticket?.anchor.humanInputId
+          const prior = (scheduled?.teamNotice || ownerId) && actor.session.snapshot()
+          const parent = ownerId ? actor.session.input(ownerId) : scheduled?.teamNotice
+            ? prior.inputs.findLast(i => i.origin?.kind === 'human' && i.start) : undefined
+          const instruction = human ? text : parent?.origin?.kind === 'human' ? parent.text : undefined
+          const readOnly = readOnlyAssignment(instruction) || (parent?.origin?.kind === 'human' &&
+            prior.steering?.some(s => s.inputId === parent.inputId && s.start === parent.start &&
+              s.origin?.kind === 'human' && s.status === 'applied' && readOnlyAssignment(s.text)))
           actor.operatorInputs.set(inputId, {
             ...(human && workspaceEdits && !sideParent(id) && !recovery &&
               !continuationRequested(text) && { goalCandidate: true }),
@@ -3159,8 +3200,12 @@ async function hostForWorkspace(
               { seenGoal: goalV3Ref(goalAtSend) }),
             ...(human && goalAtSend === undefined && attemptBirth === actor.log.records()[0].digest &&
               Number.isSafeInteger(emptyGoalSeq) && emptyGoalSeq > 0 && { emptyGoalSeq }),
-            ...(handoff && { handoff }),
+            // A child can finish while its parent is still active. A later
+            // delivery must not introduce a stale prior interruption as a task.
+            ...(handoff && { handoff: origin?.purpose === 'teammate'
+              ? { hazards: handoff.hazards } : handoff }),
             ...(human && holdRequested(text) && { progressOnly: true }),
+            ...(readOnly && { readOnlyAssignment: true }),
             ...(human && attemptBirth === actor.log.records()[0].digest && continuationRequested(text) && {
               continueGoal: goalV3Ref(goalAtSend),
             }),
@@ -3213,8 +3258,25 @@ async function hostForWorkspace(
       }
     })
   }
+  // A cancellation retires a wake, not the report. Attach the actual trusted
+  // admission so paging and intervening replies cannot change how it renders.
+  function attachRetiredReport(row, id, snapshot) {
+    const f = row.fact
+    if (f.type !== 'input/cancelled' || !f.inputId.startsWith('teammate:')) return row
+    let reports = reportsBySnapshot.get(snapshot)
+    if (!reports) {
+      const held = ws.location(id).reportOnlyTeamWakes(snapshot, teammateConfig(id).teamId)
+      reports = new Map()
+      for (const input of snapshot.inputs) {
+        if (input.status !== 'cancelled' || input.origin?.kind !== 'host' || input.origin.purpose !== 'teammate') continue
+        reports.set(input.inputId, { teammateReportText: input.text, ...(held.has(input.inputId) && { teammateReportOnly: true }) })
+      }
+      reportsBySnapshot.set(snapshot, reports)
+    }
+    return Object.assign(row, reports.get(f.inputId))
+  }
   async function goalSnapshot(id, log) {
-    const snapshot = openTextEventHistory(log)
+    const snapshot = Object.freeze({ ...openTextEventHistory(log), sessionId: id })
     if (snapshot.hasToolApprovals) {
       try {
         const index = approvalHistory()
@@ -3234,9 +3296,10 @@ async function hostForWorkspace(
     }
     return snapshot
   }
-  function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision) {
+  function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision, snapshot) {
     const row = displayRecord(record),
       reference = sourceLink(record, lookup, knownTurn)
+    if (snapshot) attachRetiredReport(row, snapshot.sessionId, snapshot)
     const write = changeRevision(record, lookup, hasWorkspaceProgramEdits)
     const approvalOrigin = approvalIndex?.take(record.fact, false, approvalRevision)
     if (approvalOrigin) row.approvalOrigin = approvalOrigin
@@ -3339,6 +3402,7 @@ async function hostForWorkspace(
           snapshot.birth.slice(2),
           approvalOrigins.get(snapshot),
           snapshot.approvalRevisionAt(record.revision),
+          snapshot,
         ),
       ),
       ...(steering?.length && { steering }),
@@ -3360,6 +3424,7 @@ async function hostForWorkspace(
           snapshot.birth.slice(2),
           approvalOrigins.get(snapshot),
           snapshot.approvalRevisionAt(record.revision),
+          snapshot,
         ),
       ),
     }
@@ -3405,6 +3470,7 @@ async function hostForWorkspace(
     return task
   }
   async function selectView(id, draft, anchor, pinned, pane = primaryPane) {
+    if (pane === primaryPane && primaryPane.view) revokeComputerUse()
     // Invalidate acquisitions before the first await. A fork reply can still be in transport,
     // so a writer awaiting its first selection need not belong to the old visible session.
     const version = ++pane.version
@@ -3840,13 +3906,7 @@ async function hostForWorkspace(
     if (kind === 'computer-use/answer') return computerUse.answer(p)
     if (kind === 'extensions/change') {
       const state = await preferences(kind, p)
-      if (p?.action === 'disable') {
-        if (p.bundleId === 'computer-use') {
-          computerUse.revoke()
-          computerUseControl.revoke()
-        }
-        if (p.bundleId === 'computer-use-control') computerUseControl.revoke()
-      }
+      if (p?.bundleId === 'computer-use' || p?.bundleId === 'computer-use-control') revokeComputerUse()
       return state
     }
     if (isWorkspacePreference(kind)) return preferences(kind, p)
@@ -3923,7 +3983,13 @@ async function hostForWorkspace(
         return projectSessionDiagnostics({ ...report, queueDormant: true })
       return report
     }
+    if (kind === 'workspace/deactivated' || kind === 'workspace/forget-computer-use') {
+      if (kind === 'workspace/deactivated') workspaceVisible = false
+      revokeComputerUse()
+      return true
+    }
     if (kind === 'workspace/activated') {
+      workspaceVisible = true
       invalidate()
       // Plans may have been rescheduled from another folder's settings while
       // this host was in the background. Reconcile on every real return.
@@ -3932,6 +3998,7 @@ async function hostForWorkspace(
       return true
     }
     if (kind === 'workspace/settings-changed') {
+      if (p.type === 'extensions/changed') revokeComputerUse()
       if (p.type === 'models/changed') {
         invalidate()
         targets.invalidateModels()
@@ -4900,6 +4967,7 @@ async function hostForWorkspace(
         if (!meta) reject('TEAMMATE_SESSION_REQUIRED', '請先建立一般工作區會話。')
         if (!meta.birth || !isWorkspaceSession(meta.header))
           reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友模式。')
+        let detached
         const mode = await serial(id, async () => {
           const actor = actors.get(id)
           if (actor && actor.session.snapshot().inputs.some(unfinished))
@@ -4910,11 +4978,14 @@ async function hostForWorkspace(
             entry.closed = true
             entry.disabled = true
             teamServices.delete(id)
-            await entry.service.close().catch(() => {})
+            detached = entry
           }
           if (actor) await release(id, actor)
           return saved
         })
+        // A finishing child may be waiting to deliver through serial(id).
+        // Release that queue before joining its publisher.
+        if (detached) await detached.service.close().catch(() => {})
         post(id, { type: 'teammates/mode/changed', enabled: mode.enabled, birth: meta.birth })
         return { enabled: mode.enabled, birth: meta.birth }
       }
@@ -5067,6 +5138,8 @@ async function hostForWorkspace(
       case 'approval/change': {
         const selected = pane.view
         const { birth, inputId, start, expectedRevision, policy } = p
+        if (selected?.id === id && selected.birth === birth && policies.current(id, birth)?.policy !== policy)
+          revokeComputerUse(id)
         const native = kind === 'approval/native-full'
         if (native !== (policy === 'full-access') || (native && !policies.available))
           reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
@@ -5363,6 +5436,7 @@ async function hostForWorkspace(
             }
           }
           if (version !== pane.version || pane.view?.id !== id) reject('VIEW_REPLACED', '選取的會話已變更。')
+          if (proposalEditsEnabled(id) !== writable) revokeComputerUse(id)
           permissions.set(id, writable)
           if (writable) pane.view.restrictedTools = pane.view.presetTools
           if (!writable && goalDriver.usesProposal(id))
@@ -5371,6 +5445,7 @@ async function hostForWorkspace(
           return { sessionId: id, writable, fullAccessEligible: policies.available && !pane.view.restrictedTools }
         })
       case 'cancel':
+        if (actors.get(id)?.live?.inputId === p.inputId) revokeComputerUse(id)
         try {
           await goalV3Coordinators.get(id)?.coordinator.stop(p.inputId)
         } catch {

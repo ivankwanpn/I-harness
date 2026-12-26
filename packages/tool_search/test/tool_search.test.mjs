@@ -1,24 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { createToolCatalog, toolDiscoveryNames } from '../src/index.ts'
+import { createToolCatalog, toolSearchNames } from '../src/index.ts'
 
 const metadata = (name, description = '') => ({ name, description })
 const names = (page) => page.items.map(({ name }) => name)
 
 describe('deferred tool catalog', () => {
-  it('selects one conventional search name from an injected profile without advertising aliases', () => {
-    expect(toolDiscoveryNames()).toEqual({
-      search: 'tool_search',
-      details: 'get_tool_details',
-      inputAliases: ['find_tools'],
-    })
-    expect(toolDiscoveryNames('canonical')).toBe(toolDiscoveryNames())
-    expect(toolDiscoveryNames('mcp')).toEqual({
-      search: 'search_tools',
-      details: 'get_tool_details',
-      inputAliases: ['find_tools'],
-    })
-    expect(toolDiscoveryNames('mcp')).not.toBe(toolDiscoveryNames('canonical'))
-    expect(() => toolDiscoveryNames('find_tools')).toThrow(TypeError)
+  it('uses one name for search and one for schema inspection', () => {
+    expect(toolSearchNames).toEqual({ search: 'tool_search', details: 'get_tool_details' })
   })
 
   it('only projects public metadata for exact names allowed in the scope', () => {
@@ -94,6 +82,96 @@ describe('deferred tool catalog', () => {
       'getIssue',
       'a_reference',
     ])
+  })
+
+  it('ranks questions by public text only after a strict miss and keeps identifiers exact', () => {
+    const tools = [
+      { ...metadata('read_project_notes', 'Read project notes.'), effect: 'read' },
+      { ...metadata('edit_project_notes', 'Edit project notes.'), effect: 'write' },
+      { ...metadata('check_local_command', 'Check the status of a background command.'), effect: 'execute' },
+      metadata('issue_lookup', 'Find issue details in the tracker.'),
+    ]
+    const catalog = createToolCatalog({ tools, allowedNames: tools.map(t => t.name) })
+    const lexical = { lexicalFallback: true }
+    for (const [query, result] of [
+      ['please read the project notes', 'read_project_notes'],
+      ['could you edit project notes?', 'edit_project_notes'],
+      ['can you check the background command status', 'check_local_command'],
+      ['check the backgroud command status', 'check_local_command'],
+      ['look up an issue in the tracker', 'issue_lookup'],
+    ]) {
+      expect(catalog.search(query).total).toBe(0)
+      expect(names(catalog.search(query, lexical))[0]).toBe(result)
+    }
+    for (const query of ['unknown project', 'unknown project catalogue', 'private_issue_lookup',
+      'privateIssueLookup', 'private.issue.lookup', 'check_local_comand', 'can you use private_issue_lookup', 'lookup nonexistent']) {
+      expect(catalog.search(query, lexical), query).toEqual({ items: [], total: 0 })
+    }
+    for (const query of ['', 'read_project_notes', 'read_project_note', 'proj not', 'project notes', 'issue details']) {
+      expect(catalog.search(query, lexical)).toEqual(catalog.search(query))
+    }
+    expect(catalog.read('read_project_note')).toBeUndefined()
+  })
+
+  it('segments Chinese questions and descriptions while preserving compound tool names', () => {
+    const tools = [
+      metadata('job_state', '查看背景工作狀態及執行結果。'),
+      metadata('project_search', '搜尋專案文件與範例。'),
+      metadata('list_tasks', '查询项目任务列表和状态。'),
+    ]
+    const catalog = createToolCatalog({ tools, allowedNames: tools.map(t => t.name) })
+    const lexical = { lexicalFallback: true }
+    for (const [query, name] of [
+      ['請問，怎樣查看背景工作狀態？', 'job_state'],
+      ['請幫我搜尋專案中的文件', 'project_search'],
+      ['能帮我查询任务列表吗？', 'list_tasks'],
+    ]) {
+      expect(catalog.search(query).total).toBe(0)
+      expect(names(catalog.search(query, lexical))).toEqual([name])
+    }
+    expect(catalog.search('private.背景工作狀態', lexical).total).toBe(0)
+  })
+
+  it('uses corpus rarity, term frequency and document length with deterministic five-item pages', () => {
+    const tools = Array.from({ length: 7 }, (_, i) =>
+      metadata('board_item_' + i, i === 6 ? 'Inspect board progress progress progress.' : 'Inspect board progress.'))
+    const catalog = createToolCatalog({ tools: [...tools].reverse(), allowedNames: tools.map(t => t.name) })
+    const page = { lexicalFallback: true, limit: 5 }
+    const first = catalog.search('please inspect board progress', page)
+    expect(first).toEqual({ items: [tools[6], ...tools.slice(0, 4)], total: 7, nextOffset: 5 })
+    expect(catalog.search('please inspect board progress', { ...page, offset: 5 }))
+      .toEqual({ items: tools.slice(4, 6), total: 7 })
+    expect(catalog.search('please inspect board progress progress', page)).toEqual(first)
+
+    const entries = [
+      metadata('a_long', 'Find invoices. ' + 'unrelated '.repeat(20)),
+      metadata('b_short', 'Find invoices.'),
+      metadata('z_rare', 'Rare invoices.'),
+      ...Array.from({ length: 6 }, (_, i) => metadata('entry_' + i, 'Find archived reports.')),
+    ]
+    const ranked = createToolCatalog({ tools: entries, allowedNames: entries.map(t => t.name) })
+    expect(names(ranked.search('please find rare invoices', page))).toEqual(['z_rare', 'b_short', 'a_long'])
+  })
+
+  it('keeps strict results and pagination ahead of fallback without inspecting hidden or lazy data', () => {
+    const tools = [
+      metadata('project_notes_a', 'Display notes.'),
+      metadata('project_notes_b', 'Display notes.'),
+      { ...metadata('project_other', 'Display references.'),
+        get inputSchema() { throw Error('Private schema') },
+        get execute() { throw Error('Private handler') } },
+      { name: 'project_notes_private', get description() { throw Error('Unauthorized tool') } },
+    ]
+    const catalog = createToolCatalog({ tools: tools.reverse(), allowedNames: ['project_notes_a', 'project_notes_b', 'project_other'] })
+    const options = { lexicalFallback: true, limit: 1 }
+    const first = catalog.search('please display project notes', options)
+    expect(first).toEqual({ items: [metadata('project_notes_a', 'Display notes.')], total: 3, nextOffset: 1 })
+    expect(catalog.search('please display project notes', { ...options, offset: 1 }))
+      .toEqual({ items: [metadata('project_notes_b', 'Display notes.')], total: 3, nextOffset: 2 })
+    expect(catalog.search('display project notes', { ...options, offset: 2 })).toEqual({ items: [], total: 2 })
+    expect(catalog.search('project_notes_private', options)).toEqual({ items: [], total: 0 })
+    expect(catalog.search('private schema references', options)).toEqual({ items: [], total: 0 })
+    expect(catalog.read('project_notes_private')).toBeUndefined()
   })
 
   it('matches namespaced, camel-case, and Unicode terms while preserving canonical identity', () => {

@@ -1,9 +1,9 @@
-# @ih-neo/tool-discovery
+# @ih-neo/tool_search
 
 A protocol-neutral catalog for deferred tools. The host supplies public metadata and the canonical names eligible for discovery in the current capability scope. The catalog lets the host keep a fixed baseline tool list, look up deferred tools on demand, and inspect one authorized tool's sanitized public definition without reading its handler.
 
 ```ts
-import { createToolCatalog, toolDiscoveryNames } from '@ih-neo/tool-discovery'
+import { createToolCatalog, toolSearchNames } from '@ih-neo/tool_search'
 
 const catalog = createToolCatalog({
   tools: [
@@ -27,8 +27,7 @@ const page = catalog.search('issue', { limit: 10 })
 const selected = catalog.read('issue_lookup')
 const details = catalog.inspect('issue_lookup')
 
-toolDiscoveryNames() // { search: 'tool_search', details: 'get_tool_details', inputAliases: ['find_tools'] }
-toolDiscoveryNames('mcp') // { search: 'search_tools', details: 'get_tool_details', inputAliases: ['find_tools'] }
+toolSearchNames // { search: 'tool_search', details: 'get_tool_details' }
 ```
 
 ## Scope and selection
@@ -38,18 +37,13 @@ toolDiscoveryNames('mcp') // { search: 'search_tools', details: 'get_tool_detail
 - `read(name)` obtains the selected `{ name, description }` by exact, case-sensitive name. Unknown and unavailable names both yield `undefined`. The host resolves the canonical name against its current capabilities and applies its normal authorization when binding and invoking it. Selection has no side effects. Handlers stay with the host.
 - `inspect(name)` returns `{ name, description, inputSchema?, effect?, availability? }` for one allowed tool, or `undefined` for both unknown and unauthorized names. Only those allowed public fields are copied. The schema is deep-sanitized as plain JSON data and frozen; accessors, cycles, prototypes, functions and non-finite numbers are refused. Plain public fields are snapshotted at construction. An entry whose public fields use accessors stays lazy until `inspect` is explicitly called. Handlers, unknown metadata and denied entries are never read. `inspect` never selects, authorizes or executes a tool. Entries without schema fields still return metadata, so existing metadata-only callers remain valid.
 
-## Host fallback names
+## Model tools
 
-`toolDiscoveryNames(profile)` is the shared naming table for host-fallback meta-tools. Use the returned `search` name for metadata search and `details` for schema inspection. Select the profile once from injected host/model adapter capability, not mutable global environment state:
-
-- `canonical` (default): advertise `tool_search` and `get_tool_details`.
-- `mcp`: advertise `search_tools` and `get_tool_details`; this is the MCP client-guidance example alias, selecting the same argument and result contract.
-
-Never advertise both search names together. `inputAliases` lists historical input-only names (`find_tools`); the host maps those names to the selected search handler without offering another tool definition. These are model-facing host fallback tools. They do not claim OpenAI or Anthropic provider-native tool-search wire support.
+The host advertises `tool_search` for discovery and `get_tool_details` for schema inspection. The search description contains a bounded list of currently eligible names. The session binds selected tools on the next request. Previously used selections are checked against current permissions and routes before reuse. Searching never runs the selected tool.
 
 ## Search and paging
 
-`search(query, { offset?, limit? })` returns `{ items, total, nextOffset? }`. The offset defaults to zero and must be a nonnegative safe integer. The limit defaults to 10 and must be a positive safe integer. `total` counts only eligible matches. Use `nextOffset` with the same query and catalog to continue. A blank query browses eligible entries by canonical name. The page size limits the response and callers can page through the full catalog.
+`search(query, { offset?, limit?, lexicalFallback? })` returns `{ items, total, nextOffset? }`. The offset defaults to zero and must be a nonnegative safe integer. The limit defaults to 10 and must be a positive safe integer. `total` counts only eligible matches. Use `nextOffset` with the same query, catalog and search mode to continue. A blank query browses eligible entries by canonical name.
 
 Search uses Unicode NFKC normalization, lowercase matching, and letter and number tokens with combining marks. Case transitions and punctuation split words in names such as `issueLookup`, `http.v2_search`, or `HTTPExport`. Every distinct query term must match a full name token, a name token prefix, or a full description token. Entire canonical names also match directly, including names with punctuation. Priority groups are:
 
@@ -60,14 +54,15 @@ Search uses Unicode NFKC normalization, lowercase matching, and letter and numbe
 5. Terms match a mix of name and description tokens.
 6. All terms match description tokens.
 
-Within each group, results sort by canonical name using JavaScript code-unit order. Search uses only public name and description text. It tokenizes metadata once per snapshot and calculates relevance without persistent state or a network lookup. A whitespace-only query browses like an empty query. Search never invokes or activates a handler itself.
+Within each group, results sort by canonical name using JavaScript code-unit order. This strict search is the default.
 
-## Upstream decisions
+### Optional BM25 ranking
 
-- Pi queries metadata for tools outside the active set and keeps the discovery definition stable. Neo uses the metadata lookup pattern with explicit selection and simple term precedence. [Pi tool search](https://github.com/earendil-works/pi/blob/06a466935536f8c9bcacb2d5efc0fc021be1bdff/packages/coding-agent/src/extensions/tool-search/tool.ts)
-- DSH separates deferred declarations from activation and applies additions by stable name. Neo keeps the public catalog separate from host binding. [DSH deferred tool projection](https://github.com/deepseek-ai/deepseek-harness/blob/f3803c96974ad4a94195fb97e5c637e9c2a3afe3/packages/llm/llm/src/content.ts#L379-L462)
-- OpenCode filters hidden and denied tools before constructing a reusable discovery inventory. Neo uses a host-supplied allowlist to produce its snapshot. [OpenCode tool snapshot](https://github.com/anomalyco/opencode/blob/fc31a485317970bcf6be7b431a9830aaef875731/packages/core/src/tool.ts#L301-L369)
-- ZCode distinguishes canonical names from aliases and exposes explicit metadata lookup. Neo uses exact canonical names for reading and leaves alias policy to the host. [ZCode tool registry](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/apps/zcode-cli/packages/core/src/tool/registry.ts)
+`catalog.search('how do I read a project issue?', { lexicalFallback: true, limit: 5 })` first runs the same strict search. If the whole catalog has no matches, it can rank free-text candidates using BM25. A page beyond the end of strict results stays empty. Compound identifiers such as `unknown_tool` and `missing.action` do not trigger approximate ranking. Use `read(name)` for strict canonical selection.
+
+The catalog builds this index lazily, following the [Codex 0.179 search handler](https://github.com/openai/codex/blob/def35dcf1e9d26e96d542cbe87d9db15d088cb6b/codex-rs/core/src/tools/handlers/tool_search.rs#L185-L203). Each document contains one authorized public name and description. Search excludes schemas, handlers, private fields and denied metadata. It uses word segmentation for Chinese text through `Intl.Segmenter`. A candidate needs at least two distinct matching words. Rare terms contribute more, repeated occurrences give diminishing returns, and document length is normalized. Ties use canonical name order.
+
+Ranking can find a tool despite an extra or misspelled word when others still match. It does not translate queries, correct identifiers, grant access or invoke tools. Hosts must check the selected tool and arguments under their live policy.
 
 ## Build
 

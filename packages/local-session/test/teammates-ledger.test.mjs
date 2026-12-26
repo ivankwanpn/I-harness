@@ -39,6 +39,46 @@ const rawRows = async (storage, root, id) => {
 }
 
 describe('durable teammates feature journals', () => {
+  it('replays mixed default and override admissions independently of the current limit', async () => {
+    const f = await createFixture({ faulty: false })
+    const original = f.ledger()
+    const first = await original.apply(ROOT_ACTOR, spawnCommand())
+    expect(first.event).not.toHaveProperty('maxActiveSubagents')
+    let limit = 1
+    const ledger = f.ledger({ maxActiveSubagents: async () => limit })
+    const spawn = n => spawnCommand({ operationId: 'fresh-' + n, name: 'agent-' + n, expectedRevision: n })
+    expect(await ledger.apply(ROOT_ACTOR, spawn(1))).toMatchObject({
+      status: 'rejected', code: 'capacity', capacity: { active: 1, limit: 1 },
+    })
+    limit = 5
+    for (let n = 1; n < 5; n++) {
+      expect(await ledger.apply(ROOT_ACTOR, spawn(n))).toMatchObject({
+        status: 'applied', event: { maxActiveSubagents: 5 },
+      })
+    }
+    limit = 1
+    expect(await ledger.apply(ROOT_ACTOR, spawn(4))).toMatchObject({ status: 'duplicate' })
+    expect(await ledger.apply(ROOT_ACTOR, spawn(5))).toMatchObject({ status: 'rejected', capacity: { active: 5, limit: 1 } })
+    const reopened = f.ledger({ maxActiveSubagents: 2 })
+    expect(reopened.headerDigest).toBe(original.headerDigest)
+    expect((await reopened.read()).events).toHaveLength(5)
+    const { state } = await original.read()
+    expect(await reopened.capacity(state)).toEqual({ active: 5, limit: 2 })
+    expect(await f.restart({ maxActiveSubagents: 1 }).plan()).toHaveLength(5)
+    expect(f.world.calls).toEqual([])
+  })
+
+  it('rejects an unverified limit before recording new work, while leaving prior receipts readable', async () => {
+    const f = await createFixture({ faulty: false })
+    for (const value of [null, 0, -1, 1.25, '8', Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => f.ledger({ maxActiveSubagents: value })).toThrow(/maxActiveSubagents/)
+    }
+    const ledger = f.ledger({ maxActiveSubagents: () => { throw Error('unreadable') } })
+    await expect(ledger.apply(ROOT_ACTOR, spawnCommand())).rejects.toMatchObject({ code: 'TEAMMATE_CAPACITY_UNAVAILABLE' })
+    expect((await ledger.read()).events).toEqual([])
+    expect(f.world.calls).toEqual([])
+  })
+
   it('is exported from the public entry and reads empty state without creating storage', async () => {
     expect(publicCreateTeammatesLedger).toBe(createTeammatesLedger)
     expect(publicTeammatesLedgerIds).toBe(teammatesLedgerIds)

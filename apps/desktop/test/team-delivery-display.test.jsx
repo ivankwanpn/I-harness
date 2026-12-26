@@ -111,7 +111,10 @@ describe('team suggestion display', () => {
       { type: 'turn/interrupted', inputId: 'lead', start: 2 },
       { type: 'input/cancelled', inputId },
     ]
-    const rows = timelineRows(facts.map((fact, i) => ({ revision: i + 3, fact })))
+    const rows = timelineRows(facts.map((fact, i) => ({
+      revision: i + 3, fact,
+      ...(fact.type === 'input/cancelled' && { teammateReportOnly: true, teammateReportText: text }),
+    })))
     const report = rows.find(r => r.id === 'teammate-report:3')
     expect(report).toMatchObject({ kind: 'message', role: 'assistant' })
     for (const token of [status, 'unit', result, exit]) expect(report.text).toContain(token)

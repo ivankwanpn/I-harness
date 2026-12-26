@@ -20,6 +20,7 @@ import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 import { completionUsage } from './teammate-usage.mjs'
+import { createTeammateProgressTool } from './teammate-progress.mjs'
 import { checkedWorkspaceFiles, turnVerification } from './teammate-verification.mjs'
 import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
@@ -51,9 +52,10 @@ const roleBriefs = Object.freeze({
   reviewer: 'Independently review the changes and evidence. Report concrete findings with file locations and impact first. Static review only. Flag missing verification.',
   diagnostician: 'Reproduce and isolate the cause using available evidence and offered checks. Explain what was observed, what is inferred and how to verify a fix. Do not edit.',
 })
-function roleInstructions(role) {
+function roleInstructions(role, canReport) {
   return 'Your role is ' + role + '. ' + roleBriefs[role] +
-    ' Work within this assignment. Do not delegate. Report the result, evidence and remaining risks to the lead. After two equivalent unexpected failures, diagnose before retrying. Never claim unrun checks passed.'
+    ' Work within this assignment. Do not delegate. Report the result, evidence and remaining risks to the lead. After two equivalent unexpected failures, diagnose before retrying. Never claim unrun checks passed.' +
+    (canReport ? ' Use send_message with target "lead" for a specific finding that affects other work or a blocker needing help. Continue independent work. Your final answer is delivered automatically, so keep it self-contained and avoid sending it twice.' : '')
 }
 
 const WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
@@ -413,6 +415,7 @@ export function createTeammateActorHost(options) {
     config,
     modelFactory,
     reportFact,
+    sendProgress,
     actorRoot,
     approveTool,
     taskBoard,
@@ -433,6 +436,8 @@ export function createTeammateActorHost(options) {
   if (!isRecord(config)) throw new TypeError('teammate actor host requires the pure teammates config.')
   if (typeof modelFactory !== 'function') throw new TypeError('teammate actor host requires a modelFactory port.')
   if (typeof reportFact !== 'function') throw new TypeError('teammate actor host requires a reportFact port.')
+  if (sendProgress !== undefined && typeof sendProgress !== 'function')
+    throw new TypeError('teammate actor host sendProgress must be a function.')
   if (approveTool !== undefined && typeof approveTool !== 'function')
     throw new TypeError('teammate actor host approveTool must be a function.')
   if (
@@ -448,6 +453,8 @@ export function createTeammateActorHost(options) {
     // Fail closed: absent host ceilings/availability derive no capabilities.
   }
   const actors = new Map()
+  const releasing = new Map()
+  const publishing = new Set()
   const terminalRecords = []
   let closed = false
   let closing
@@ -557,11 +564,19 @@ export function createTeammateActorHost(options) {
     turn.publishStarted = true
     const { fact, info } = await terminalFact(actor, turn, settled)
     terminalRecords.push(Object.freeze({ ...info, fact: Object.freeze(fact) }))
-    const result = await reportFact(fact, info)
-    if (result?.status === 'rejected') {
-      throw localFailure('TEAMMATE_ACTOR_FACT_REJECTED', `隊友終止事實被拒絕：${result.code ?? 'unknown'}`)
+    // A durable terminal fact can release the actor before its parent
+    // delivery finishes. Keep that publication owned through host close.
+    const pending = reportFact(fact, info)
+    publishing.add(pending)
+    try {
+      const result = await pending
+      if (result?.status === 'rejected') {
+        throw localFailure('TEAMMATE_ACTOR_FACT_REJECTED', `隊友終止事實被拒絕：${result.code ?? 'unknown'}`)
+      }
+      return result
+    } finally {
+      publishing.delete(pending)
     }
-    return result
   }
 
   function watchTurn(actor, turn) {
@@ -715,6 +730,13 @@ export function createTeammateActorHost(options) {
     if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'launch-member')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'launchMember 只接受 launch-member 效果。')
+    // A follow-up can be admitted while its previous execution is closing.
+    // Let that writer release its lock before reopening the same child.
+    const priorClose = releasing.get(effect.memberId)
+    if (priorClose) {
+      await priorClose
+      if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
+    }
     const existing = actors.get(effect.memberId)
     if (existing) return { sessionId: existing.sessionId }
     const capabilities = roleCapabilities(effect.role)
@@ -819,16 +841,21 @@ export function createTeammateActorHost(options) {
         : []
       const info = { memberId: effect.memberId, role: effect.role, capabilities, canEdit }
       const approve = approveTool ?? defaultApprove
+      const progress = sendProgress && createTeammateProgressTool(root, effect.memberId, childSessionId, sendProgress)
       queueController = new AbortController()
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
         queueSignal: queueController.signal,
         maxToolCalls: toolCallLimit,
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
-        extraInstructions: roleInstructions(effect.role),
-        toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
-        operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools, ...confinedSnapshotCheckTools, ...confinedSnapshotCommandTools],
+        extraInstructions: roleInstructions(effect.role, !!progress),
+        // Never lend the child's private grant to a package tool with the same name.
+        toolFilter: (tool) => tool === progress?.tool || allowedToolNames.has(tool.definition.name),
+        operatorTools: () => [...roleTools, ...boardTools, ...(progress ? [progress.tool] : []),
+          ...workspaceCheckTools, ...confinedSnapshotCheckTools, ...confinedSnapshotCommandTools],
         requestApproval: (call, context, toolEffect, ...rest) => {
+          if (progress && call.name === progress.tool.definition.name)
+            return Promise.resolve(progress.approve(call, context, toolEffect))
           // Keep the exact existing callback shape for every other tool. For the check pilot,
           // enrich fresh approval info with the operator-authored command so a host callback can
           // knowingly confirm every invocation. Malformed or unauthorized calls are denied
@@ -1012,6 +1039,31 @@ export function createTeammateActorHost(options) {
     }
   }
 
+  // Called inside the supervisor's serialized pump. The durable member,
+  // binding, inbox and receipts survive release of the local execution.
+  function releaseIdle(state) {
+    if (closed || shuttingDown) return
+    for (const [id, actor] of actors) {
+      const member = state.members.find(item => item.id === id)
+      if (!member || member.sessionId !== actor.sessionId || member.status !== 'idle' ||
+          member.activeTurnId || member.wakeId || member.recovery || member.disposition ||
+          actor.unstarted.length || actor.run.session.snapshot().inputs.some(
+            input => input.status === 'queued' || input.status === 'started',
+          )) continue
+      // A watcher can still be unwinding the very report that committed
+      // this terminal receipt. Never close over an unresolved publication.
+      if ([...actor.turns.values()].some(turn => !turn.settled || !state.receipts.some(
+        receipt => receipt.memberId === id && receipt.turnId === turn.turnId,
+      ))) continue
+      actors.delete(id)
+      actor.queueController.abort()
+      for (let i = terminalRecords.length - 1; i >= 0; i--)
+        if (terminalRecords[i].memberId === id) terminalRecords.splice(i, 1)
+      const task = Promise.resolve().then(() => closeActorResources(actor)).finally(() => releasing.delete(id))
+      releasing.set(id, task)
+    }
+  }
+
   /**
    * Bounded graceful shutdown. It rejects new port calls, cancels only live
    * `started` child inputs currently owned by actor turns (never root inputs or
@@ -1048,9 +1100,9 @@ export function createTeammateActorHost(options) {
         }
       }
       let timedOut = false
-      if (entries.length) {
+      if (entries.length || releasing.size || publishing.size) {
         let timer
-        const waits = Promise.allSettled(entries.map(({ turn }) => Promise.resolve(turn.done))).then(
+        const waits = Promise.allSettled([...releasing.values(), ...publishing, ...entries.map(({ turn }) => turn.done)]).then(
           () => 'finished',
         )
         const timeout = new Promise((resolve) => {
@@ -1107,9 +1159,10 @@ export function createTeammateActorHost(options) {
       closed = true
       if (shuttingDown) {
         await shutdownPromise
-        await Promise.allSettled(lateCleanup)
+        await Promise.allSettled([...lateCleanup, ...releasing.values(), ...publishing])
         return
       }
+      await Promise.allSettled([...releasing.values(), ...publishing])
       for (const actor of actors.values())
         for (const turn of actor.turns.values())
           if (turn.done) await Promise.allSettled([turn.done])
@@ -1131,6 +1184,7 @@ export function createTeammateActorHost(options) {
 
   return Object.freeze({
     ports: Object.freeze({ launchMember, deliverMessage, startTurn, interruptTurn }),
+    releaseIdle,
     waitForTurns,
     terminalFacts: () => Object.freeze([...terminalRecords]),
     sessionIdFor: (memberId) => actors.get(memberId)?.sessionId,

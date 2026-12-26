@@ -679,7 +679,9 @@ describe("HTTP transport integration and prepared evidence", () => {
       },
     })
     const { client } = clientWith(new Response(body, { status: 200 }))
-    expect(await streamClient(client)).toEqual([{ type: "end" }])
+    expect(await streamClient(client)).toEqual([
+      { type: "error", error: expect.objectContaining({ code: "EMPTY_RESPONSE" }) },
+    ])
     expect(cancelled).toBe(1)
 
     let consumerCancelled = 0

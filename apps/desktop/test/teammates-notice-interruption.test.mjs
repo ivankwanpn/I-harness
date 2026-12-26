@@ -347,7 +347,11 @@ it.each(['missing follow-up', 'PTC count only'])('keeps the unread report across
   if (count) await rpc('ptc/mode', { enabled: true })
   await submit({ inputId: 'lead', text: 'Check the report' })
   const pending = i => until(() => events().filter(m => m.event.item?.token)[i]?.event.item)
-  await decide(await pending(0))
+  const first = await pending(0)
+  // A newer queued human request has priority over injecting mail into the
+  // current step. Keep a genuine uninspected report behind this boundary.
+  if (count) await submit(queued)
+  await decide(first)
   const message = await until(async () => (await open()).pending.find(notice))
   const seen = await until(() => received.get(count ? 'hidden' : 'wait-alpha'))
   const stale = count && await pending(1)
@@ -371,7 +375,10 @@ it.each(['missing follow-up', 'PTC count only'])('keeps the unread report across
     await rpc('acknowledge', turn)
     const view = await open()
     expect(view.headRevision).toBe(restored.headRevision)
-    expect(view.pending).toEqual([message])
+    expect(view.pending.map(ticket)).toEqual(count
+      ? [expect.objectContaining({ inputId: queued.inputId }), ticket(message)]
+      : [ticket(message)])
+    expect(view.pending.at(-1)).toEqual(message)
     expect(view.dormantQueue).toBe(true)
     expect(retired(view)).toEqual([])
     expect(sent(view)).toEqual(count ? ['hidden'] : ['spawn-alpha', 'wait-alpha'])

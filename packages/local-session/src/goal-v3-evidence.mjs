@@ -360,7 +360,33 @@ function* fileSteps(clause) {
   yield [clause.slice(start), visible.slice(start)]
 }
 
-function fileRequirements(clause, targets, suffix) {
+// A dotted name can be a property of an object already in this instruction.
+// Require both the field reference and its actual own-property chain. A bare
+// read, a write or a path in another instruction still needs a file receipt.
+function suppliedField(texts, part, gap, name, tail) {
+  if (!((/^JSON\s*(?:物件|[對对]象)?的$/iu.test(gap) && /^\s*(?:欄位|栏位|字段)/u.test(tail)) ||
+      (/^(?:the )?value of$/iu.test(gap) && /^\s+from (?:this |the )?JSON\s*(?:[:：{]|$)/iu.test(tail)))) return false
+  return texts.some(text => {
+    const start = text.indexOf('{')
+    if (start < 0 || !text.includes(part)) return false
+    let value = json(text.slice(start, text.lastIndexOf('}') + 1))
+    for (const key of name.split('.')) {
+      if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) return false
+      value = value[key]
+    }
+    return true
+  })
+}
+
+// Only an explicit byte count before or after this one path narrows a read.
+function prefixBytes(gap, tail) {
+  const count = (!gap && /^\s*的?前\s*(\d+)\s*(?:[個个]\s*)?(?:位元組|字[節节]|bytes?)\s*$/iu.exec(tail)) ||
+    (!tail.trim() && /^(?:only )?(?:the )?first (\d+) bytes? (?:of|from)$/iu.exec(gap))
+  const n = Number(count?.[1])
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined
+}
+
+function fileRequirements(clause, targets, suffix, texts) {
   // “Read A and B across turns, confirm the versions are unchanged.”
   // A comma can separate that check from its subjects. Don't carry the
   // requirement across sentences, denials, or a new list of named files.
@@ -389,13 +415,24 @@ function fileRequirements(clause, targets, suffix) {
       let name = match[1] ?? match[2]
       if (end && !gap && match[2]) name = name.replace(/^(?:以及|和|及|與|与)/u, '')
       end = match.index + match[0].length
+      const tail = rest.slice(end)
+      if (!write && !stable && suppliedField(texts, part, gap, name, tail)) continue
       const key = fileKey(name)
       const need = targets.get(key) ?? {}
       if (write) {
         need.write = true
         // The modifier belongs to this target, never the filename or another clause.
         if (/^(?:(?:an\s+)?empty(?:\s+file)?|(?:一[個个])?空白?(?:檔案?|档案?|文件))$/iu.test(gap)) need.empty = true
-      } else need.read = true
+      } else {
+        const limit = action && prefixBytes(gap, tail)
+        if (limit && (/^(?:only )/iu.test(gap) || /(?:只|僅|仅|\bonly\s*)$/iu.test(part.slice(0, action.index))))
+          need.prefixOnly = true
+        // Any full read of the same target takes precedence over a prefix.
+        if (!need.read) need.limit = limit
+        else if (need.limit && limit) need.limit = Math.max(need.limit, limit)
+        else delete need.limit
+        need.read = true
+      }
       if (stable) {
         need.stable = true
         if (across || paired) need.crossTurn = true
@@ -404,7 +441,10 @@ function fileRequirements(clause, targets, suffix) {
       group.push(need)
     }
     if (group.length) previous = group
-    else if (action && !write) for (const need of previous) need.read = true
+    else if (action && !write) for (const need of previous) {
+      need.read = true
+      delete need.limit
+    }
   }
 }
 
@@ -422,7 +462,7 @@ function requirements(objectives) {
     const requested = m => m && !excluded(m.index) &&
       (execute.test(clause.slice(0, m.index)) || mustPass.test(clause.slice(m.index + m[0].length)))
     const acceptance = userAcceptance.exec(clause)
-    if (acceptance && !excluded(acceptance.index)) user = true
+    if (acceptance && !excludedAction(clause.slice(0, acceptance.index))) user = true
     if (requested(testSuite.exec(clause))) tests = true
     for (const command of clause.matchAll(new RegExp(packageTest, 'giu')))
       if (clause.trim() === command[0] || requested(command)) runners.add(command[1].toLowerCase())
@@ -446,7 +486,7 @@ function requirements(objectives) {
     fileList.push(fileList.length ? clause.replace(/^\s*and\s+/iu, '') : clause)
     const suffix = clauses[i + 1] && clauses[i + 2]
     if (suffix && clause.includes('.') && startsWithFile(suffix.trimStart().replace(/^and\s+/iu, ''))) continue
-    fileRequirements(fileList.join('、'), targets, suffix)
+    fileRequirements(fileList.join('、'), targets, suffix, objectives)
     fileList.length = 0
   }
   return { ids, tools, runners, tests, targets, user }
@@ -571,27 +611,36 @@ function executableCheck(row, jobs, revision, root) {
     status: version(revision) && value.revision === revision ? 'passed' : 'stale' }
 }
 
-// Verify every page at the delivered version. A zero-byte file still
-// requires a real read from offset zero, with the same version and EOF.
-function reportRead(items, write) {
+// Parallel reads can settle out of order. Select only receipts at this
+// version after the write, then hash their contiguous coverage from zero.
+function reportRead(items, write, limit) {
   const { path, version, totalBytes, bytes } = write.value
-  let offset = 0, hash
+  const size = totalBytes ?? bytes
+  if (!Number.isSafeInteger(size) || size < 0) return
+  const wanted = Math.min(size, limit ?? size)
+  const pages = []
   for (const row of items) {
     const file = row.value
     if (row.name !== 'read_file' || row.result.errorCode || row.args?.path !== path ||
         (write.name !== 'read_file' && !precedes(write, row)) ||
         file?.path !== path || file.version !== version || file.offset !== (row.args.offset ?? 0) ||
         (row.args.version != null && row.args.version !== version) ||
-        file.totalBytes !== (totalBytes ?? bytes) || typeof file.content !== 'string') continue
-    if (file.offset === 0) {
-      offset = 0
-      hash = createHash('sha256')
-    }
-    if (!hash || file.offset !== offset) continue
-    offset += Buffer.byteLength(file.content)
-    hash.update(file.content)
-    if (offset === file.totalBytes && file.nextOffset === undefined)
-      return { read: row.ref, sha256: hash.digest('hex') }
+        file.totalBytes !== size || typeof file.content !== 'string' ||
+        !Number.isSafeInteger(file.offset) || file.offset < 0) continue
+    pages.push(row)
+  }
+  const hash = createHash('sha256')
+  let offset = 0
+  for (const row of pages.sort((a, b) => a.value.offset - b.value.offset)) {
+    const file = row.value
+    if (file.offset > offset) break
+    const data = Buffer.from(file.content)
+    const end = file.offset + data.length
+    if (end < offset || end > size || (end === size ? file.nextOffset !== undefined : file.nextOffset !== end))
+      continue
+    hash.update(data.subarray(offset - file.offset, wanted - file.offset))
+    offset = Math.min(end, wanted)
+    if (offset === wanted) return { read: row.ref, sha256: hash.digest('hex') }
   }
 }
 
@@ -617,17 +666,24 @@ function compareTurns(reads, write, ctx) {
 
 // Check the actual file again, pinned on every page. A matching filename,
 // a successful write response or an old read alone cannot verify delivery.
-async function deliveredDigest(pin, write) {
+async function deliveredDigest(pin, write, limit) {
   const { path, version, totalBytes, bytes } = write.value
+  const wanted = Math.min(limit ?? Infinity, totalBytes ?? bytes)
   const hash = createHash('sha256')
   let offset = 0
   for (;;) {
-    const page = await pin(path, version, offset, 65536)
+    // Leave at least four bytes for a final request, the native reader's
+    // minimum page size. A pinned file already known to end within the
+    // prefix can be read to EOF even if it has fewer than four bytes.
+    const remaining = limit && limit < (totalBytes ?? bytes) ? limit - offset : Infinity
+    const maxBytes = remaining > 65536 ? Math.min(65536, remaining - 4) : remaining
+    if (maxBytes < 4) return
+    const page = await pin(path, version, offset, maxBytes)
     if (page.version !== version || page.offset !== offset || page.totalBytes !== (totalBytes ?? bytes)) return
     hash.update(page.content)
     offset += Buffer.byteLength(page.content)
-    if (offset === page.totalBytes) break
-    if (!page.content || offset !== page.nextOffset) return
+    if (offset === wanted) break
+    if (offset > wanted || !page.content || offset !== page.nextOffset) return
   }
   const sha256 = hash.digest('hex')
   if (write.name.startsWith('create_') && digest(write.args.content) !== sha256) return
@@ -807,8 +863,13 @@ async function inspect(source, goal, ctx, events) {
   if (required.tests || required.runners.size) return missing('The requested test run has no matching verified receipt.')
   for (const [path, write] of [...files, ...requestedReads]) {
     const { version } = write.value
-    const report = comparisons.get(fileKey(path)) ?? reportRead(items, write)
     const need = required.targets.get(fileKey(path))
+    const limit = write.name === 'read_file' && !need?.stable ? need?.limit : undefined
+    if (limit && need.prefixOnly && items.some(row =>
+      row.name === 'read_file' && !row.result.errorCode && row.args?.path === path && row.value?.path === path &&
+      typeof row.value.content === 'string' && row.value.offset + Buffer.byteLength(row.value.content) > limit))
+      return fileFailure(path, 'was read beyond the requested prefix. Report the over-read and do not repeat it.')
+    const report = comparisons.get(fileKey(path)) ?? reportRead(items, write, limit)
     const covered = tested.has(path) || (revision && checks.size)
     const named = need || objectives.some(text => text.includes(path))
     const label = named ? path : ''
@@ -816,11 +877,13 @@ async function inspect(source, goal, ctx, events) {
       const empty = (write.value.totalBytes ?? write.value.bytes) === 0
       if (empty !== !!need?.empty) return fileFailure(label, empty ? 'is empty.' : 'was requested empty.')
     }
+    if (!report && limit)
+      return fileFailure(label, `needs the first ${limit} bytes at one version, starting at offset 0.`)
     if (!report && (need?.read || (!covered && (tested.size || named))))
       return fileFailure(label, 'needs a complete read at one version. Read all pages starting at offset 0.')
     let sha256
     try {
-      sha256 = await deliveredDigest(pin, write)
+      sha256 = await deliveredDigest(pin, write, limit)
     } catch (error) {
       ctx.signal.throwIfAborted()
       return fileFailure(label, error?.code === 'FILE_CHANGED' ? 'changed since the recorded version. Read it again.' :
@@ -829,6 +892,7 @@ async function inspect(source, goal, ctx, events) {
     if (!sha256 || (report && report.sha256 !== sha256))
       return fileFailure(label, 'does not match the recorded contents at that version.')
     proof.push({ kind: 'file', ...write.ref, version, sha256, ...(report && { read: report.read }),
+      ...(limit && limit < write.value.totalBytes && { readBytes: limit, totalBytes: write.value.totalBytes }),
       ...(report?.baseline && { baseline: report.baseline }) })
   }
   if (interrupted.length) {

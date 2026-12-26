@@ -1,4 +1,12 @@
 .neo-role-settings {container-type:inline-size;min-width:0;}
+.neo-subagent-capacity {border-bottom:1px solid var(--pref-rule);}
+.neo-subagent-capacity label {cursor:pointer;}
+.neo-preferences .neo-subagent-capacity input[type=number] {
+  field-sizing:content;min-width:min(100%,6.5em);max-width:100%;
+  font-variant-numeric:tabular-nums;text-align:end;
+}
+.neo-preferences .neo-subagent-capacity .neo-setting-actions {margin-inline-start:auto;}
+.neo-preferences .neo-subagent-capacity small[role=alert] {color:var(--ih-danger);}
 .neo-role-settings>p {font-size:12.5px;line-height:1.6;color:var(--ih-muted);margin:0;padding:14px 20px;}
 .neo-role-settings>p[role="alert"],.neo-role-pref .neo-role-unavailable {color:var(--ih-danger);}
 .neo-role-pref {

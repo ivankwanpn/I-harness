@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
+import { isApprovalPolicy } from '@ih-neo/core'
 import {
   COMPUTER_USE_CONTROL_EXTENSION_METADATA,
   COMPUTER_USE_EXTENSION_METADATA,
@@ -9,6 +10,7 @@ import {
   createDesktopControlledComputerUseRuntime,
 } from '@ih-neo/computer-use-runtime'
 import { localFailure } from '@ih-neo/local-session'
+import { sideParent } from './side-session.mjs'
 
 const APPLICATION_DECISIONS = new Set(['allow', 'allow-always', 'deny', 'deny-always', 'dismissed'])
 const SYSTEM_INPUT_DECISIONS = new Set(['granted', 'denied', 'dismissed'])
@@ -221,6 +223,73 @@ export function createComputerUseBroker(emit) {
 
 const isControlPending = (item) => item?.kind === 'system-input' || item?.mode === 'control'
 
+// One instance per workspace host and per read/control runtime. Its signal is
+// private to the mount. No caller-provided session id alone can recreate it.
+function conversationConsent(runtime, broker, control) {
+  let owner, current
+  function reset() {
+    current?.controller.abort()
+    current = undefined
+  }
+  function consentLifetime(ctx) {
+    const next = owner?.(ctx)
+    if (!next) {
+      if (current?.id === ctx.sessionId) reset()
+      return undefined
+    }
+    if (current?.view !== next.view || current.id !== ctx.sessionId || current.version !== next.version ||
+        current.birth !== next.birth || current.mode !== next.mode || current.workspaceEdits !== next.workspaceEdits) {
+      reset()
+      current = { ...next, id: ctx.sessionId, controller: new AbortController() }
+    }
+    return current.controller.signal
+  }
+  return {
+    toolPackage: Object.freeze({
+      ...runtime.toolPackage,
+      mount: scope => runtime.toolPackage.mount({
+        signal: scope.signal,
+        onDispose: release => scope.onDispose(release),
+        consentLifetime,
+      }),
+    }),
+    bindConversation(resolve) {
+      reset()
+      owner = resolve
+    },
+    revoke() {
+      reset()
+      broker.dismissWhere(item => isControlPending(item) === control)
+      runtime.revoke()
+    },
+  }
+}
+
+/** Only live human turns in this window's continuously selected conversation may share consent. */
+export function bindComputerUseConversation(services, { primaryPane, actors, visible }) {
+  function owner({ sessionId, inputId, start, liveAdmission }) {
+    const view = primaryPane.view
+    const actor = actors.get(sessionId)
+    const operator = actor?.operatorInputs.get(inputId)
+    if (!visible() || liveAdmission !== true || !view || view.id !== sessionId || sideParent(sessionId) ||
+        view.version !== primaryPane.version || view.restrictedTools || !view.birth ||
+        !actor?.log.open || actor.log.records()[0]?.digest !== view.birth ||
+        !operator || !actor.live || actor.live.inputId !== inputId || actor.live.start !== start ||
+        !isApprovalPolicy(actor.live.approval)) return undefined
+    const input = actor.session.input(inputId)
+    if (input?.origin?.kind !== 'human' || input.status !== 'started' || input.start !== start) return undefined
+    return {
+      view, version: view.version, birth: view.birth, mode: actor.live.approval,
+      workspaceEdits: operator.workspaceEdits,
+    }
+  }
+  for (const service of services) service.bindConversation(owner)
+  return sessionId => {
+    if (sessionId !== undefined && sessionId !== primaryPane.view?.id) return
+    for (const service of services) service.revoke()
+  }
+}
+
 /**
  * Per-workspace Desktop computer-use service. Construction loads saved grants
  * fail-closed and builds the filtered cua_observe-only tool package, but calls
@@ -250,9 +319,10 @@ export async function createDesktopComputerUse({
     if (ownsBroker) broker.close()
     throw error
   }
+  const consent = conversationConsent(runtime, broker, false)
   let closing
   return {
-    toolPackage: runtime.toolPackage,
+    ...consent,
     grantsPath: file,
     grantStatus: () => runtime.getGrantStatus(),
     /**
@@ -271,12 +341,12 @@ export async function createDesktopComputerUse({
     },
     answer: (params) => broker.answer(params),
     pending: () => broker.pending(),
-    revoke: () => runtime.revoke(),
     dismissAll: () => broker.dismissAll(),
     getCapabilities: () => runtime.getCapabilities(),
     broker,
     close() {
       if (closing !== undefined) return closing
+      consent.revoke()
       if (ownsBroker) broker.close()
       closing = runtime.close()
       return closing
@@ -316,10 +386,10 @@ export async function createDesktopComputerUseControl({
     if (ownsBroker) broker.close()
     throw error
   }
+  const consent = conversationConsent(runtime, broker, true)
   let closing
-  const dismissControlPending = () => broker.dismissWhere(isControlPending)
   return {
-    toolPackage: runtime.toolPackage,
+    ...consent,
     grantsPath: file,
     grantStatus: () => runtime.getGrantStatus(),
     getCapabilities: () => runtime.getCapabilities(),
@@ -335,20 +405,12 @@ export async function createDesktopComputerUseControl({
     },
     answer: (params) => broker.answer(params),
     pending: () => broker.pending(),
-    /**
-     * Drop session-only control grants and system-input consent, and dismiss
-     * pending control/system prompts without disturbing read-only prompts.
-     */
-    revoke() {
-      dismissControlPending()
-      runtime.revoke()
-    },
     dismissAll: () => broker.dismissAll(),
     broker,
     close() {
       if (closing !== undefined) return closing
+      consent.revoke()
       if (ownsBroker) broker.close()
-      else dismissControlPending()
       closing = runtime.close()
       return closing
     },

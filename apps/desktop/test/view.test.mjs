@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { applyNotice, composerModel, earlierPage, initialView, timelineRows } from '../src/view.mjs'
+import { applyNotice, composerModel, composerPending, earlierPage, initialView, timelineRows } from '../src/view.mjs'
 
 it('displays teammate reports as team activity and preserves identical user-authored JSON verbatim', () => {
   const text = JSON.stringify({ status: 'completed', answer: 'Looks good', usage: {} })
@@ -211,7 +211,9 @@ it('shows the original late report inline after a stopped wait, without turning 
   const late = { ...message, origin: { kind: 'host', purpose: 'teammate' } }
   const cancelled = { type: 'input/cancelled', inputId: id }
   const stopped = { type: 'turn/stopped', inputId: 'previous', start: 2 }
-  const rows = (...list) => timelineRows(list.map((fact, i) => ({ revision: i + 3, fact })))
+  const rows = (...list) => timelineRows(list.map((fact, i) => ({
+    revision: i + 3, fact, ...(fact === cancelled && { teammateReportOnly: true, teammateReportText: late.text }),
+  })))
   const interrupted = { ...stopped, type: 'turn/interrupted' }
   for (const view of [rows(stopped, late, cancelled), rows(late, stopped, cancelled), rows(late, interrupted, cancelled)]) {
     const report = view.filter(r => r.id.startsWith('teammate-report:'))
@@ -220,7 +222,77 @@ it('shows the original late report inline after a stopped wait, without turning 
     expect(view.some(r => r.title === '已取消排隊訊息')).toBe(false)
   }
   expect(rows(stopped, late).at(-1)).toMatchObject({ kind: 'other', label: 'team' })
-  expect(rows(stopped, { type: 'turn/start', inputId: 'new' }, late, cancelled).at(-1)).toMatchObject({ kind: 'other', label: 'team' })
-  expect(rows(stopped, { ...message, origin: { kind: 'human' } }, cancelled).filter(r => r.role === 'user'))
+  expect(rows(stopped, { type: 'turn/start', inputId: 'new' }, late, { ...cancelled }).at(-1)).toMatchObject({ kind: 'other', label: 'team' })
+  expect(rows(stopped, { ...message, origin: { kind: 'human' } }, { ...cancelled }).filter(r => r.role === 'user'))
     .toMatchObject([{ text: message.text }])
+})
+
+it('expands only the exact stopped wait after another child with identical text already woke the lead', () => {
+  const origin = { kind: 'host', purpose: 'teammate' }
+  const alpha = 'teammate:~tm-c-' + 'a'.repeat(24)
+  const beta = 'teammate:~tm-c-' + 'b'.repeat(24)
+  const text = JSON.stringify({ status: 'completed', answer: 'Identical **findings**' })
+  const records = [
+    { revision: 3, fact: { type: 'turn/stopped', inputId, start } },
+    { revision: 4, fact: { type: 'input/admitted', inputId: beta, origin, text } },
+    { revision: 5, fact: { type: 'turn/start', inputId: beta } },
+    { revision: 6, fact: { type: 'turn/end', inputId: beta, start: 5, answer: 'Beta handled' } },
+    { revision: 7, fact: { type: 'input/admitted', inputId: alpha, origin, text } },
+    { revision: 8, fact: { type: 'input/cancelled', inputId: alpha }, teammateReportOnly: true, teammateReportText: text },
+  ]
+  const reports = list => timelineRows(list).filter(r => r.id.startsWith('teammate-report:'))
+  const expected = { kind: 'message', role: 'assistant', text: '**子代理回報**\n\nIdentical **findings**', turn: { id: alpha } }
+  expect(reports(records)).toMatchObject([
+    { kind: 'other', label: 'team', detail: 'Identical **findings**', turn: { id: beta } },
+    expected,
+  ])
+  const tail = initialView({ events: records.slice(-1), pending: [] })
+  expect(timelineRows(tail.records)).toMatchObject([expected])
+  const expanded = earlierPage(tail, { events: records.slice(0, -1) })
+  expect(reports(expanded.records)).toEqual(reports(records))
+  const unmarked = { ...records.at(-1), teammateReportOnly: false }
+  expect(reports([records[0], records[4], unmarked])).toMatchObject([{ kind: 'other', label: 'team' }])
+})
+
+it('renders live teammate steering once without offering a human cancel or recover action', () => {
+  const origin = { kind: 'host', purpose: 'teammate' }
+  const key = 'teammate:~tm-c-' + 'c'.repeat(24)
+  const text = JSON.stringify({ status: 'completed', answer: 'Test result' })
+  const output = { inputId: key, origin, text }
+  const steer = { steerId: key, inputId, start, origin, text }
+  const records = [
+    admitted, started,
+    { revision: 3, fact: { type: 'input/admitted', ...output } },
+    { revision: 4, fact: { type: 'steer/admitted', ...steer } },
+    { revision: 5, fact: { type: 'steer/applied', inputId, start, steerIds: [key], priorAnswer: 'Working' } },
+    { revision: 6, fact: { type: 'input/cancelled', inputId: key }, teammateReportText: text },
+  ]
+  for (const page of [records, records.slice(3), records.slice(5)]) {
+    const rows = timelineRows(page)
+    expect(rows.filter(row => row.label === 'team')).toMatchObject([{ kind: 'other', detail: 'Test result' }])
+    expect(rows.some(row => row.label === 'steer' || row.text === text || row.title === '已取消排隊訊息')).toBe(false)
+    expect(rows.some(row => row.text === 'Working')).toBe(page.length > 1)
+  }
+  const ordinary = { ...steer, origin: { kind: 'human' }, steerId: 'own', status: 'pending' }
+  const user = { inputId: 'human', text, status: 'queued' }
+  const pending = [{ ...output, status: 'queued' }, user]
+  let state = active('', 2)
+  for (const record of records.slice(2)) {
+    state = applyNotice(state, { sessionId: id, sequence: record.revision, type: 'committed', record })
+    if (record.revision >= 4) {
+      expect(state.steering[0].origin).toEqual(origin)
+      expect(composerPending(state)).toEqual({ queued: [], steering: [] })
+      expect(timelineRows(state.records, state.steering).filter(row => row.label === 'team')).toHaveLength(1)
+    }
+  }
+  expect(state.live).toMatchObject({ inputId, start, step: 5 })
+  expect(state.steering[0].status).toBe('applied')
+  for (const status of ['pending', 'applied']) {
+    expect(composerPending({ live: { inputId, start }, pending, steering: [ordinary, { ...steer, status }] }))
+      .toEqual({ queued: [user], steering: [ordinary] })
+  }
+  expect(composerPending({ live: null, pending, steering: [{ ...steer, status: 'unapplied' }] }))
+    .toEqual({ queued: pending, steering: [] })
+  expect(timelineRows([{ revision: 8, fact: { type: 'steer/admitted', ...ordinary } }]).at(-1))
+    .toMatchObject({ role: 'user', text })
 })

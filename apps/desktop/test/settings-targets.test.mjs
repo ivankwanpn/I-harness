@@ -66,6 +66,27 @@ async function fixture(mode = 'home') {
   return { config, current, folder, request, bind, scoped, events, close: host.close }
 }
 
+it('persists a shared active subagent limit per workspace and rejects stale edits', async () => {
+  const { bind, folder, scoped, events } = await fixture()
+  const a = await folder('alpha'), b = await folder('beta')
+  const get = token => scoped(token, 'settings/subagent-capacity')
+  const save = (token, maxActiveSubagents) =>
+    scoped(token, 'settings/save-subagent-capacity', { revision: 0, maxActiveSubagents })
+  const token = await bind(a)
+  const initial = { revision: 0, maxActiveSubagents: 8 }
+  expect(await get(token)).toEqual(initial)
+  for (const value of [0, -1, 1.5, '2', Number.MAX_SAFE_INTEGER + 1])
+    await expect(save(token, value)).rejects.toMatchObject({ code: 'SUBAGENT_CAPACITY_INVALID' })
+  const saved = { revision: 1, maxActiveSubagents: 3 }
+  expect(await save(token, 3)).toEqual(saved)
+  expect(events).toContainEqual(expect.objectContaining({
+    type: 'subagent-capacity/changed', settingsWorkspace: a.sessionScope, ...saved,
+  }))
+  await expect(save(token, 9)).rejects.toMatchObject({ code: 'SUBAGENT_CAPACITY_CHANGED' })
+  expect(await get(await bind(b))).toEqual(initial)
+  expect(await get(await bind(a))).toEqual(saved)
+})
+
 it('persists prices and creates an empty project at home without inventing a workspace', async () => {
   const mount = vi.spyOn(local, 'localWorkspace')
   onTestFinished(() => mount.mockRestore())

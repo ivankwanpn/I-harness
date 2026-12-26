@@ -116,7 +116,9 @@ const host = createComputerUseHost({
 
 `createComputerUseToolPackage` 回傳結構相容於 `@ih-neo/local-session` `ToolPackage` 的物件：
 `{ id: 'computer-use', tools, async mount(scope) { return { execute(name, args, context) } } }`。
-`mount` 惰性建立 `Map<sessionId, Promise<ComputerUseSession>>`：第一次有效執行才以 `host.openSession({ ...scope, sessionId: context.sessionId })` 開啟，同一 `sessionId` 重用，不同 `sessionId` 獨立。`scopeFor(context)` 可提供 delegated／root 範圍；預設為 `{ conversationId: context.sessionId }`。`scope.onDispose` 會等待並關閉此 mount 自己建立的所有 session；卸載後 `execute` 回傳 `CUA_PACKAGE_DISPOSED`，重新 mount 不繼承舊 session、token 或 session grants。
+`mount` 在第一次有效執行時才開啟 session。不同 `sessionId` 各自獨立。`scopeFor(context)` 可提供 delegated／root 範圍，預設為 `{ conversationId: context.sessionId }`。`scope.onDispose` 會等待並關閉這次掛載建立的所有 session。卸載後 `execute` 回傳 `CUA_PACKAGE_DISPOSED`。重新掛載會取得新的控制代碼和觀察資料，預設會再次詢問會話同意。
+
+桌面主機可透過 `scope.consentLifetime(context)` 傳入專用的 `AbortSignal`。同一工作區視窗持續選取同一會話，且建立時的摘要、核准模式和讀取或控制模式都相符時，直接提交的使用者回合才可在閒置後沿用明確同意。應用程式必須重新解析並完整比對身分，已保存的拒絕仍優先。系統輸入另行核准，逐次操作核准與輸入閘門照常檢查。這些會話同意只留在記憶體。切換、取消、撤銷或關閉時，主機須中止該 signal。自訂 `scopeFor` 或委派工作不沿用這項同意。
 
 | 工具 | effect | confirmEachCall | requiresLiveAdmission | timeoutMs／requiredApprovalPolicy |
 | --- | --- | --- | --- | --- |

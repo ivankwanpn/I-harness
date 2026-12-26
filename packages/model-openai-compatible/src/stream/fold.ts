@@ -17,6 +17,7 @@ export function createChatFold(
   let truncated = false
   let primaryFinish: string | undefined
   let refused = false
+  let emittedText = false
   let reasoningContent = ""
   // tool call accumulation: index -> { id, name, argsBuffer }
   const pendingToolCalls = new Map<number, { id: string; name: string; argsBuffer: string }>()
@@ -81,6 +82,7 @@ export function createChatFold(
         events.push({ type: "reasoning", text: reasoningText })
       }
       if (typeof delta.content === "string" && delta.content.length > 0) {
+        emittedText = true
         events.push({ type: "text/chunk", text: delta.content })
       }
       // The second refusal carrier: a string delta.refusal, even without a
@@ -171,6 +173,20 @@ export function createChatFold(
       return malformed("openai-compatible unrecognized tool completion")
     if (invalidToolFields || (primaryFinish === "tool_calls" && !pendingToolCalls.size))
       return malformed("openai-compatible malformed tool call")
+    // A role or usage frame can precede an otherwise empty stop or [DONE].
+    // Keep retry ownership with the caller and never replay emitted output.
+    if (
+      !emittedText &&
+      !reasoningContent &&
+      !pendingToolCalls.size &&
+      (primaryFinish === undefined || primaryFinish === "stop")
+    )
+      return [{
+        type: "error",
+        error: markSafeModelError(
+          Object.assign(new Error("Model response is empty."), { code: "EMPTY_RESPONSE" }),
+        ),
+      }]
     const events: LLMStreamEvent[] = []
     const ids = new Set<string>()
     for (const [, pending] of [...pendingToolCalls].sort(([left], [right]) => left - right)) {

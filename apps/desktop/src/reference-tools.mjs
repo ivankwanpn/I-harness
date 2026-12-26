@@ -9,6 +9,9 @@ const invalid = () => ({
   content: 'Check the reference id and page arguments.',
 })
 const plain = (v) => v && typeof v === 'object' && !Array.isArray(v)
+// These readers already page at 12,000 UTF-16 units. A second byte-based
+// excerpt would hide the native cursor on a page of multibyte text.
+const pageResult = value => ({ content: JSON.stringify(value), inline: true })
 
 function sliceText(text, offset, limit) {
   if (offset > text.length || (offset && /[\uDC00-\uDFFF]/u.test(text[offset] ?? ''))) return
@@ -61,7 +64,7 @@ export function referenceTools(references, inputId, readConversation) {
         try {
           const page = await readConversation(chats.get(sessionId), { cursor, limit, signal: ctx.signal })
           ctx.signal.throwIfAborted()
-          return { content: JSON.stringify({ sessionId, ...page }) }
+          return pageResult({ sessionId, ...page })
         } catch (err) {
           ctx.signal.throwIfAborted()
           return err.code === 'INVALID_REFERENCE_PAGE' ? invalid() : denied()
@@ -103,7 +106,7 @@ export function referenceTools(references, inputId, readConversation) {
         const { name, content, truncated } = attachments.get(attachmentId)
         const part = sliceText(content, offset, limit)
         return part
-          ? { content: JSON.stringify({ attachmentId, name, offset, ...part, truncated }) }
+          ? pageResult({ attachmentId, name, offset, ...part, truncated })
           : invalid()
       },
     })

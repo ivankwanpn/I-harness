@@ -424,7 +424,7 @@ function createToolService(
   scope: ComputerUseToolScope,
   controlled = false,
 ): ComputerUseToolService {
-  const sessions = new Map<string, Promise<ComputerUseSession>>()
+  const sessions = new Map<string, { opening: Promise<ComputerUseSession>; lifetime: AbortSignal | undefined }>()
   const trees = treeObservations()
   const latest = new WeakMap<ComputerUseSession, object>()
   let disposed = false
@@ -438,7 +438,7 @@ function createToolService(
     sessions.clear()
     closePromise = (async () => {
       await Promise.allSettled(
-        pending.map(async (opening) => {
+        pending.map(async ({ opening }) => {
           try {
             const session = await opening
             await session.close()
@@ -460,7 +460,10 @@ function createToolService(
 
   function openFor(context: ComputerUseToolContext, sessionId: string): Promise<ComputerUseSession> {
     const existing = sessions.get(sessionId)
-    if (existing !== undefined) return existing
+    // Delegated scopes must never acquire a foreground conversation's consent.
+    const lifetime = scopeFor === undefined ? scope.consentLifetime?.(context) : undefined
+    if (aborted(lifetime)) throw new ComputerUseHostError('CUA_CANCELLED')
+    if (existing !== undefined && existing.lifetime === lifetime) return existing.opening
     let scopeValue: unknown
     try {
       scopeValue = scopeFor === undefined ? { conversationId: sessionId } : scopeFor(context)
@@ -475,13 +478,19 @@ function createToolService(
     }
     let opening: Promise<ComputerUseSession>
     try {
-      opening = host.openSession({ ...consentScope, sessionId })
+      const open = () => host.openSession({ ...consentScope, sessionId }, lifetime)
+      // A change of owner also retires the previous mount's opaque handles.
+      opening = existing === undefined ? open() : existing.opening.then(async session => {
+        await session.close()
+        if (!active() || aborted(lifetime)) throw new ComputerUseHostError('CUA_CANCELLED')
+        return open()
+      })
     } catch {
       throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
     }
-    sessions.set(sessionId, opening)
+    sessions.set(sessionId, { opening, lifetime })
     void opening.catch(() => {
-      if (sessions.get(sessionId) === opening) sessions.delete(sessionId)
+      if (sessions.get(sessionId)?.opening === opening) sessions.delete(sessionId)
     })
     return opening
   }

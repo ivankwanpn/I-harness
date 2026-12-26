@@ -182,6 +182,54 @@ function Panel({ value = view, job, choices }) {
     close,
   })
 }
+
+test('refreshes the open roster when a late completion retires without starting a lead turn', async () => {
+  const child = { id: 'child', role: 'reviewer', name: 'Recheck', status: 'running' }
+  statuses.agents = [child]
+  const records = [{ revision: 5, fact: { type: 'turn/stopped', inputId: 'lead', start: 2 } }]
+  const update = async (record) => {
+    records.push(record)
+    await act(async () => root.render(React.createElement(Panel, { value: { ...view, records: [...records] } })))
+    await flush()
+  }
+  const reads = () => calls.filter(([kind]) => kind === 'teammates/quarantine/read').length
+  await mount(Panel, { value: { ...view, records: [...records] } })
+  expect(main.querySelector('.neo-agent-state').textContent).toBe('執行中')
+  expect(reads()).toBe(1)
+  const inputId = 'teammate:~tm-c-' + 'c'.repeat(24)
+  const text = JSON.stringify({ status: 'completed', answer: 'Checked' })
+  await update({ revision: 6, fact: { type: 'input/admitted', inputId: 'human', origin: {kind:'human'}, text } })
+  expect(reads()).toBe(1)
+  statuses.agents = [{ ...child, status: 'idle', lastReceipt: { status: 'completed', turnId: 'work', summary: text } }]
+  await update({ revision: 7, fact: { type: 'input/admitted', inputId, origin: {kind:'host', purpose:'teammate'}, text } })
+  expect(main.querySelector('.neo-agent-state').textContent).toBe('已提交報告')
+  expect(reads()).toBe(2)
+  await update({ revision: 8, fact: { type: 'input/cancelled', inputId }, teammateReportOnly: true, teammateReportText: text })
+  expect(main.querySelector('.neo-agent-state').textContent).toBe('已提交報告')
+  expect(reads()).toBe(2)
+})
+
+test('observes a brokered subagent while the lead is still running and refreshes after interruption', async () => {
+  const visible = { ...view, live: { inputId: 'lead', start: 2 }, workspaceEdits: true, headRevision: 3 }
+  function Summary({ value }) {
+    const data = ui.useTeamActivity(bridge, value, false)
+    return React.createElement('output', null, data?.members[0]?.status)
+  }
+  const result = tool => ({
+    revision: 4, toolName: 'run_code', fact: {type: 'tool/result'}, program: { rows: [{ tool }] },
+  })
+  await mount(Summary, { value: { ...visible, records: [result('read_file')] } })
+  expect(calls).toEqual([])
+  statuses.agents = [{ id: 'child', status: 'running' }]
+  await act(async () => root.render(React.createElement(Summary, { value: { ...visible, records: [result('subagent')] } })))
+  expect(main.textContent).toBe('running')
+  statuses.agents = [{ id: 'child', status: 'idle' }]
+  const records = [result('subagent'), { revision: 5, fact: { type: 'turn/interrupted' } }]
+  await act(async () => root.render(React.createElement(Summary, { value: { ...visible, live: null, records } })))
+  expect(main.textContent).toBe('idle')
+  expect(calls.filter(([kind]) => kind === 'teammates/quarantine/read')).toHaveLength(2)
+})
+
 test('the separate team overlay follows assigned work and never exposes manual dispatch or remote content', async () => {
   statuses.runs = [
     { birth: 'stale', id: 'old', tasks: [{ brief: 'other session' }] },

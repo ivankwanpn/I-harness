@@ -20,7 +20,7 @@ const until = async (f, name, ms = 90000) => {
   let edited = false
   const peer = await startLocalModels({
     handleTool({ result }) {
-      if (!result) return { tool: 'find_tools', id: 'tools', args: { names: ['read_file', 'edit_file'] } }
+      if (!result) return { tool: 'tool_search', id: 'tools', args: { names: ['read_file', 'edit_file'] } }
       if (result.id === 'tools')
         return { tool: 'read_file', id: 'original-fee', args: { path: 'src/fees.ts' } }
       if (result.id === 'original-fee') {

@@ -80,6 +80,40 @@ async function unmount(kit) {
 }
 
 describe('tool package mount lifetime', () => {
+  it('binds opt-in consent to its host and conversation, honors saved denials and rejects invalidated owners', async () => {
+    const { host, pkg, fake, presenterKit } = await setup()
+    const owner = new AbortController()
+    const app = { action: 'getApp', selector: 'Demo' }
+    const run = async (target, id = 'a') => {
+      const kit = makeScope()
+      const service = await target.mount({ ...kit.scope, consentLifetime: () => owner.signal })
+      try {
+        return await service.execute('cua_observe', app, contextFor(id))
+      } finally {
+        await unmount(kit)
+      }
+    }
+    expect((await run(pkg)).errorCode).toBeUndefined()
+    expect(host.consentStore.snapshot()).toEqual({ saved: [], sessions: [] })
+    expect((await run(pkg)).errorCode).toBeUndefined()
+    expect(presenterKit.appRequests).toHaveLength(1)
+    expect(await run(pkg, 'b')).toMatchObject({ errorCode: 'CUA_SCOPE_UNAVAILABLE' })
+    const other = await setup()
+    expect((await run(other.pkg)).errorCode).toBeUndefined()
+    expect(other.presenterKit.appRequests).toHaveLength(1)
+    await other.host.dispose()
+    const { selector, scope } = presenterKit.appRequests[0]
+    host.consentStore.decide(selector, scope, 'deny', true)
+    expect(await run(pkg)).toMatchObject({ errorCode: 'APP_ACCESS_DENIED' })
+    host.consentStore.askAgain(selector.id)
+    expect((await run(pkg)).errorCode).toBeUndefined()
+    expect(presenterKit.appRequests).toHaveLength(2)
+    owner.abort()
+    expect(await run(pkg)).toMatchObject({ errorCode: 'CUA_CANCELLED' })
+    expect(fake.calls('selectApp')).toHaveLength(3)
+    await host.dispose()
+  })
+
   it('mounts lazily, reuses a session per tool session id, and keeps separate sessions independent', async () => {
     const { fake, pkg } = await setup()
     const { service, kit } = await mountService(pkg)

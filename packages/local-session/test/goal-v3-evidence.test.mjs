@@ -381,7 +381,8 @@ it.each([
   expect((await f.complete()).errorCode).toBe(pending)
 })
 
-it.each(['通過後由我驗收', '等待用户验收', 'Wait for my acceptance', 'Get user sign-off before closing.'])(
+it.each(['通過後由我驗收', '等待用户验收', '需要我確認。', '完成后需要我验收。', '不需要我確認格式，最後由我驗收。',
+  'Wait for my acceptance', 'Get user sign-off before closing.'])(
   'keeps explicit user acceptance pending even after verification (%s)', async objective => {
     const f = fixture(objective, { source })
     check(f, snapshot())
@@ -397,6 +398,7 @@ it.each(['執行回歸測試', 'Run the regression tests'])('reuses a verified r
 })
 
 it.each(['What does npm test do?', 'Explain how to run regression tests.', 'Do not wait for my acceptance.',
+  '不需要我確認，完成分析就結案。', '完成後不需要我驗收。', '不需要我确认就结案。', '不需我验收。',
   '只需說明如何執行回歸測試，不必由我驗收。', '解释 npm test 的作用。'])(
   'does not mistake discussion or negation for a new test or approval requirement (%s)', async objective => {
     const f = fixture(objective)
@@ -420,6 +422,16 @@ it.each([true, false])('retains applied steering only within its original object
   f.steer('Run the regression tests.', { kind: 'human' }, 'applied')
   f.continueAfter(...resume, ...(changed ? [{ type: 'edit', objective: 'Explain the workflow.' }] : []))
   expect((await f.complete()).errorCode).toBe(changed ? undefined : pending)
+})
+
+it.each([true, false])('only a committed objective edit retires the original file requirement (edited=%s)', async edited => {
+  const f = await filePair('Read original.md.', ['original.md', 'replacement.md'])
+  f.steer('改成只讀取 replacement.md，取消原本 original.md 的要求。', { kind: 'human' }, 'applied')
+  if (edited) f.continueAfter({ type: 'edit', objective: 'Read replacement.md.' })
+  await f.recordRead(1)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(edited ? undefined : pending)
+  if (!edited) expect(result.content).toContain('original.md')
 })
 
 it.each(['preempted', 'requested', 'steer-required', 'host', 'after-steer', 'after-create', 'cancelled', 'unknown', 'unknown-flag', 'success'])(
@@ -1509,6 +1521,119 @@ it.each([
     }
   }
 })
+
+it.each([
+  ['請讀取 JSON 物件的 invoice.total 欄位，回傳數字。資料為 {"invoice":{"total":3}}。', true],
+  ['读取 JSON 对象的 invoice.total 字段。{"invoice":{"total":0}}', true],
+  ['Read the value of invoice.total from this JSON: {"invoice":{"total":null}}.', true],
+  ['Read the value of invoice.total from this JSON: {"invoice":{"other":3}}.', false],
+  ['Read the value of invoice.constructor from this JSON: {"invoice":{}}.', false],
+  ['Read invoice.total. JSON: {"invoice":{"total":3}}.', false],
+  ['Read the value of invoice.total from this JSON file: input.json. Example: {"invoice":{"total":3}}.', false],
+  ['請讀取 JSON 檔案 invoice.total。資料為 {"invoice":{"total":3}}。', false],
+  ['Read the value of invoice.total from this JSON: {"invoice":{"total":3}}. Read invoice.total.', false],
+  ['Create invoice.total. JSON: {"invoice":{"total":3}}.', false],
+])('distinguishes an existing inline JSON field from a workspace file (%s)', async (objective, ok) => {
+  const f = fixture(objective)
+  expect((await f.complete()).errorCode).toBe(ok ? undefined : pending)
+  if (ok) expect(f.goal().completion.evidence).toEqual([])
+})
+
+it.each([
+  ['只讀取 prefix.md 前 32 個位元組，不要讀取其餘內容。', 32],
+  ['只读取 prefix.md 的前 8 个字节。', 8],
+  ['Read only the first 12 bytes of prefix.md.', 12],
+])('verifies the requested byte prefix at the recorded version (%s)', async (objective, maxBytes) => {
+  const f = await filePair(objective, ['prefix.md'])
+  const page = await f.recordRead(0, { maxBytes })
+  expect(page.nextOffset).toBe(maxBytes)
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({
+    kind: 'file', version: page.version, readBytes: maxBytes, totalBytes: page.totalBytes,
+    sha256: createHash('sha256').update(page.content).digest('hex'),
+  })
+})
+
+it('can verify a complete short file within a prefix smaller than the minimum page', async () => {
+  const f = await filePair('Read only the first 3 bytes of prefix.md.', ['prefix.md'])
+  await writeFile(path.join(f.workspace, 'prefix.md'), 'abc')
+  await f.recordRead(0, { maxBytes: 4 })
+  expect((await f.complete()).errorCode).toBeUndefined()
+})
+
+it.each(['只讀取 prefix.md 前 4 個位元組，不要讀取其餘內容。', 'Read only the first 4 bytes of prefix.md.'])(
+  'does not certify a full read as a restricted prefix (%s)', async objective => {
+    const f = await filePair(objective, ['prefix.md'])
+    await f.recordRead(0)
+    const result = await f.complete()
+    expect(result.errorCode).toBe('GOAL_TOOL_VERIFICATION_REQUIRED')
+    expect(result.content).toContain('beyond the requested prefix')
+  })
+
+it('limits the verifier itself to the requested prefix', async () => {
+  const name = 'prefix.md'
+  const page = { path: name, version: revision, offset: 0, totalBytes: 80, content: '12345678', nextOffset: 8 }
+  const queries = []
+  const f = fixture('Read only the first 8 bytes of prefix.md.', { source: { proposal: {
+    ...source.proposal, readFilePage: async args => { queries.push(args); return page },
+  } } })
+  f.record('read_file', { path: name, maxBytes: 8 }, page)
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(queries).toEqual([{ path: name, revision, version: page.version, offset: 0, maxBytes: 8 }])
+})
+
+it('can verify an exact prefix just beyond the maximum native read size', async () => {
+  const f = await filePair('Read only the first 65537 bytes of prefix.md.', ['prefix.md'])
+  await writeFile(path.join(f.workspace, 'prefix.md'), 'x'.repeat(65540))
+  const page = await f.recordRead(0, { maxBytes: 65533 })
+  await f.recordRead(0, { offset: page.nextOffset, version: page.version, maxBytes: 4 })
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({
+    readBytes: 65537, totalBytes: 65540, sha256: createHash('sha256').update('x'.repeat(65537)).digest('hex'),
+  })
+})
+
+it.each(['short', 'changed', 'empty receipt', 'later full', 'earlier full', 'write', 'stable'])(
+  'never treats a prefix as a stronger or unverified result (%s)', async scenario => {
+    const prefix = 'Read only the first 8 bytes of prefix.md.'
+    const objective = {
+      'later full': prefix + ' Read prefix.md.',
+      'earlier full': 'Read prefix.md. ' + prefix,
+      write: 'Create prefix.md. ' + prefix,
+      stable: prefix + ' Read prefix.md across turns and confirm the version is unchanged.',
+    }[scenario] ?? prefix
+    const f = await filePair(objective, ['prefix.md'])
+    if (scenario !== 'empty receipt') await f.recordRead(0, { maxBytes: scenario === 'short' ? 4 : 8 })
+    if (scenario === 'changed') await writeFile(path.join(f.workspace, 'prefix.md'), 'Private fixture contents CHANGED')
+    expect((await f.complete()).errorCode).toBe(pending)
+  })
+
+it.each(['out of order', 'overlap', 'gap', 'other version', 'wrong content', 'invalid EOF', 'before write'])(
+  'checks coverage of parallel versioned file pages (%s)', async scenario => {
+    const name = 'pages.md'
+    const f = await filePair(scenario === 'before write' ? 'Create pages.md and read it back.' : 'Read pages.md.', [name])
+    const read = await workspaceFileReader(f.workspace)
+    const full = await read({ path: name }, signal)
+    await f.recordRead(0, { maxBytes: 8 })
+    if (scenario === 'before write') f.record('create_workspace_file', { path: name, content: full.content },
+      { path: name, version: full.version, totalBytes: full.totalBytes })
+    const args = { path: name, offset: scenario === 'gap' ? 17 : 16, version: full.version }
+    const last = await read(args, signal)
+    if (scenario === 'other version') last.version = 'f'.repeat(64)
+    if (scenario === 'wrong content') last.content = 'x'.repeat(last.content.length)
+    if (scenario === 'invalid EOF') last.nextOffset = last.totalBytes
+    f.record('read_file', args, last)
+    await f.recordRead(0, { offset: 8, version: full.version, maxBytes: scenario === 'overlap' ? 12 : 8 })
+    const result = await f.complete()
+    const ok = scenario === 'out of order' || scenario === 'overlap'
+    expect(result.errorCode, result.content).toBe(ok ? undefined : pending)
+    if (ok) expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({
+      kind: 'file', version: full.version, sha256: createHash('sha256').update(full.content).digest('hex'),
+    })
+  })
 
 it('accepts a complete zero-byte read of an existing empty file at its pinned version', async () => {
   const f = await filePair('Read empty.txt.', ['empty.txt'])

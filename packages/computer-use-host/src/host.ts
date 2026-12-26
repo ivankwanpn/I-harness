@@ -691,6 +691,15 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
   const records = new Map<string, SessionRecord>()
   const openingIds = new Set<string>()
   const pendingOpens = new Set<Promise<unknown>>()
+  // This host owns one native provider and one permission mode. Only the
+  // foreground owner's exact lifetime can carry explicit approvals across
+  // mounts. Never keep a session, native handle, tree or screenshot here.
+  const approvals = new WeakMap<AbortSignal, {
+    sessionId: string
+    applications: Set<string>
+    systemEpoch?: number
+  }>()
+  let systemEpoch = 0
 
   async function readNormalizedCapabilities(): Promise<CuaCapabilities> {
     if (native === undefined) throw new ComputerUseHostError('PROVIDER_UNAVAILABLE')
@@ -714,7 +723,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     return { available: true, ...capabilities }
   }
 
-  function createSessionRecord(sessionId: string, scope: ConsentScope): SessionRecord {
+  function createSessionRecord(sessionId: string, scope: ConsentScope, lifetime?: AbortSignal): SessionRecord {
     if (native === undefined) throw new ComputerUseHostError('PROVIDER_UNAVAILABLE')
     const rawNative = native
     const scopedConsent: ConsentScope = copyScope(scope)
@@ -725,19 +734,62 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     const elementOwners = new Map<string, Map<string, string>>()
     let sessionClosed = false
     let closePromise: Promise<void> | undefined
-    let systemInputAnswer: SystemInputAnswer | undefined
-    let revocationEpoch = 0
+    if (lifetime !== undefined) {
+      if (scope.delegated || scope.rootConversationId !== undefined || scope.conversationId !== sessionId ||
+          !(lifetime instanceof AbortSignal) || lifetime.aborted) throw new ComputerUseHostError('CUA_SCOPE_UNAVAILABLE')
+      if (!approvals.has(lifetime)) approvals.set(lifetime, { sessionId, applications: new Set() })
+      if (approvals.get(lifetime)?.sessionId !== sessionId) throw new ComputerUseHostError('CUA_SCOPE_UNAVAILABLE')
+    }
+    const retained = lifetime === undefined ? undefined : approvals.get(lifetime)
+    let systemInputAnswer: SystemInputAnswer | undefined = retained?.systemEpoch === systemEpoch ? 'granted' : undefined
     const queue: QueueJob[] = []
     let active: QueueJob | undefined
     let scheduled = false
 
+    function expired(): boolean {
+      return lifetime !== undefined &&
+        (sessionClosed || hostState !== 'open' || lifetime.aborted || signalAborted(active?.signal))
+    }
+
+    function forgetApprovals(): void {
+      if (!retained) return
+      retained.applications.clear()
+      delete retained.systemEpoch
+    }
+
+    const sessionConsent: CuaConsent = !retained ? consent : {
+      authorize(selector, scope) {
+        if (expired()) return { decision: 'unavailable' }
+        const result = consent.authorize(selector, scope)
+        if (result.decision === 'deny') forgetApprovals()
+        // Saved denials always win. Match the complete validated selector,
+        // including its native identity, never the display label in a prompt.
+        if (result.decision === 'ask' && retained.applications.has(JSON.stringify(copySelector(selector))))
+          return { decision: 'allow', source: 'session' }
+        return result
+      },
+      ask: consent.ask,
+      record(selector, scope, answer) {
+        if (expired()) return
+        consent.record(selector, scope, answer)
+        if (answer.decision !== 'allow') forgetApprovals()
+        else if (!answer.remember) {
+          const recorded = consent.authorize(selector, scope)
+          if (recorded.decision === 'allow' && recorded.source === 'session')
+            retained.applications.add(JSON.stringify(copySelector(selector)))
+        }
+      },
+    }
+
     async function readProvider<T>(call: () => Promise<unknown>, normalize: (value: unknown) => T): Promise<T> {
+      if (expired()) throw new ComputerUseHostError('CUA_CANCELLED')
       let raw: unknown
       try {
         raw = await call()
       } catch {
         throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
       }
+      if (expired()) throw new ComputerUseHostError('CUA_CANCELLED')
       try {
         return normalize(raw)
       } catch {
@@ -769,8 +821,9 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     }
 
     async function requestSystemApproval(): Promise<SystemInputAnswer> {
+      if (expired()) throw new ComputerUseHostError('CUA_CANCELLED')
       if (systemInputAnswer !== undefined) return systemInputAnswer
-      const epoch = revocationEpoch
+      const epoch = systemEpoch
       let normalized: SystemInputAnswer = 'denied'
       if (systemPresenter !== undefined && presenterObject !== undefined) {
         let raw: unknown
@@ -785,8 +838,10 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       // act on an approval that outlived the session or its revocation.
       if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
       if (sessionClosed) throw new ComputerUseHostError('CUA_SESSION_CLOSED')
-      if (epoch !== revocationEpoch) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+      if (epoch !== systemEpoch || expired()) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
       systemInputAnswer = normalized
+      if (retained && normalized === 'granted') retained.systemEpoch = epoch
+      else forgetApprovals()
       return normalized
     }
 
@@ -798,6 +853,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     function assertCanDispatch(requiresSystemApproval: boolean): void {
       if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
       if (sessionClosed) throw new ComputerUseHostError('CUA_SESSION_CLOSED')
+      if (expired()) throw new ComputerUseHostError('CUA_CANCELLED')
       if (requiresSystemApproval && systemInputAnswer !== 'granted') {
         throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
       }
@@ -867,7 +923,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
 
     const cua: Cua = createCua({
       native: wrappedNative,
-      consent,
+      consent: sessionConsent,
       session: scopedConsent,
       policy: {
         blockSystemInput: allowSystemInput !== true,
@@ -1442,12 +1498,11 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       close,
       revokeSystemInput: () => {
         systemInputAnswer = undefined
-        revocationEpoch += 1
       },
     }
   }
 
-  async function openSession(scopeInput: HostSessionScope): Promise<ComputerUseSession> {
+  async function openSession(scopeInput: HostSessionScope, consentLifetime?: AbortSignal): Promise<ComputerUseSession> {
     if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
     if (!providerAvailable) throw new ComputerUseHostError('PROVIDER_UNAVAILABLE')
     const parsed = parseHostScope(scopeInput)
@@ -1460,7 +1515,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         const capabilities = await readNormalizedCapabilities()
         if (capabilities.sessionLocked !== false) throw new ComputerUseHostError('SESSION_LOCKED')
         if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
-        const record = createSessionRecord(parsed.sessionId, parsed.scope)
+        const record = createSessionRecord(parsed.sessionId, parsed.scope, consentLifetime)
         records.set(parsed.sessionId, record)
         return record.session
       } finally {
@@ -1519,6 +1574,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     openSession,
     closeSession,
     revokeSystemInput(): void {
+      systemEpoch += 1
       for (const record of records.values()) record.revokeSystemInput()
     },
     dispose,

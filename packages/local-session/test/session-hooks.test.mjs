@@ -71,7 +71,7 @@ it('delivers only the live question and the committed outcome, without text, pat
   const run = await fixture()
   const notify = vi.fn()
   const calls = [
-    { id: 'find', name: 'find_tools', argumentsJson: JSON.stringify({ names: ['ask_user_questions'] }) },
+    { id: 'find', name: 'tool_search', argumentsJson: JSON.stringify({ names: ['ask_user_questions'] }) },
     {
       id: 'ask',
       name: 'ask_user_questions',

@@ -450,6 +450,10 @@ it.each([false, true])('stopping a targeted Team wait retains the other notifica
   expect(alpha.text).toBe(beta.text)
   expect(alpha.inputId).not.toBe(beta.inputId)
   expect(calls).toEqual(['alpha', 'beta', 'wait', 'notice'])
-  expect((await rpc('open')).pending).toEqual([])
+  const restored = await rpc('open')
+  expect(restored.pending).toEqual([])
+  const stoppedReport = restored.events.find(r =>
+    r.fact.type === 'input/cancelled' && r.fact.inputId === alpha.inputId)
+  expect(stoppedReport).toMatchObject({ teammateReportOnly: true, teammateReportText: alpha.text })
   expect(peer.calls).toHaveLength(6)
 }, 60000)

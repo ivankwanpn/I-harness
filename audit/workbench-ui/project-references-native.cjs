@@ -21,7 +21,7 @@ async function seen(f, label) {
   const peer = await startLocalModels({
     handleTool({ result }) {
       if (!graphJob) throw Error('Unrequested model call')
-      if (!result) return { tool: 'find_tools', id: 'tools', args: { names: ['read_references'] } }
+      if (!result) return { tool: 'tool_search', id: 'tools', args: { names: ['read_references'] } }
       if (result.id === 'tools')
         return { tool: 'read_references', id: 'actual_range', args: { id: graphJob } }
       return { text: '已讀到原始符號引用和該次查詢的範圍。' }

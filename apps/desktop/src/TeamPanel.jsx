@@ -4,25 +4,31 @@ import { Users, X } from 'lucide-react'
 import { AgentRows } from './AgentLine.jsx'
 import { agentTab } from './agent-tab.mjs'
 import { listedAgents } from './agent-list.mjs'
+import { isTeammateNotice } from './team-results.mjs'
 import { uiText, useLanguage } from './ui-language.mjs'
 import { TeamBoardControl } from './TeamBoardControl.jsx'
 import './team.css'
+
+const agentTools = new Set(['subagent', 'send_message', 'wait_agent', 'list_agents', 'interrupt_agent'])
 
 // Subscribe once per conversation. Do not acquire actors when reopening a page.
 export function useTeamActivity(bridge, view, open) {
   const sessionId = view?.sessionId
   const birth = view?.birth
   const jobs = view?.jobs?.some((j) => j.operationId?.startsWith('team-v1-'))
-  const hasChild = view?.records?.some((entry) => entry.toolName === 'subagent' ||
+  const hasChild = view?.records?.some((entry) => entry.toolName === 'subagent' || isTeammateNotice(entry.fact) ||
+    entry.program?.rows?.some(call => call.tool === 'subagent') ||
     entry.fact.type === 'tool/request' && entry.fact.calls?.some((c) => c.name === 'subagent'))
   const inspect = open || hasChild || Boolean(view?.workspaceEdits && view.headRevision && !view.live)
   const revision =
     inspect &&
     view?.records?.findLast(
       (r) =>
-        ['turn/end', 'turn/stopped', 'turn/failed'].includes(r.fact.type) ||
+        ['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted'].includes(r.fact.type) ||
+        // A completion may only retire a wake. No new lead turn is guaranteed.
+        (r.fact.type === 'input/admitted' && isTeammateNotice(r.fact)) ||
         (r.fact.type === 'tool/result' &&
-          ['subagent', 'send_message', 'wait_agent', 'list_agents', 'interrupt_agent'].includes(r.toolName)),
+          (agentTools.has(r.toolName) || r.program?.rows?.some(call => agentTools.has(call.tool)))),
     )?.revision
   const [data, setData] = useState(null)
   useEffect(() => {

@@ -3,13 +3,15 @@ import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { isPageableToolOutput } from '@ih-neo/history-context'
 import { makeCompletionMessageId } from '@ih-neo/teammates'
 import { programReceipts } from './ptc-receipts.mjs'
+import { explicitStopRequested } from './operator-stop.mjs'
 
 // A completion has a unique host ID per child turn. The same answer or file
 // name from another child is insufficient evidence of delivery.
 function report(value, root, teamId) {
   if (!value || typeof value !== 'object') return
-  if (value.kind === 'completion' && value.to === root && typeof value.body === 'string' &&
-      typeof value.id === 'string' && /^~tm-c-[a-f0-9]{24}$/.test(value.id))
+  if (value.to === root && typeof value.body === 'string' && typeof value.id === 'string' &&
+      ((value.kind === 'completion' && /^~tm-c-[a-f0-9]{24}$/.test(value.id)) ||
+       (value.kind === 'message' && /^teammate-report-[a-f0-9]{32}$/.test(value.id))))
     return { inputId: 'teammate:' + value.id, text: value.body }
   const receipt = value.lastReceipt
   if (value.parentId === root && typeof value.id === 'string' &&
@@ -62,29 +64,43 @@ export function isTeamCompletion(input) {
     /^teammate:~tm-c-[a-f0-9]{24}$/.test(input.inputId)
 }
 
+function isProgress(input) {
+  return input.origin?.kind === 'host' && input.origin.purpose === 'teammate' &&
+    /^teammate:teammate-report-[a-f0-9]{32}$/.test(input.inputId)
+}
+
 function queuedCompletion(input) {
   return input.status === 'queued' && isTeamCompletion(input) && !!input.text
 }
 
 // Associate each observation with the next model step and its committed
 // outcome. A crash immediately after the result leaves no such pair.
-function observationSteps(history, turn, root, teamId, wanted) {
+function observationSteps(history, turn, root, teamId, wanted, pending) {
   const steps = new Map()
+  const mail = new Map()
   let step, ids = new Map()
   for (let i = turn.start + 1; i <= history.headRevision; i++) {
     const f = history.entryAt(i).record.fact
     if (f.inputId !== turn.inputId || f.start !== turn.start) continue
-    if (f.type === 'turn/interrupted') break
+    if (['turn/interrupted', 'turn/failed', 'turn/stopped'].includes(f.type)) break
     if (f.type === 'tool/result') {
       step = i
       const request = history.entryAt(f.request)?.record.fact
       if (request?.type !== 'tool/request' || request.inputId !== turn.inputId || request.start !== turn.start) continue
       const call = request.calls.find(c => c.id === f.callId)
       if (!['wait_agent', 'list_agents', 'run_code'].includes(call?.name)) continue
-      for (const item of readByModel(call, f, root, teamId)) {
-        if (wanted(item)) ids.set(item.inputId, item.text)
-      }
+      try {
+        for (const item of readByModel(call, f, root, teamId)) {
+          if (wanted(item)) ids.set(item.inputId, item.text)
+        }
+      } catch { /* An invalid observation cannot consume a mailbox entry. */ }
+    } else if (f.type === 'steer/admitted' && f.origin?.kind === 'host' && f.origin.purpose === 'teammate') {
+      mail.set(f.steerId, f.text)
     } else if (f.type === 'steer/applied') {
+      for (const inputId of f.steerIds) {
+        const text = mail.get(inputId)
+        if (text && wanted({ inputId, text })) ids.set(inputId, text)
+      }
       step = i
     } else if (f.type === 'tool/request' || f.type === 'turn/end') {
       if (ids.size) steps.set(step, { ids, outcome: f.type === 'turn/end' ? 'end' : 'tools' })
@@ -92,7 +108,54 @@ function observationSteps(history, turn, root, teamId, wanted) {
       ids = new Map()
     }
   }
+  // These complete observations are already part of the upcoming request.
+  // Only a confirmed presentation of that request retires their queued wake.
+  if (pending) for (const id of ids.keys()) pending.delete(id)
   return steps
+}
+
+// Called only at a normal model boundary. Never wait on the team dispatcher
+// here: it can itself be waiting for the root's submission queue.
+export function inlineTeamInputs(log, root, teamId, active, notices, live, openedThrough = 0) {
+  const pending = new Map()
+  if (active.origin?.kind !== 'human' && active.origin?.kind !== 'goal' &&
+      !isTeamCompletion(active)) return new Set()
+  for (const input of notices) {
+    if (!queuedCompletion(input) && !isProgress(input)) continue
+    if (live.remembered(input)) continue
+    if (input.binding?.fingerprint !== active.binding?.fingerprint) continue
+    pending.set(input.inputId, input.text)
+  }
+  if (!pending.size) return new Set()
+  const history = openTextEventHistory(log)
+  for (const id of heldTeamWakes(history, root, teamId)) pending.delete(id)
+  const matches = item => pending.get(item.inputId) === item.text
+  // A human input may have overtaken an already observed report or a
+  // completed turn may have read it before the dispatcher reached us.
+  for (const turn of history.inputs) {
+    if (!pending.size) break
+    const current = turn.inputId === active.inputId && turn.start === active.start
+    if (!current && (!turn.start || turn.status === 'started' || turn.start <= openedThrough)) continue
+    const observed = observationSteps(history, turn, root, teamId, matches, current ? pending : undefined)
+    for (const [step, { ids, outcome }] of observed) {
+      if (live.confirms(turn, step, outcome)) for (const id of ids.keys()) pending.delete(id)
+    }
+  }
+  return new Set(pending.keys())
+}
+
+// Presentation only. A report already read by a subsequently interrupted
+// parent has no final reply to summarize it. Keep the original text visible.
+export function reportOnlyTeamWakes(history, root, teamId) {
+  const ids = heldTeamWakes(history, root, teamId)
+  const retired = new Map(history.inputs
+    .filter(i => i.status === 'cancelled' && isTeamCompletion(i)).map(i => [i.inputId, i.text]))
+  if (retired.size) for (const turn of history.inputs) {
+    if (!['interrupted', 'failed', 'stopped'].includes(turn.status)) continue
+    const seen = observationSteps(history, turn, root, teamId, item => retired.get(item.inputId) === item.text)
+    for (const step of seen.values()) for (const id of step.ids.keys()) ids.add(id)
+  }
+  return ids
 }
 
 // A stopped or redirected wait must not let the previous assignment start a new
@@ -100,18 +163,22 @@ function observationSteps(history, turn, root, teamId, wanted) {
 // Bind this to the exact accepted child turn, never to a name or report text.
 function heldTeamWakes(history, root, teamId) {
   const held = new Set()
-  const applied = new Set(history.steering?.filter(s => s.status === 'applied' &&
-    s.origin?.kind === 'human').map(s => s.steerId))
+  const applied = new Map(history.steering?.filter(s => s.status === 'applied' &&
+    s.origin?.kind === 'human').map(s => [s.steerId, s]))
   if (!applied.size && !history.inputs.some(i => i.status === 'stopped')) return held
   const active = new Map()
-  const redirected = new Map(), stopped = new Map()
-  function observe(call, result) {
+  const redirected = new Map(), stopped = new Map(), assignments = new Map()
+  function observe(call, result, revision) {
     if (!call) return
     if (call.name === 'run_code') {
-      for (const entry of programReceipts(call, result) ?? []) observe(entry.call, entry.result)
+      for (const entry of programReceipts(call, result) ?? []) observe(entry.call, entry.result, revision)
       return
     }
     if (call.name === 'wait_agent' && ['TOOL_WAIT_INTERRUPTED', 'TEAMMATE_ABORTED'].includes(result.errorCode)) {
+      // A cancelled steer followed by a different request must not retire
+      // this notification. Match the direction that actually broke the wait.
+      if (result.errorCode === 'TOOL_WAIT_INTERRUPTED' && ![...applied.values()].some(s =>
+        s.start === result.start && s.admitted < revision && revision < s.resolved)) return
       const { targets } = JSON.parse(call.argumentsJson)
       if (targets !== undefined && (!Array.isArray(targets) || targets.some(t => typeof t !== 'string' || !t.trim()))) return
       const waits = result.errorCode === 'TEAMMATE_ABORTED' ? stopped : redirected
@@ -129,18 +196,32 @@ function heldTeamWakes(history, root, teamId) {
       if (!member || member.parentId !== root || typeof member.id !== 'string') continue
       if (typeof member.activeTurnId === 'string' && member.activeTurnId) active.set(member.id, member)
       else active.delete(member.id)
+      // A follow-up has its own input ID, even when its recipient is busy.
+      const turnId = call.name === 'send_message' ? data.messageId : member.activeTurnId
+      if (data.accepted && typeof turnId === 'string' && turnId) {
+        const ids = assignments.get(result.start) ?? new Set()
+        ids.add('teammate:' + makeCompletionMessageId(teamId, member.id, turnId))
+        assignments.set(result.start, ids)
+      }
     }
   }
   for (let i = 1; i <= history.headRevision; i++) {
     const f = history.entryAt(i)?.record.fact
     if (f?.type === 'turn/stopped')
-      for (const id of stopped.get(f.start) ?? []) held.add(id)
-    if (f?.type === 'steer/applied' && f.steerIds.some(id => applied.has(id)))
-      for (const id of redirected.get(f.start) ?? []) held.add(id)
+      for (const id of stopped.get(f.start) ?? assignments.get(f.start) ?? []) held.add(id)
+    if (f?.type === 'steer/applied') {
+      const directions = f.steerIds.map(id => applied.get(id)).filter(Boolean)
+      if (directions.length) {
+        const targets = redirected.get(f.start) ??
+          (directions.some(s => explicitStopRequested(s.text)) ? assignments.get(f.start) : undefined)
+        for (const id of targets ?? []) held.add(id)
+        redirected.delete(f.start)
+      }
+    }
     if (f?.type !== 'tool/result') continue
     const batch = history.entryAt(f.request)?.record.fact
     if (batch?.type !== 'tool/request' || batch.start !== f.start || batch.inputId !== f.inputId) continue
-    try { observe(batch.calls.find(c => c.id === f.callId), f) } catch { /* No verified association. */ }
+    try { observe(batch.calls.find(c => c.id === f.callId), f, i) } catch { /* No verified association. */ }
   }
   return held
 }
@@ -184,8 +265,11 @@ export function createTeamPresentationIndex() {
 async function confirmedNotices(log, root, teamId, presentations, onlyTurn, live) {
   if (log.sessionId !== root || !teamId) return []
   const history = openTextEventHistory(log)
-  const queued = history.inputs.filter(queuedCompletion)
-  const pending = new Map(queued.map(input => [input.inputId, input.text]))
+  const candidate = input => queuedCompletion(input) ||
+    (!onlyTurn && input.status === 'queued' && isProgress(input))
+  const queued = history.inputs.filter(candidate)
+  // Progress alone must never start a model on reopen.
+  const pending = new Map(queued.filter(queuedCompletion).map(input => [input.inputId, input.text]))
   // While the writer is opening, also capture fully delivered reports whose
   // host notifications have not arrived yet. No history snapshot escapes.
   const admitted = live && new Set(history.inputs.map(input => input.inputId))
@@ -195,7 +279,7 @@ async function confirmedNotices(log, root, teamId, presentations, onlyTurn, live
   const wanted = item => pending.get(item.inputId) === item.text || (live && !admitted.has(item.inputId))
   for (const turn of history.inputs) {
     if (!pending.size && !live) break
-    if (!['completed', 'interrupted'].includes(turn.status)) continue
+    if (!['completed', 'interrupted', 'failed', 'stopped'].includes(turn.status)) continue
     if (onlyTurn && (turn.inputId !== onlyTurn.inputId || turn.start !== onlyTurn.start ||
         turn.status !== onlyTurn.status)) continue
     try {
@@ -238,7 +322,7 @@ async function confirmedNotices(log, root, teamId, presentations, onlyTurn, live
     live.open(late, held)
   }
   if (queued.length === pending.size) return []
-  const remaining = new Set(latest.inputs.filter(queuedCompletion).map(input => input.inputId))
+  const remaining = new Set(latest.inputs.filter(candidate).map(input => input.inputId))
   return queued.filter(input => !pending.has(input.inputId) && remaining.has(input.inputId)).map(input => input.inputId)
 }
 
@@ -252,6 +336,7 @@ export async function settledTeamNoticeIds(log, root, teamId, presentations, liv
 }
 
 export function handledTeamNotice(log, root, teamId, input, openedThrough = 0, live, eventsAfter) {
+  if (input.status === 'queued' && isProgress(input)) return true
   if (log.sessionId !== root || !teamId || !queuedCompletion(input)) return false
   try {
     // The active session has already validated the opening prefix and its
@@ -284,7 +369,7 @@ export function handledTeamNotice(log, root, teamId, input, openedThrough = 0, l
     // Only steps presented by this actor can establish a live read.
     for (let i = history.headRevision; i > openedThrough; i--) {
       const end = history.entryAt(i)?.record.fact
-      if (end?.type !== 'turn/end') continue
+      if (!['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted'].includes(end?.type)) continue
       const start = history.entryAt(end.start)?.record.fact
       if (start?.type !== 'turn/start' || start.inputId !== end.inputId) continue
       for (const [step, { outcome }] of observationSteps(history, end, root, teamId, matches))

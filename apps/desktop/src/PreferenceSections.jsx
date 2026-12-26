@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { Activity, GitBranch, Layers, Monitor } from 'lucide-react'
 import { QuestionWaitSetting } from './QuestionWaitSetting.jsx'
 import { FollowUpSetting } from './FollowUpSetting.jsx'
@@ -18,6 +18,98 @@ export function Group({ title, action, children }) {
   )
 }
 
+function SubagentCapacity({ bridge }) {
+  const id = useId()
+  const [saved, setSaved] = useState(null)
+  const [draft, edit] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [reload, refresh] = useState(0)
+  const lock = useRef(false)
+
+  function accept(next) {
+    setSaved(current => current?.revision > next.revision ? current : next)
+  }
+
+  useEffect(() => {
+    let sequence = 0
+    const read = async () => {
+      const tag = ++sequence
+      try {
+        const next = await bridge.request('settings/subagent-capacity')
+        if (tag === sequence) accept(next)
+      } catch (e) {
+        if (tag === sequence) setError(e.message)
+      }
+    }
+    const off = bridge.onEvent?.(event => {
+      if (event.type === 'subagent-capacity/changed') void read()
+    })
+    window.addEventListener('focus', read)
+    void read()
+    return () => {
+      sequence++
+      off?.()
+      window.removeEventListener('focus', read)
+    }
+  }, [bridge, reload])
+
+  const value = draft?.value ?? saved?.maxActiveSubagents ?? ''
+  const count = Number(value)
+  const invalid = !!draft && (!/^\d+$/.test(value) || !Number.isSafeInteger(count) || count < 1)
+  const changed = !!draft && count !== saved?.maxActiveSubagents
+  const stale = !saving && changed && saved.revision !== draft.revision
+  const canSave = changed && !stale && !invalid && !error && !saving
+  function reset() {
+    edit(null)
+    setError('')
+    if (error || stale) refresh(n => n + 1)
+  }
+  async function save(event) {
+    event.preventDefault()
+    if (lock.current || !canSave) return
+    lock.current = true
+    setSaving(true)
+    try {
+      accept(await bridge.request('settings/save-subagent-capacity', {
+        revision: draft.revision, maxActiveSubagents: count,
+      }))
+      edit(null)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      lock.current = false
+      setSaving(false)
+    }
+  }
+  return (
+    <form className="neo-setting-row neo-subagent-capacity" noValidate onSubmit={save} aria-busy={saving}>
+      <span>
+        <label htmlFor={id}>同時執行的子代理數</label>
+        <small id={id + '-hint'}>每個會話的所有角色共用此上限，預設為 8。下次啟動或恢復子代理時生效，執行中的工作不受影響。</small>
+        {(error || stale || invalid) && <small role="alert">{error ||
+          (stale ? '子代理上限已有變更，請重新讀取。' : '請輸入大於零的整數。')}</small>}
+      </span>
+      <div className="neo-setting-actions">
+        <input type="number" inputMode="numeric" min={1} max={Number.MAX_SAFE_INTEGER} step={1} required
+          id={id} aria-label="同時執行的子代理數" aria-describedby={id + '-hint'} aria-invalid={invalid}
+          disabled={!saved || saving} value={value}
+          onChange={e => edit(e.target.value === String(saved.maxActiveSubagents)
+            ? null : { revision: draft?.revision ?? saved.revision, value: e.target.value })}
+          onKeyDown={e => {
+            if (e.key !== 'Escape' || e.nativeEvent.isComposing || !draft) return
+            e.preventDefault()
+            e.stopPropagation()
+            reset()
+          }} />
+        {error || stale
+          ? <button type="button" disabled={saving} onClick={reset}>重新讀取</button>
+          : <button type="submit" disabled={!canSave} aria-label="儲存子代理數量上限">儲存</button>}
+      </div>
+    </form>
+  )
+}
+
 function WorkPreferences({ bridge, scope }) {
   const directory = useWorkModelChoices(bridge, scope)
   return (
@@ -26,6 +118,7 @@ function WorkPreferences({ bridge, scope }) {
         <WorkModelPreference key={scope} directory={directory} scope={scope} />
       </Group>
       <Group title="子代理的模型偏好">
+        <SubagentCapacity bridge={bridge} />
         <RoleModelSettings key={'role-' + scope} bridge={bridge} directory={directory} />
       </Group>
       <ReviewerSetting bridge={bridge} directory={directory} />

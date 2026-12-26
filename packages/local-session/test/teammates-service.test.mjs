@@ -439,9 +439,8 @@ describe('C5a root-facing teammate service and model tools', () => {
     })
     const byName2 = Object.fromEntries(tools2.map((tool) => [tool.definition.name, tool]))
     const run2 = (name, args, callId) => f.run(name, args, callId, byName2, { service: service2 })
-    expect(service2.restored.map((item) => item.sessionId).sort()).toEqual(
-      [spawned.value.member, spawnedBeta.value.member, spawnedSlow.value.member].map((member) => expect.stringMatching(/^teammates-/)).sort(),
-    )
+    // The durable members are still discoverable. No idle child holds a writer or model.
+    expect(service2.restored).toEqual([])
     const afterRestart = await service2.inspect()
     expect(afterRestart.revision).toBe(beforeRestart.revision)
     expect(afterRestart.dispatches).toHaveLength(beforeRestart.dispatches.length)
@@ -699,7 +698,8 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/inconclusive or failed/)
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/MODEL_TRUNCATED is a truthful terminal result, not a missing result or a hang/)
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/do not retry a deterministic failed reviewer indefinitely/)
-    expect(TEAMMATES_POLICY_PROMPT).toMatch(/do not expand the team just to exhaust maxMembers/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/Multiple teammates may share a role/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/list_agents shows the active child limit/)
     expect(TEAMMATES_POLICY_PROMPT).not.toMatch(/full-access|bypass approvals\./i)
     const subagent = createTeammatesTools(f.service).find((tool) => tool.definition.name === 'subagent')
     expect(subagent.definition.description).toMatch(/durable acceptance only, not completion/i)

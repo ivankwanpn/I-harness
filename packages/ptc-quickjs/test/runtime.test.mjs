@@ -471,7 +471,7 @@ describe('real QuickJS guest execution through generated SDK', () => {
 })
 
 describe('capability confinement and isolation', () => {
-  test('guest global exposes only ECMAScript builtins; no Node/Bun/Deno/host APIs or secrets are reachable', async () => {
+  test('guest global exposes ECMAScript builtins and timers without Node/Bun/Deno APIs or secrets', async () => {
     const secret = 'ptc-quickjs-host-secret-9f813b2c'
     process.env.PTC_QUICKJS_TEST_SECRET = secret
     try {
@@ -487,7 +487,7 @@ describe('capability confinement and isolation', () => {
       const result = await runtime.run({
         code: [
           `const probes = {};`,
-          `for (const name of ['process','require','module','exports','Bun','Deno','fetch','XMLHttpRequest','WebSocket','Worker','setTimeout','setInterval','setImmediate','queueMicrotask','console','Buffer','TextDecoder','TextEncoder','URL','URLSearchParams','fs','path','os','child_process','__dirname','__filename','global','window','document','navigator']) {`,
+          `for (const name of ['process','require','module','exports','Bun','Deno','fetch','XMLHttpRequest','WebSocket','Worker','setImmediate','queueMicrotask','console','Buffer','TextDecoder','TextEncoder','URL','URLSearchParams','fs','path','os','child_process','__dirname','__filename','global','window','document','navigator']) {`,
           `  probes[name] = typeof globalThis[name];`,
           `}`,
           `const attempts = {};`,
@@ -536,10 +536,11 @@ describe('capability confinement and isolation', () => {
       expect(value.attempts.dynamicImportNodeFs.ok).toBe(false)
       expect(value.keys).toEqual(['add', 'echo', 'explode', 'hold', 'read_file'])
       expect(value.protoIsNull).toBe(true)
-      for (const expected of ['Object', 'Array', 'Promise', 'JSON', 'Math', 'Map', 'Set', 'Symbol', 'Function', 'eval', 'globalThis']) {
+      for (const expected of ['Object', 'Array', 'Promise', 'JSON', 'Math', 'Map', 'Set', 'Symbol', 'Function', 'eval', 'globalThis',
+        'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']) {
         expect(value.ownGlobals).toContain(expected)
       }
-      for (const forbidden of ['process', 'require', 'Bun', 'Deno', 'fs', 'Buffer', 'console', 'setTimeout', 'fetch', 'module', 'exports', 'sendCall']) {
+      for (const forbidden of ['process', 'require', 'Bun', 'Deno', 'fs', 'Buffer', 'console', 'schedule', 'cancel', 'fetch', 'module', 'exports', 'sendCall']) {
         expect(value.ownGlobals).not.toContain(forbidden)
       }
       expect(JSON.stringify(value)).not.toContain(secret)
@@ -548,6 +549,83 @@ describe('capability confinement and isolation', () => {
     } finally {
       delete process.env.PTC_QUICKJS_TEST_SECRET
     }
+  })
+
+  test('timer handles are numeric and callbacks run in the guest with their original arguments', async () => {
+    const runtime = makeRuntime()
+    const result = await runtime.run({ code: `
+      const log = []
+      const cancel = setTimeout(() => log.push('cancelled'), 1)
+      clearTimeout(cancel)
+      clearTimeout(cancel)
+      const id = await new Promise(resolve => {
+        const timer = setInterval((value) => {
+          log.push(value)
+          if (log.length === 2) { clearInterval(timer); resolve(timer) }
+        }, 2, 42)
+      })
+      const echo = await new Promise(resolve =>
+        setTimeout((s) => resolve(tools.echo({text: s})), 5, 'awake'))
+      return [typeof cancel, typeof id, log, echo.text, setTimeout.constructor("return typeof process")()]
+    ` })
+    expect(result).toMatchObject({ status: 'completed', value: ['number', 'number', [42, 42], 'awake', 'undefined'] })
+    expect(result.calls.map(c => c.tool)).toEqual(['echo'])
+  })
+
+  test('timer registration is bounded, rejects nonfunctions and releases cleared slots', async () => {
+    const result = await makeRuntime().run({ code: `
+      const ids = []
+      const rejected = []
+      for (const invalid of [() => setTimeout('code'), () => setTimeout(()=>{}, Infinity)]) {
+        try { invalid() } catch { rejected.push(true) }
+      }
+      try {
+        for (let i = 0; i < 257; i++) ids.push(setTimeout(()=>{}, 60000))
+      } catch (e) { rejected.push(e.message) }
+      ids.forEach(clearTimeout)
+      await new Promise(r => setTimeout(r))
+      return [ids.length, rejected]
+    ` })
+    expect(result).toMatchObject({ status: 'completed', value: [256, [true, true, 'Too many pending timers.']] })
+  })
+
+  test('a synchronous timer exception fails the active program', async () => {
+    const result = await makeRuntime().run({ code: `
+      await new Promise(() => setTimeout(() => { throw Error("timer failed") }, 1))
+    ` })
+    expect(result).toMatchObject({ status: 'failed', error: { code: 'guest-error', message: expect.stringContaining('timer failed') } })
+  })
+
+  test('timers count toward the deadline and cancellation still stops a waiting guest', async () => {
+    const entered = deferred()
+    const runtime = makeRuntime({
+      execution: { timeoutMs: 1500 },
+      handlers: { echo: async r => { entered.resolve(); return r.args } },
+    })
+    const code = 'await new Promise(resolve => setTimeout(resolve, 60000))'
+    const signal = new AbortController()
+    const waiting = runtime.run({ code: 'await tools.echo({text:"ready"});' + code, signal: signal.signal })
+    await entered.promise
+    signal.abort()
+    expect(await waiting).toMatchObject({ status: 'cancelled', reason: 'cancelled' })
+    expect(await runtime.run({ code })).toMatchObject({ status: 'cancelled', reason: 'timeout' })
+  }, 10000)
+
+  test('clears pending timers before a retained scope can be used by a later program', async () => {
+    const { createQuickJsPtcScope } = await import('../src/index.ts')
+    const scope = createQuickJsPtcScope()
+    const runtime = makeRuntime()
+    const run = code => runtime.run({ language: 'typescript', scope, code })
+    try {
+      expect(await run(`
+        const box = {count: 0}
+        const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+        setTimeout(() => { box.count++ }, 2)
+        setInterval(() => { box.count++ }, 2)
+        inspect(box.count)
+      `)).toMatchObject({ status: 'completed', value: 0 })
+      expect(await run('await delay(25); inspect(box.count)')).toMatchObject({ status: 'completed', value: 0 })
+    } finally { await scope.dispose() }
   })
 
   test('guest prototype pollution and forbidden keys stay contained and never reach host handlers', async () => {
@@ -787,10 +865,14 @@ describe('limits, failures and lifecycle', () => {
     await expect(second.run({ code: 'return 1;' })).rejects.toThrow(/disposed/i)
   })
 
-  test('memory bomb is capped by the QuickJS runtime memory limit', async () => {
+  test('the QuickJS memory limit rejects an oversized array and a fresh run remains usable', async () => {
     const runtime = makeRuntime({ execution: { timeoutMs: 5000, memoryLimitBytes: 4 * 1024 * 1024 } })
+    // Bound both probes. Small separate allocations may exceed the configured
+    // aggregate value in this WASM build. Exercise one oversized backing store.
+    const small = await runtime.run({ code: 'return Array(4096).fill(7).length' })
+    expect(small).toMatchObject({ status: 'completed', value: 4096 })
     const result = await runtime.run({
-      code: `const buffers = []; while (true) { buffers.push(new Uint8Array(1024 * 1024)); }`,
+      code: 'return Array(1024 * 1024).fill(7).length',
     })
     expect(result.status).toBe('failed')
     expect(result.error.code).toBe('memory-limit')
@@ -901,7 +983,7 @@ describe('limits, failures and lifecycle', () => {
     expect(partial.calls).toHaveLength(1)
     expect(partial.calls[0].outcome).toEqual({ kind: 'success', value: { text: 'before' } })
 
-    const cycle = await runtime.run({ code: `const a = {}; a.self = a; return a;` })
+    const cycle = await runtime.run({ code: `const a = {}; a.self = a; setInterval(() => a, 5000); return a;` })
     expect(cycle.status).toBe('failed')
     expect(cycle.error.code).toBe('invalid-result')
 

@@ -469,7 +469,8 @@ it('allows the read-only claimant to switch without lending a live capability to
   await session.submit('a', 'task', { allowLiveTools: false, approval: 'ask-all' })
   expect(await ready.promise).toEqual(state('ask-changes', 4))
   expect((await session.settled('a')).status).toBe('completed')
-  expect(openToolDiscovery.mock.calls).toEqual([[false, 'ask-all']])
+  expect(openToolDiscovery.mock.calls).toEqual([[false, 'ask-all', expect.any(Function)]])
+  expect(openToolDiscovery.mock.calls[0][2]()).toBe(false)
   expect(generate.mock.calls.map(([r]) => r.tools.map((t) => t.name))).toEqual([['read_file'], ['read_file']])
   expect(read).toHaveBeenCalledOnce()
   expect(write).not.toHaveBeenCalled()
@@ -529,7 +530,8 @@ it('keeps scoped per-call tools closed even under a later permissive policy or d
   })
   await session.submit('a', 'task')
   expect((await session.settled('a')).status).toBe('completed')
-  expect(discover.mock.calls).toEqual([[true, 'scoped']])
+  expect(discover.mock.calls).toEqual([[true, 'scoped', expect.any(Function)]])
+  expect(discover.mock.calls[0][2]()).toBe(true)
   expect(generate.mock.calls[0][0].tools.map((t) => t.name)).toEqual(['discover'])
   expect(requestApproval.mock.calls.map(([c]) => c.id)).toEqual(['pick'])
   expect(blocked).not.toHaveBeenCalled()
@@ -1125,6 +1127,19 @@ it('does not restart a switched tool after it reports an unknown external outcom
   expect(cold.session.unconfirmedTurn).toBe('a')
   expect(cold.generate).not.toHaveBeenCalled()
   expect(cold.execute).not.toHaveBeenCalled()
+})
+
+it('keeps a tool context in a plain in-memory journal without changing its saved result', async () => {
+  const generate = vi.fn().mockResolvedValueOnce(batch(call('one'))).mockResolvedValue(end)
+  const { session, records } = await open({
+    generate, execute: async () => ({ content: 'same', modelContext: '{"detail":"context"}' }),
+  })
+  await session.submit('test', 'read')
+  expect((await session.settled('test')).status).toBe('completed')
+  expect(JSON.parse(generate.mock.calls[1][0].messages.at(-1).content)).toEqual({
+    result: 'same', modelContext: { detail: 'context' },
+  })
+  expect(events(records, 'tool/result')[0]).not.toHaveProperty('modelContext')
 })
 
 it('attaches recovery to a plain session without paging, history selection or a projection', async () => {

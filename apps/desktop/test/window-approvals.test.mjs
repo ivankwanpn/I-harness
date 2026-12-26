@@ -1,6 +1,7 @@
 import { it, expect, vi, onTestFinished } from 'vitest'
 import { windowApprovals } from '../src/window-approvals.mjs'
 import { createApprovalReviewer } from '../src/approval-reviewer.mjs'
+import { alreadyApproved } from '../src/approval-routing.mjs'
 
 function setup() {
   const controller = new AbortController()
@@ -72,6 +73,47 @@ it('keeps full access bound to the admitted workspace action and exact project s
   f.owner.select(f.id, { policy: 'ask-changes', birth: f.birth })
   expect(await f.decide({ ...request, source })).toBe('deny')
 })
+
+it.each([
+  ['list_connected_services', {}],
+  ['workspace_definition', { instanceId: 'local', path: 'file.ts', line: 1, column: 1 }],
+  ['workspace_calls', { instanceId: 'local', path: 'file.ts', line: 1, column: 1, direction: 'incoming' }],
+])('permits only the host-attested %s read in full access and delegated review', async (name, args) => {
+  const f = setup()
+  const source = { ...f.source, builtInServiceRead: name }
+  const call = { ...f.call, name, argumentsJson: JSON.stringify(args) }
+  const check = async (source, expected, effect = 'read', request = call) => {
+    expect(await f.decide({ call: request, effect, source })).toBe(expected ? 'allow' : 'deny')
+    expect(alreadyApproved(request, effect, { ...source, policy: 'delegate' }, f.ctx)).toBe(expected)
+  }
+  await check(source, true)
+  await check({ ...source, proposalRef: 'refs/neo/test' }, name === 'list_connected_services')
+  await check(source, false, 'execute')
+  await check(source, false, 'write')
+  await check({ ...source, confirmEachCall: true }, false)
+  await check({ ...source, projectSource: { id: 'other' } }, false)
+  await check({ ...source, service: { instance: 'external' } }, false)
+  await check({ ...source, builtInServiceRead: 'another' }, false)
+  await check(f.source, false, 'read',
+    { ...call, argumentsJson: JSON.stringify({ ...args, builtInServiceRead: name }) })
+  const original = { ...f.ctx, nestedCall: true }
+  expect(await f.decide({ call, effect: 'read', source, original })).toBe('allow')
+  expect(alreadyApproved(call, 'read', { ...source, policy: 'delegate', reevaluated: true }, original)).toBe(false)
+  f.owner.select(f.id, { policy: 'ask-all', birth: f.birth })
+  expect(await f.decide({ call, effect: 'read', source })).toBe('deny')
+})
+
+it.each(['start_mcp_call', 'read_mcp_resource', 'list_mcp_resources', 'start_service'])(
+  'keeps %s outside connected-service read authority', async name => {
+    const f = setup()
+    const call = { ...f.call, name, argumentsJson: '{}' }
+    const source = { ...f.source, builtInServiceRead: name }
+    for (const effect of ['read', 'execute']) {
+      expect(await f.decide({ call, effect, source })).toBe('deny')
+      expect(alreadyApproved(call, effect, { ...source, policy: 'delegate' }, f.ctx)).toBe(false)
+    }
+  },
+)
 
 it('only recognizes the actual program entry and still requires separate host attestations for nested calls', async () => {
   const f = setup()

@@ -235,6 +235,42 @@ it.skipIf(!supported)('recognizes a promoted shell by start identity and never s
   }
 }, 25000)
 
+it.skipIf(!supported)('keeps three explicitly backgrounded commands live and records each native exit once', async () => {
+  const f = await fixture()
+  const host = f.reopen()
+  const jobs = []
+  const release = path.join(f.workspace, 'release')
+  try {
+    for (const code of [3, 7, 0]) {
+      const command = windows
+        ? `[IO.File]::WriteAllText('ready-${code}','1'); while(-not [IO.File]::Exists('release')) { Start-Sleep -Milliseconds 40 }; cmd /c exit ${code}`
+        : `printf 1 > ready-${code}; while [ ! -f release ]; do sleep 0.05; done; exit ${code}`
+      const args = { command, run_in_background: true }
+      const callId = 'shell-' + code
+      const result = JSON.parse((await host.invoke('run_local_command', args, callId)).content)
+      expect(result.status).toBe('running')
+      jobs.push({ code, callId, id: result.jobId })
+    }
+    expect(new Set(jobs.map(job => job.id)).size).toBe(3)
+    await expect.poll(() => readdir(f.workspace), { timeout: 10000 })
+      .toEqual(expect.arrayContaining(['ready-3', 'ready-7', 'ready-0']))
+    for (const { id } of jobs)
+      expect(JSON.parse((await host.invoke('check_local_command', { id })).content)).toMatchObject({ id, running: true })
+  } finally {
+    await writeFile(release, '1')
+  }
+  await expect.poll(async () => (await host.activity()).filter(row => row.status === 'running'), { timeout: 8000 })
+    .toEqual([])
+  const cold = f.reopen()
+  for (const { code, callId, id } of jobs) {
+    const status = code ? 'failed' : 'completed'
+    const key = { inputId: 'a', start: 2, request: 3, callId }
+    expect(await cold.policies.localReceipt(sessionId, birth, key)).toEqual({ id, status, exitCode: code })
+    expect(JSON.parse((await host.invoke('check_local_command', { id })).content))
+      .toMatchObject({ id, status, exitCode: code, running: false })
+  }
+}, 30000)
+
 it('refuses a second dispatch when admission exists and the launch result is unknown', async () => {
   const f = await fixture()
   const start = vi.fn(async () => { throw Error('lost handle') })

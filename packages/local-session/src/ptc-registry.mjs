@@ -72,12 +72,15 @@ export function registryDescription(descriptors, config, rejected, goalGuidance 
   const sdk = generateGuestSdk(descriptors).typescript
   const declarations = sdk.slice(sdk.indexOf('export interface PtcTools'), sdk.indexOf('export declare function'))
   const has = (name) => descriptors.some((d) => d.name === name)
+  const background = descriptors.some(d => d.name === 'run_local_command' &&
+    d.effect === 'execute' && d.inputSchema.properties?.run_in_background) && has('check_local_command')
   return [
     'Use run_code for tool calls. Only run_code is directly callable. The following tools are bindings inside the program.',
     goalGuidance && has('create_goal') && has('get_goal') && has('update_goal') &&
       'A run_code call is one step in the current turn. For a new task requiring unattended follow-up, use await tools.create_goal({objective: "..."}) with the user’s actual scope. When the user asks for separate replies, end each interim turn with that stage’s answer. Leave the goal active so the host starts the next turn for the next stage. Respect pauses and newer instructions.',
     'Write the body of an async TypeScript function (JavaScript or erasable types). Await each call. Call inspect(...values) to show selected results. Without inspect, return a JSON value. Top-level declarations and functions persist in memory within this turn. Reuse or redeclare names. The SDK is rebound each step. Errors, cancellation, permission changes and new turns can clear memory. Re-read only missing data.',
     'Group independent reads with Promise.all. Check actual results, especially after changes. Calls follow current permissions, including individual approvals. The guest has no direct host, filesystem, network or process access.',
+    'For a short delay use await new Promise(resolve => setTimeout(resolve, ms)). Timers count toward the deadline and are cleared when this program ends.',
     'The host returns selected output and call statuses. Uninspected intermediate data stays local. Earlier completed effects are not rolled back if the program later fails.',
     rejected.length && 'Unavailable program bindings due to unsupported schemas: ' + rejected.join(', '),
     'Active time ' + config.execution.timeoutMs + ' ms by default. Up to ' + config.limits.maxCalls + ' calls. Use small pages for large inputs.',
@@ -88,10 +91,11 @@ export function registryDescription(descriptors, config, rejected, goalGuidance 
     has('read_file') && 'Example: const file = await tools.read_file({path:"README.md"}); inspect(file.content)',
     has('edit_workspace_file') && 'Use the read_file version and a unique oldText including surrounding context for exact edits. Preserve existing uncommitted changes.',
     has('report_goal_round') && 'Inspect each source modelContext.goalEvidence.id. Report citations in a later program, after this result is recorded.',
-    has('run_local_command') && 'A finished tools.run_local_command returns exitCode, stdout, stderr and truncated even on nonzero exit. Check exitCode before continuing. A background job returns status and jobId instead.',
+    (has('run_local_command') || has('run_command')) && 'Foreground commands run one at a time, even in Promise.all.',
+    has('run_local_command') && 'A finished tools.run_local_command returns exitCode, stdout, stderr and truncated even on nonzero exit. Check exitCode before continuing.',
+    background && 'For independent commands use run_in_background: true. Launches are ordered. Jobs can overlap. Check each returned jobId with tools.check_local_command({id:jobId}).',
     has('run_command') && 'For a project command, call await tools.run_command({command:"..."}) and inspect its result.',
-    (has('tool_search') || has('search_tools')) && 'To discover more tools call tools.' +
-      (has('tool_search') ? 'tool_search' : 'search_tools') + ' and inspect the result. Selected bindings arrive with the NEXT program.',
+    has('tool_search') && 'Use tools.tool_search for other tools. Inspect the result. Selected bindings arrive with the NEXT program.',
     'type PtcJsonValue = null | boolean | number | string | PtcJsonValue[] | { [key: string]: PtcJsonValue };',
     'declare function inspect(...values: unknown[]): void;',
     'declare const tools: PtcTools;',

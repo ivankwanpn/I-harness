@@ -864,7 +864,7 @@ import('./local-model-server.mjs')
       handleTool: ({ body, result }) => {
         const prompt = body.messages.findLast((m) => m.role === 'user')?.content ?? ''
         if (prompt.includes('驗收問題草稿')) {
-          if (!result) return { tool: 'find_tools', id: 'find', args: { names: ['ask_user_questions'] } }
+          if (!result) return { tool: 'tool_search', id: 'find', args: { names: ['ask_user_questions'] } }
           if (result.id === 'find')
             return {
               tool: 'ask_user_questions',

@@ -711,7 +711,7 @@ export class TextHistory {
         if (content !== undefined) {
           if (typeof content !== 'string' || !content.trim()) return bad()
           msg = Object.freeze({ ...msg, content })
-          afterNotice = true
+          if (source.origin?.kind !== 'host' || source.origin.purpose !== 'teammate') afterNotice = true
         }
       } else if (
         msg.role === 'assistant' &&

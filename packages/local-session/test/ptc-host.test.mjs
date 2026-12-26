@@ -530,8 +530,7 @@ it('returns syntax, runtime, stack and memory failures as structured model resul
     ['syntax', 'return (', 'compile-error'],
     ['throw', "throw new Error('boom')", 'guest-error'],
     ['stack', 'const again = () => again(); again()', 'guest-error'],
-    // One allocation exceeds the 8 MiB host limit deterministically. The
-    // QuickJS runtime suite separately exercises gradual heap exhaustion.
+    // A single allocation exceeds the configured 8 MiB limit.
     ['memory', 'return new Uint8Array(16 * 1024 * 1024).length', 'memory-limit'],
   ]
   for (const [name, code, expectedCode] of cases) {
@@ -554,7 +553,7 @@ it('returns syntax, runtime, stack and memory failures as structured model resul
     await run.submit('error-followup-input', 'Still healthy?', follow, true)
     expect((await run.session.settled('error-followup-input')).status).toBe('completed')
   })
-})
+}, 30000) // Four independent 4s guest budgets plus a fresh follow-up actor.
 
 it('keeps guest tools closed: unknown tools, invalid args, prototype attempts and writes are unavailable', async () => {
   const { folder, home } = await setup('closed')
@@ -675,6 +674,95 @@ it('replays stored run_code evidence from a reopened workspace without executing
   expect(secondFixture.readCalls).toEqual([])
   expect(secondFixture.writeCalls).toBe(0)
 })
+
+it('overlaps three safe reads and background jobs while keeping Promise.all foreground commands exclusive', async () => {
+  const runtime = await loadPtcQuickJsRuntime()
+  const allQueued = Promise.withResolvers(), reading = Promise.withResolvers(), finishJobs = Promise.withResolvers()
+  const jobs = new Map(), commands = [], saved = []
+  let submitted = 0, active = 0, peak = 0, readers = 0, peakReaders = 0
+  const { tool } = createPtcRunCodeTool({
+    config: normalizePtcConfig({ mode: 'registry', maxConcurrentCalls: 3, limits: { maxCalls: 12 },
+      execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 }),
+    tools: [], hasDeferred: false,
+    bindings: [
+      { effect: 'read', concurrencySafe: true, definition: READ_DEFINITION },
+      { effect: 'execute', definition: { name: 'run_local_command', description: 'Start a gated command.',
+        inputSchema: { type: 'object', properties: { command: { type: 'string' }, run_in_background: { type: 'boolean' } },
+          required: ['command'], additionalProperties: false } } },
+      { effect: 'read', definition: { name: 'check_local_command', description: 'Report active jobs.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false } } },
+    ],
+    createRuntime(options) {
+      // Observe the real queue. Release the first command only when all three
+      // calls have entered the scheduler, independent of worker startup speed.
+      const { scheduler } = options
+      return runtime({ ...options, scheduler: { schedule(request, signal, task) {
+        const ticket = scheduler.schedule(request, signal, task)
+        if (request.tool === 'run_local_command' && ++submitted === 3) allQueued.resolve()
+        return ticket
+      } } })
+    },
+    recordCall(_operation, receipt) { if (receipt) saved.push(receipt) },
+  })
+  expect(tool.definition.description).toContain('Foreground commands run one at a time')
+  expect(tool.definition.description).toContain('tools.check_local_command({id:jobId})')
+  expect(tool.definition.description).toContain('setTimeout(resolve, ms)')
+  const code = [
+    'const ids = ["1","2","3"]',
+    'await Promise.all(ids.map(id => tools.fixture_read({id})))',
+    'await Promise.all(ids.map(command => tools.run_local_command({command})))',
+    'const bg = await Promise.all(ids.map(command => tools.run_local_command({command, run_in_background:true})))',
+    'await new Promise(resolve => setTimeout(resolve, 1))',
+    'inspect(bg.map(r => r.jobId), await tools.check_local_command({}))',
+  ].join('\n')
+  const handles = ['1', '2', '3'].map(id => id.padStart(32, '0'))
+  try {
+    const result = await tool.execute({ code }, {
+      signal: new AbortController().signal,
+      async invokeNestedTool(call) {
+        const args = JSON.parse(call.argumentsJson)
+        if (call.name === 'fixture_read') {
+          peakReaders = Math.max(peakReaders, ++readers)
+          if (readers === 3) reading.resolve()
+          await reading.promise
+          readers--
+          return { content: args.id }
+        }
+        if (call.name === 'check_local_command') {
+          const running = [...jobs.keys()]
+          finishJobs.resolve()
+          await Promise.all(jobs.values())
+          return { content: JSON.stringify(running) }
+        }
+        if (args.run_in_background) {
+          const jobId = args.command.padStart(32, '0')
+          jobs.set(jobId, finishJobs.promise.then(() => jobs.delete(jobId)))
+          return { content: JSON.stringify({ status: 'running', jobId }) }
+        }
+        peak = Math.max(peak, ++active)
+        commands.push(args.command)
+        await allQueued.promise
+        await tick()
+        active--
+        return { content: '{"exitCode":0}' }
+      },
+    })
+    expect(result.errorCode, result.content).toBeUndefined()
+    const record = readRecordedPtcRun(result.content)
+    expect(record).toMatchObject({ status: 'completed', value: [handles, handles] })
+    expect(record.calls.filter(c => c.tool === 'run_local_command').map(c => [c.effect, c.concurrencySafe]))
+      .toEqual(Array(6).fill(['execute', false]))
+    expect(peakReaders).toBe(3)
+    expect(peak).toBe(1)
+    expect(commands).toEqual(['1', '2', '3'])
+    expect(saved.filter(r => r.jobId).map(r => r.jobId)).toEqual(handles)
+    expect(jobs.size).toBe(0)
+  } finally {
+    allQueued.resolve()
+    reading.resolve()
+    finishJobs.resolve()
+  }
+}, 20000)
 
 it('bounds admitted safe nested calls to host concurrency and never runs aborted queued work', async () => {
   const scheduler = createBoundedPtcScheduler(1)
@@ -797,7 +885,7 @@ it('requires the additive ptcGate callback (explicit config still mandatory) and
     birth: expect.stringMatching(/^[a-f0-9]{64}$/),
     header: expect.objectContaining({ schema: 4 }),
   })
-})
+}, 30000) // Three actor lifecycles, including a guest with its own 5s deadline.
 
 it('keeps durable per-session PTC mode default-off, passive on read and persisted for the same birth', async () => {
   const { root } = await setup('mode')
@@ -1369,28 +1457,47 @@ it('orders reads and writes through an exclusive barrier in a mixed Promise.all 
   expect(startC).toBeGreaterThan(order.indexOf('end:write:target.txt'))
 })
 
+// This deadline includes starting a new worker and loading QuickJS. Hold the
+// actual read until after timeout so no fixture can finish the batch early.
+const queuedTimeoutMs = 1500
+
+function blockFixtureRead(realRead, held) {
+  held.returned = Promise.withResolvers()
+  onTestFinished(() => held.release.resolve())
+  return async (args, ctx) => {
+    if (args.id !== 'hold.txt') return realRead.execute({ path: args.id }, ctx)
+    held.started.resolve()
+    await held.release.promise
+    try { return await realRead.execute({ path: args.id }, ctx) }
+    finally { held.returned.resolve() }
+  }
+}
+
+async function expectBlockedRead(run, inputId, held) {
+  const settled = run.session.settled(inputId)
+  const started = await Promise.race([held.started.promise.then(() => true), settled.then(() => false)])
+  expect((await settled).status).toBe('completed')
+  const fact = toolFacts(run).find(f => f.type === 'tool/result' && f.inputId === inputId)
+  expect(started, JSON.stringify({ budget: queuedTimeoutMs, error: fact?.errorCode,
+    calls: readRecordedPtcRun(fact?.content)?.calls.map(c => [c.callId, c.status, c.started]) })).toBe(true)
+  expect(fact.errorCode).toBe('PTC_RUN_TIMEOUT')
+  return readRecordedPtcRun(fact.content)
+}
+
 it('records queued-behind-barrier timeout truthfully without invoking the write handler or changing the file', async () => {
   const { folder, home } = await setup('write-queued-timeout')
   await writeFile(path.join(folder, 'target.txt'), 'base\n')
   await writeFile(path.join(folder, 'hold.txt'), 'hold\n')
   const held = gate()
   const realRead = await workspaceReadTool(folder)
-  const fixture = fixturePackage({
-    read: async (args, ctx) => {
-      if (args.id === 'hold.txt') {
-        held.started.resolve()
-        await held.release.promise
-      }
-      return await realRead.execute({ path: args.id }, ctx)
-    },
-  })
+  const fixture = fixturePackage({ read: blockFixtureRead(realRead, held) })
   const ws = await localWorkspace(folder, {
     home,
     toolPackages: [fixture.pkg],
     ptc: {
       tools: ['fixture_read'],
       writeTools: ['edit_workspace_file'],
-      execution: { timeoutMs: 400 },
+      execution: { timeoutMs: 5000 },
       maxTimeoutMs: 5000,
     },
   })
@@ -1417,7 +1524,7 @@ it('records queued-behind-barrier timeout truthfully without invoking the write 
   ].join('\n')
   const approvals = []
   const requests = []
-  const model = singleCallModel(requests, { code, timeoutMs: 400, description: 'queue a write behind a slow read' })
+  const model = singleCallModel(requests, { code, timeoutMs: queuedTimeoutMs, description: 'queue a write behind a slow read' })
   await withActive(
     ws,
     'write-queued-timeout-turn',
@@ -1431,12 +1538,7 @@ it('records queued-behind-barrier timeout truthfully without invoking the write 
     },
     async (run) => {
       await run.submit('write-queued-timeout-input', 'Time out with a queued write.', model, true, undefined, undefined, 'ask-changes')
-      await held.started.promise
-      expect((await run.session.settled('write-queued-timeout-input')).status).toBe('completed')
-      const factsBefore = toolFacts(run)
-      const resultFact = factsBefore.find((fact) => fact.type === 'tool/result')
-      expect(resultFact.errorCode).toBe('PTC_RUN_TIMEOUT')
-      const record = readRecordedPtcRun(resultFact.content)
+      const record = await expectBlockedRead(run, 'write-queued-timeout-input', held)
       expect(record).toMatchObject({ status: 'cancelled', reason: 'timeout', partial: true })
       expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.handlerInvoked, entry.started, entry.outcome.kind, entry.outcome.dispatched, entry.outcome.reason])).toEqual([
         ['fixture_read', 'settled', true, true, true, 'success', undefined, undefined],
@@ -1445,11 +1547,20 @@ it('records queued-behind-barrier timeout truthfully without invoking the write 
       ])
       // No approval question was ever asked for the barrier-blocked write.
       expect(approvals).toEqual([{ name: 'run_code', effect: 'write' }])
+      // Exercise a fresh worker while the abandoned handler is still blocked.
+      // The follow-up uses the ordinary 5s allowance instead of the fault budget.
+      const follow = singleCallModel([], { code: 'const r = await tools.fixture_read({ id: "target.txt" }); return r.content' })
+      try {
+        await run.submit('write-queued-timeout-followup', 'Read again.', follow, true, undefined, undefined, 'ask-changes')
+        expect((await run.session.settled('write-queued-timeout-followup')).status).toBe('completed')
+        const followFact = toolFacts(run).filter((fact) => fact.type === 'tool/result').at(-1)
+        expect(followFact.errorCode).toBeUndefined()
+        expect(readRecordedPtcRun(followFact.content)).toMatchObject({ status: 'completed', value: 'base\n' })
+      } finally { held.release.resolve() }
       const settledCount = run.session.eventsAfter(0).length
       // Releasing the slow read after abandonment is late; the queued write never launches.
-      held.release.resolve()
+      await held.returned.promise
       await tick()
-      await new Promise((resolve) => setTimeout(resolve, 80))
       expect(run.session.eventsAfter(0)).toHaveLength(settledCount)
       const durable = readRecordedPtcRun(toolFacts(run).find((fact) => fact.type === 'tool/result').content)
       expect(durable).toEqual(record)
@@ -1458,16 +1569,9 @@ it('records queued-behind-barrier timeout truthfully without invoking the write 
         handlerInvoked: false, started: false, notStarted: true, errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' })
       expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('base\n')
       expect(editExecute).not.toHaveBeenCalled()
-      // A later run is not blocked by the abandoned run's late handler.
-      const followRequests = []
-      const follow = singleCallModel(followRequests, { code: 'const r = await tools.fixture_read({ id: "target.txt" }); return r.content' })
-      await run.submit('write-queued-timeout-followup', 'Read again.', follow, true, undefined, undefined, 'ask-changes')
-      expect((await run.session.settled('write-queued-timeout-followup')).status).toBe('completed')
-      const followFact = toolFacts(run).filter((fact) => fact.type === 'tool/result').at(-1)
-      expect(readRecordedPtcRun(followFact.content)).toMatchObject({ status: 'completed', value: 'base\n' })
     },
   )
-})
+}, 30000)
 
 it('cancels a write awaiting per-call approval, keeps partial truth, and ignores a late allow', async () => {
   const { folder, home } = await setup('write-cancel')
@@ -1851,15 +1955,7 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
   await writeFile(path.join(folder, 'hold.txt'), 'hold\n')
   const heldRead = gate()
   const realRead = await workspaceReadTool(folder)
-  const fixture = fixturePackage({
-    read: async (args, ctx) => {
-      if (args.id === 'hold.txt') {
-        heldRead.started.resolve()
-        await heldRead.release.promise
-      }
-      return await realRead.execute({ path: args.id }, ctx)
-    },
-  })
+  const fixture = fixturePackage({ read: blockFixtureRead(realRead, heldRead) })
   const ws = await localWorkspace(folder, {
     home,
     toolPackages: [fixture.pkg],
@@ -1931,7 +2027,7 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
     'const write = tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "one", newText: "two" })',
     'return await Promise.all([slow, write])',
   ].join('\n')
-  const timeoutModel = singleCallModel([], { code: timeoutCode, timeoutMs: 350, description: 'F3 timeout' })
+  const timeoutModel = singleCallModel([], { code: timeoutCode, timeoutMs: queuedTimeoutMs, description: 'F3 timeout' })
   await withActive(
     ws,
     'f3-timeout',
@@ -1943,19 +2039,7 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
     async (run, log) => {
       const birth = log.records()[0].digest
       await run.submit('f3-timeout-input', 'Timeout the program.', timeoutModel, true, undefined, undefined, 'ask-changes')
-      // Completion is expected even on a cold start that consumes the whole
-      // deadline. Assert the actual read and queue receipts below in all cases.
-      const settled = run.session.settled('f3-timeout-input')
-      const started = await Promise.race([
-        heldRead.started.promise.then(() => true),
-        settled.then(() => false),
-      ])
-      expect((await settled).status).toBe('completed')
-      expect(started, 'The 350 ms deadline elapsed before the fixture read began').toBe(true)
-      const facts = toolFacts(run)
-      const resultFact = facts.find((fact) => fact.type === 'tool/result')
-      expect(resultFact.errorCode).toBe('PTC_RUN_TIMEOUT')
-      const record = readRecordedPtcRun(resultFact.content)
+      const record = await expectBlockedRead(run, 'f3-timeout-input', heldRead)
       expect(record).toMatchObject({ status: 'cancelled', reason: 'timeout', partial: true })
       expect(record.calls.map((call) => [call.tool, call.status, call.dispatched, call.handlerInvoked, call.started, call.outcome.kind])).toEqual([
         ['fixture_read', 'settled', true, true, true, 'success'],
@@ -1968,8 +2052,8 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
       expect(entry.result).toEqual(record)
       expect(entry.binding).toMatchObject({ sessionId: 'f3-timeout', birth, inputId: 'f3-timeout-input', callId: 'ptc-call-1' })
       heldRead.release.resolve()
+      await heldRead.returned.promise
       await tick()
-      await new Promise((resolve) => setTimeout(resolve, 60))
       expect(await journal.replay(record.runId)).toEqual(record)
       expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('one\n')
     },
@@ -2025,7 +2109,7 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
     },
   )
   expect(cancelRecord).toBeTruthy()
-})
+}, 30000)
 
 it('enforces idempotent exact append, conflict rejection and fail-closed tamper/identity checks in the run journal', async () => {
   const { root, folder, home } = await setup('f3-journal')

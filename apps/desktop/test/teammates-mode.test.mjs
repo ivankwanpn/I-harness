@@ -40,7 +40,10 @@ async function fixture(scenario = 'full', hostConfig = {}) {
   const peer = await startLocalModels({
     usage: () => usage,
     async handleTool(packet) {
-      const { offered, result, body } = packet
+      const { offered, body } = packet
+      // Inline delivery can put a host notice after the tool's output.
+      const reply = !packet.result && body.messages?.findLast(m => m.role === 'tool' && m.tool_call_id === 'board-program')
+      const result = packet.result ?? (reply ? { id: reply.tool_call_id, content: reply.content } : undefined)
       const names = offeredBy(offered)
       const user = lastUserText(body)
       packets.push({
@@ -847,9 +850,16 @@ it.each([false, true, 'status-only'])('a reviewer child can list, create and che
   }, { timeout: 12000, interval: 250 })
   const transcript = await rootSession(f, sessionId)
   const wakes = transcript.inputs.filter(i => i.origin?.kind === 'host')
-  expect(wakes.map(i => i.status)).toEqual([program === 'status-only' ? 'completed' : 'cancelled'])
+  const inline = f.notices.some(({ record }) =>
+    record?.fact.type === 'steer/applied' && record.fact.steerIds.includes(wakes[0]?.inputId))
+  const late = program === 'status-only' && !inline
+  expect(wakes.map(i => i.status)).toEqual([late ? 'completed' : 'cancelled'])
   const humanPackets = f.packets.filter(p => p.offered.includes('subagent') || p.offered.includes('run_code'))
-  expect(humanPackets).toHaveLength(program === true ? 2 : 3)
+  expect(humanPackets).toHaveLength(program && !late ? 2 : 3)
+  if (program === 'status-only') {
+    expect(humanPackets.filter(p => p.user.includes('BOARD_REVIEW_OK'))).toHaveLength(1)
+    expect(humanPackets.at(-1).user).toBe(wakes[0].text)
+  } else expect(inline).toBe(false)
   if (program) {
     const programs = f.packets.filter(p => p.result?.id === 'board-program')
     expect(programs).toHaveLength(1)

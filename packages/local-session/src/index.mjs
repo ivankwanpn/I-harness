@@ -146,10 +146,10 @@ import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { programMemory } from './ptc-registry.mjs'
 import { teammateInstructions } from './teammates-service.mjs'
 import {
-  createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, readTeamActivity, settledTeamNoticeIds,
+  createTeamPresentationIndex, handledTeamNotice, reportOnlyTeamWakes, inlineTeamInputs,
+  observedTeamNotices, readTeamActivity, settledTeamNoticeIds,
 } from './teammates-delivery.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
-import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
 import { chatDelegation } from './chat-delegation.mjs'
 import { createSessionHooks } from '@ih-neo/hooks'
@@ -248,6 +248,8 @@ import { createModelWork } from './model-work.mjs'
 import { reviewedWorkspaceFile } from './reviewed-workspace-file.mjs'
 import { turnPresentations, presentModel } from './model-presentation.mjs'
 import { questionWaitPreferences } from './question-wait.mjs'
+import { subagentCapacity } from './subagent-capacity.mjs'
+export { explicitStopRequested } from './operator-stop.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
 import { allowGoalV3Retry, goalV3Meter, readGoalV3TurnUsage, withGoalV3Receipts } from './goal-v3-usage.mjs'
@@ -370,7 +372,7 @@ const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() :
 /** @typedef {import('./project-sources.mjs').ResolvedProjectSource} ResolvedProjectSource */
 /** @typedef {{id:string,primaryFolderId:string,folders:readonly {id:string,project:string,directoryId:string,path:string,name?:string,membership?:string}[]}} ProjectSelection */
 /** @typedef {NonNullable<import('@ih-neo/core').SessionOptions['requestApproval']>} CoreApproval */
-/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal, projectSource?:NonNullable<Awaited<ReturnType<typeof sourceApproval>>>,goalTool?:{builtIn:true,automatic?:"create"|"complete"}])=>ReturnType<CoreApproval>} LocalApproval */
+/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal, projectSource?:NonNullable<Awaited<ReturnType<typeof sourceApproval>>>,goalTool?:{builtIn:true,automatic?:"create"|"complete"},builtInServiceRead?:string])=>ReturnType<CoreApproval>} LocalApproval */
 /** @typedef {import('./runtime-modules.mjs').RuntimeEntry} RuntimeEntry */
 /** @typedef {import('./tool-profile.mjs').ToolPackage} ToolPackage */
 
@@ -484,7 +486,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string,options?:Readonly<Record<string,unknown>>},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},nativeProgrammatic?:{mode:'openai-hosted'|'anthropic-hosted-code-execution',programmaticOnly?:readonly string[],explicitDirect?:boolean},ptc?:false|(({mode:'registry'}|{tools:readonly string[],writeTools?:readonly string[]})&{limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}),managedCommands?:boolean}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,maxParallelToolCalls?:number,modelExtension?:{capability:string,options?:Readonly<Record<string,unknown>>},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},nativeProgrammatic?:{mode:'openai-hosted'|'anthropic-hosted-code-execution',programmaticOnly?:readonly string[],explicitDirect?:boolean},ptc?:false|(({mode:'registry'}|{tools:readonly string[],writeTools?:readonly string[]})&{limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}),managedCommands?:boolean}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -494,7 +496,6 @@ export async function localWorkspace(directory, options = {}) {
     toolPackages = [],
     instructionBytes,
     lookupProject,
-    toolDiscoveryProfile = 'canonical',
     maxParallelToolCalls = 1,
     modelExtension,
     nativeToolSearch,
@@ -516,8 +517,6 @@ export async function localWorkspace(directory, options = {}) {
       { definition: searchTextDefinition, effect: 'read', concurrencySafe: true },
     ])
   const ptcRuntimeFactory = ptcConfig ? await loadPtcQuickJsRuntime() : undefined
-  // Select once from the host/model adapter capability injected when this workspace is opened.
-  toolDiscoveryNames(toolDiscoveryProfile)
   if (!Number.isSafeInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)
     throw localFailure('INVALID_TOOL_PARALLELISM', 'maxParallelToolCalls must be a positive integer.')
   if (modelExtension !== undefined && (
@@ -1294,6 +1293,7 @@ export async function localWorkspace(directory, options = {}) {
         !proposal &&
         log.mode === 'write' &&
         writers.get(log) === sessionId
+      let serviceTools = []
       const builtins = [
         ...(operatorQuestions ? [{ id: 'user-questions', mount: () => [operatorQuestions.tool] }] : []),
         {
@@ -1312,7 +1312,7 @@ export async function localWorkspace(directory, options = {}) {
             officialDocsTool(),
             ...(web.search ? [web.search.tool] : []),
             ...(web.fetch ? [web.fetch.tool] : []),
-            ...services.tools(sessionId, proposal, backgroundJobs),
+            ...(serviceTools = services.tools(sessionId, proposal, backgroundJobs)),
             ...(!proposal
               ? references.tools({
                   sessionId,
@@ -1873,6 +1873,10 @@ export async function localWorkspace(directory, options = {}) {
         }
         const visibleTools = typeof toolFilter === 'function' ? tools.filter(toolFilter) : tools
         const builtInGoals = goalV3Mounted.filter(tool => visibleTools.includes(tool))
+        const serviceReads = new Set(serviceTools.filter(tool =>
+          visibleTools.includes(tool) && tool.effect === 'read' && !tool.confirmEachCall &&
+          ['list_connected_services', 'workspace_definition', 'workspace_calls'].includes(tool.definition.name),
+        ).map(tool => tool.definition.name))
         if (control && allowGoalSuggestion && builtInGoals.length === GOAL_V3_TOOL_NAMES.length)
           goalSuggestion = { store: goalStore, activation: goalV3Coordinator, allowGoalSuggestion, canCreateGoal, control }
         const catalog = sessionToolCatalog(
@@ -1889,7 +1893,8 @@ export async function localWorkspace(directory, options = {}) {
           ),
           log.header().promptVersion ?? 1,
           () => !!delegation?.eligible(session?.approvalState()?.inputId),
-          { profile: toolDiscoveryProfile, programRegistry: !!toolEntry },
+          { programRegistry: !!toolEntry, log,
+            currentApproval: () => session?.approvalState()?.policy },
         )
         // Only the embedding host can register handlers. A repository file,
         // model call, or history replay cannot subscribe or extend this grant.
@@ -1915,9 +1920,13 @@ export async function localWorkspace(directory, options = {}) {
           effectRecovery,
           deferRestoredQueue,
           yieldToSteering: { waits: ['wait_agent'] },
-          ...(teamNoticeId && { handledHostInput: (input) => delivered.has(input.inputId) ||
-            handledTeamNotice(log, sessionId, teamNoticeId, input, openedThrough, teamPresentations,
-              revision => session?.eventsAfter(revision)) }),
+          ...(teamNoticeId && {
+            handledHostInput: (input) => delivered.has(input.inputId) ||
+              handledTeamNotice(log, sessionId, teamNoticeId, input, openedThrough, teamPresentations,
+                revision => session?.eventsAfter(revision)),
+            inlineHostInputs: (active, notices) =>
+              inlineTeamInputs(log, sessionId, teamNoticeId, active, notices, teamPresentations, openedThrough),
+          }),
           queueSignal,
           openToolBatchPolicy: ({ inputId }) => {
             // V3 records an attested origin on admission. Matching the
@@ -2003,6 +2012,7 @@ export async function localWorkspace(directory, options = {}) {
                     builtInGoals.some(tool => tool.definition.name === call.name && tool.effect === effect)
                       ? { builtIn: true, automatic: policyInfo?.reevaluated ? undefined : await control?.automatic(call, ctx) }
                       : undefined,
+                    effect === 'read' && serviceReads.has(call.name) ? call.name : undefined,
                   ),
               )
             }),
@@ -2382,6 +2392,7 @@ export async function localWorkspace(directory, options = {}) {
       display: (log, ids) => presentationStore(sessionId, log).read(ids),
       settledTeamNoticeIds: (log, teamId) =>
         settledTeamNoticeIds(log, sessionId, teamId, presentationStore(sessionId, log)),
+      reportOnlyTeamWakes: (history, teamId) => reportOnlyTeamWakes(history, sessionId, teamId),
       observedTeamNotices: (log, teamId, turn) =>
         observedTeamNotices(log, sessionId, teamId, turn, presentationStore(sessionId, log)),
       async todos(log) {
@@ -2782,6 +2793,7 @@ export async function localWorkspace(directory, options = {}) {
     ),
     providerSettings: settings.providerSettings,
     questionWait,
+    subagentCapacity: subagentCapacity(storage, path.join(stateRoot, 'subagent-capacity'), workspaceKey, assertWorkspace),
     modelWork,
     teams: modelWork.teams,
     services,

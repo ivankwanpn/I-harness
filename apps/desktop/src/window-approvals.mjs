@@ -14,9 +14,7 @@ const reads = new Set([
   'list_directory',
   'find_files',
   'search_text',
-  'find_tools',
   'tool_search',
-  'search_tools',
   'get_tool_details',
   'read_todos',
   'read_session_goal',
@@ -114,6 +112,11 @@ export function permitted(tool, effect, args, source, original) {
         (effect === 'write' && (tool === 'team_task_create' || tool === 'team_task_update')))
     )
   if (source.confirmEachCall) return false
+  // Only the mounted service catalog and queries on an existing workspace
+  // language server qualify. An extension cannot attest to its own name.
+  if (tool === 'list_connected_services' || tool === 'workspace_definition' || tool === 'workspace_calls')
+    return effect === 'read' && source.builtInServiceRead === tool && !source.projectSource &&
+      (tool === 'list_connected_services' || !source.proposalRef)
   // A package with the same name cannot inherit a Goal tool's grant when
   // the built-in coordinator is unavailable or the tool has been filtered.
   if (tool === 'get_goal' || tool === 'create_goal' || tool === 'update_goal')

@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile, mkdi
 import { PassThrough } from 'node:stream'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import {
   DEFAULT_TIMEOUT_MS, MAX_OUTPUT_BYTES, managedCommandTool, runManagedCommand,
 } from '../src/index.mjs'
@@ -110,6 +110,19 @@ it('preserves a nonzero exit as a normal completed receipt without retrying', as
   expect(receipt.errorCode).toBeUndefined()
 })
 
+it.skipIf(process.platform !== 'win32')('uses the final PowerShell status even after a handled native failure', async () => {
+  for (const [command, expected] of [
+    ["cmd /c exit 7; Write-Output '已處理 🌱'", 0],
+    ['cmd /c exit 7', 7],
+    ['node -e "process.exit(3)" # final call', 3],
+    ['cmd /c exit 7; exit 11', 11],
+  ]) {
+    const result = await runManagedCommand({ command }, options)
+    expect(result, command).toMatchObject({ status: 'completed', exitCode: expected })
+    if (expected === 0) expect(result.stdout.trim()).toBe('已處理 🌱')
+  }
+}, 20000)
+
 it('closes stdin so interactive readers observe EOF instead of hanging', async () => {
   const receipt = await runManagedCommand({ command: 'node fixture-stdin.mjs', timeoutMs: 5000 }, options)
   expect(receipt).toMatchObject({ status: 'completed', exitCode: 0 })
@@ -184,6 +197,32 @@ it('aborts a running command and terminates both parent and grandchild', async (
   expect(await dead(pids[0])).toBe(true)
   expect(await dead(pids[1])).toBe(true)
 }, 20000)
+
+it('releases the cleanup timer when a cancelled process group closes promptly', async () => {
+  const controller = new AbortController()
+  const child = Object.assign(new EventEmitter(), { pid: 123456 })
+  const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+    child.emit('exit', null, 'SIGTERM')
+    child.emit('close', null, 'SIGTERM')
+    return true
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const result = await runManagedCommand({ command: 'fixture' }, {
+      workspace, identity: options.identity, signal: controller.signal, platform: 'linux',
+      spawnImpl() {
+        queueMicrotask(() => controller.abort())
+        return child
+      },
+    })
+    expect(kill).toHaveBeenCalledExactlyOnceWith(-child.pid, 'SIGTERM')
+    expect(result).toMatchObject({ status: 'cancelled', cleanupConfirmed: true })
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+    kill.mockRestore()
+  }
+})
 
 it('maps spawn failures to an explicit failed receipt and tool error without claiming execution', async () => {
   const broken = { ...options, spawnImpl: () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) } }

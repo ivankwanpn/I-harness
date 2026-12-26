@@ -3524,7 +3524,7 @@ switch (name) {
     checks = { revision: rename.revision, edits: rename.edits, worker: rename.worker }
     break
   }
-  case 'tool-discovery': {
+  case 'tool_search': {
     const cat = api.createToolCatalog({
       tools: [
         { name: 'read_notes', description: 'List saved project notes.' },

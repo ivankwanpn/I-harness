@@ -22,7 +22,7 @@ import { WorkbenchNavigation } from './WorkbenchNavigation.jsx'
 import { toolLabel } from './RecordedTool.jsx'
 import { SnapshotLocation } from './SnapshotLocation.jsx'
 import { WorkspaceLocation } from './WorkspaceLocation.jsx'
-import { applyNotice, composerModel, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
+import { applyNotice, composerModel, composerPending, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
 import { ModelPicker } from './ModelPicker.jsx'
 import { AutomaticSummary } from './AutomaticSummary.jsx'
 import { InputMeterPanel } from './InputMeter.jsx'
@@ -1626,8 +1626,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
   }, [])
-  const active = view?.live,
-    queued = view?.pending?.filter((i) => i.status === 'queued') ?? []
+  const active = view?.live
+  const { queued, steering } = composerPending(view)
   const requestedNew = useRef(location.create)
   useEffect(() => {
     if (requestedNew.current && info) {
@@ -2264,40 +2264,38 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     </button>
                   </div>
                 ))}
-                {(view?.steering ?? [])
-                  .filter((s) => s.status === 'pending' || s.status === 'unapplied')
-                  .map((s) => (
-                    <div className="neo-queued" key={s.steerId}>
-                      <span>
-                        {s.status === 'pending' ? '等待引導' : '引導未納入'} · {s.text}
-                      </span>
-                      {s.status === 'pending' && active?.start === s.start ? (
+                {steering.map((s) => (
+                  <div className="neo-queued" key={s.steerId}>
+                    <span>
+                      {s.status === 'pending' ? '等待引導' : '引導未納入'} · {s.text}
+                    </span>
+                    {s.status === 'pending' && active?.start === s.start ? (
+                      <button
+                        type="button"
+                        className="neo-icon"
+                        aria-label="取消引導"
+                        title="取消引導"
+                        onClick={() => action('cancelSteer', { steerId: s.steerId })}
+                      >
+                        <X size={14} />
+                      </button>
+                    ) : (
+                      s.status === 'unapplied' && (
                         <button
                           type="button"
-                          className="neo-icon"
-                          aria-label="取消引導"
-                          title="取消引導"
-                          onClick={() => action('cancelSteer', { steerId: s.steerId })}
+                          className="neo-action"
+                          disabled={Boolean(draft.text) || sending || offline}
+                          onClick={() => {
+                            changeDraft(editDraft(draftRef.current, s.text))
+                            editor.current?.focus()
+                          }}
                         >
-                          <X size={14} />
+                          取回原文
                         </button>
-                      ) : (
-                        s.status === 'unapplied' && (
-                          <button
-                            type="button"
-                            className="neo-action"
-                            disabled={Boolean(draft.text) || sending || offline}
-                            onClick={() => {
-                              changeDraft(editDraft(draftRef.current, s.text))
-                              editor.current?.focus()
-                            }}
-                          >
-                            取回原文
-                          </button>
-                        )
-                      )}
-                    </div>
-                  ))}
+                      )
+                    )}
+                  </div>
+                ))}
                 {view?.approval && (
                   <ApprovalRequest
                     key={view.approval.token}

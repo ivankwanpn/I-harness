@@ -90,6 +90,12 @@ export interface SessionOptions {
   /** Retire the pending wake of a verified, already handled or report-only
    * host input, leaving its original admission on record. */
   readonly handledHostInput?: (input: import('./ports.ts').InputState) => boolean
+  /** Select fresh host notices for the next normal model step. No new turn,
+   * tool grant or change to an in-flight provider request is implied. */
+  readonly inlineHostInputs?: (
+    active: import('./ports.ts').InputState,
+    notices: readonly import('./ports.ts').InputState[],
+  ) => ReadonlySet<string>
   /** Previously completed dialogue only. These messages carry no queued inputs, bindings or tool permissions. */
   readonly inheritedTurns?: readonly import('@ih-neo/contracts').CompletedTurn[]
   /** Synchronous host decision after turn/start. Undefined keeps the admitted policy.
@@ -127,13 +133,17 @@ export interface SessionOptions {
   readonly openToolDiscovery?: (
     liveAdmission: boolean,
     approval?: ApprovalPolicy,
+    restrictConfirmedTools?: () => boolean,
   ) =>
     | {
         tool: SessionTool
+        /** A host can carry forward names actually used in this session. */
+        readonly hasRetained?: boolean
+        /** Compact hint for the metadata search tool, scoped to this step's permissions. */
+        searchDescription?(): string
         /** Additional non-deferred discovery controls, such as read-only schema inspection. */
         additionalTools?: readonly SessionTool[]
-        /** Historical input names mapped to the canonical control handler. Never advertised. */
-        inputAliases?: Readonly<Record<string, string>>
+
         /** Inspect an already offered definition in this turn without selecting a handler. */
         bindDirectLookup?(
           lookup: (name: string) => (ToolDefinition & { readonly effect: ToolEffect }) | undefined,
@@ -253,7 +263,7 @@ function copyToolOutput(result: ToolOutput): ToolOutput {
 
 export class SessionTools {
   effectOf(name: string): ToolEffect {
-    return this.handlers.get(this.inputAliases.get(name) ?? name)?.effect ?? 'unclassified'
+    return this.handlers.get(name)?.effect ?? 'unclassified'
   }
   readonly definitions: readonly ToolDefinition[]
   private readonly coldDefinitions: readonly ToolDefinition[]
@@ -272,7 +282,6 @@ export class SessionTools {
       requiredApprovalPolicy?: ApprovalPolicy
     }
   >()
-  private readonly inputAliases = new Map<string, string>()
 
   constructor(options: SessionOptions, base?: SessionTools) {
     this.limit = base ? base.limit : options.maxToolCalls
@@ -281,7 +290,6 @@ export class SessionTools {
     const definitions: ToolDefinition[] = [...(base?.definitions ?? [])]
     this.hasPolicyRequirements = base?.hasPolicyRequirements ?? false
     if (base) for (const [name, handler] of base.handlers) this.handlers.set(name, handler)
-    if (base) for (const [alias, target] of base.inputAliases) this.inputAliases.set(alias, target)
     for (const tool of options.tools ?? []) {
       const { name, description, inputSchema } = tool.definition
       const { requiredApprovalPolicy } = tool
@@ -315,19 +323,6 @@ export class SessionTools {
     this.coldDefinitions = Object.freeze(definitions.filter((d) => !this.handlers.get(d.name)!.liveOnly))
   }
 
-  /** Resolve historical model input names without advertising another handler or definition. */
-  setInputAliases(aliases: Readonly<Record<string, string>> | undefined): void {
-    for (const [alias, target] of Object.entries(aliases ?? {})) {
-      if (
-        !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(alias) ||
-        !this.handlers.has(target) ||
-        this.handlers.has(alias)
-      )
-        throw Error('Invalid tool input alias')
-      this.inputAliases.set(alias, target)
-    }
-  }
-
   offered(
     liveAdmission: boolean,
     policy: ApprovalPolicy | undefined,
@@ -358,14 +353,14 @@ export class SessionTools {
       })
     })
     const entry = create(Object.freeze(bindings))
-    if (this.handlers.has(entry.definition.name) || this.inputAliases.has(entry.definition.name))
+    if (this.handlers.has(entry.definition.name))
       throw Error('The tool entry conflicts with a bound tool')
     return new SessionTools({ tools: [entry] })
   }
 
   /** Resolve only capabilities of this request. Execution starts synchronously when called by the owner. */
   prepare(call: ToolCall, liveAdmission: boolean) {
-    const handler = this.handlers.get(this.inputAliases.get(call.name) ?? call.name)
+    const handler = this.handlers.get(call.name)
     if (!handler || (handler.liveOnly && !liveAdmission)) return
     const args = toolArguments(call.argumentsJson)
     return {

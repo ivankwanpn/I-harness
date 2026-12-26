@@ -4,9 +4,7 @@ import { goalDigest, isGoalInput } from './goal-run-store.mjs'
 import { localFailure } from './resource.mjs'
 import { openGitProposal } from '@ih-neo/git-workspace'
 const ignored = new Set([
-  'find_tools',
   'tool_search',
-  'search_tools',
   'get_tool_details',
   'report_goal_round',
   'read_goal_evidence',

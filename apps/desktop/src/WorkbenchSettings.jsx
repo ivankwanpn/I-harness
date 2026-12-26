@@ -20,7 +20,7 @@ import { ProjectLibrary } from './ProjectLibrary.jsx'
 
 const intros = {
   general: '設定這台裝置的對話操作與排列方式。',
-  agents: '為工作區指定角色模型、背景工作和問題等候時間。',
+  agents: '為工作區設定子代理數量、角色模型、背景工作和問題等候時間。',
   extensions: '管理工作區裡的技能、外部工具與語言服務。',
   about: '查看目前版本和這台裝置的會話診斷。',
 }
@@ -93,12 +93,13 @@ export function WorkbenchSettings({
   }
   const term = normalize(search)
   const roleTerms = normalize([searchNames('子代理的模型偏好'), searchNames('角色 思考強度')].join(' '))
+  const capacityTerms = normalize([searchNames('同時執行的子代理數'), searchNames('子代理上限 並行 並發')].join(' '))
   const reviewTerms = normalize([searchNames('代審模型'), searchNames('代我核准')].join(' '))
   const revealGroup = useRef(null)
   const matches = sections.filter(([key, label, , terms]) => {
     if (
       key === 'agents' &&
-      (roleTerms.includes(term) || reviewTerms.includes(term)) &&
+      (roleTerms.includes(term) || reviewTerms.includes(term) || capacityTerms.includes(term)) &&
       !['模型', 'model'].includes(term)
     )
       return true
@@ -122,7 +123,7 @@ export function WorkbenchSettings({
           ? '.neo-pref-review'
           : roleTerms.includes(term)
             ? '.neo-role-settings'
-            : null
+            : capacityTerms.includes(term) ? '.neo-subagent-capacity' : null
         : null
     const destination =
       key !== 'extensions'

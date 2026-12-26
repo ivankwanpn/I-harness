@@ -95,7 +95,7 @@ export function workspacePreferences(ws, { signal, emit, selectedClient, fullAcc
     if (kind === 'market/remove') return ws.market.remove(p.id, p.sha256, p.expectedPinSha256, p.afterRemoval)
     if (kind === 'extensions/change') {
       const state = await ws.extensions.change(p)
-      emit({ type: 'extensions/changed' })
+      emit({ type: 'extensions/changed', bundleId: p.bundleId })
       return state
     }
     if (kind === 'settings/service-profiles') return ws.services.profiles.read()
@@ -110,6 +110,12 @@ export function workspacePreferences(ws, { signal, emit, selectedClient, fullAcc
       const result = await ws.webSearch.save(p)
       emit({ type: 'web-search/changed', revision: result.revision })
       return result
+    }
+    if (kind === 'settings/subagent-capacity') return ws.subagentCapacity.read()
+    if (kind === 'settings/save-subagent-capacity') {
+      const saved = await ws.subagentCapacity.save(p.revision, p.maxActiveSubagents)
+      emit({ type: 'subagent-capacity/changed', ...saved })
+      return saved
     }
     if (kind === 'settings/question-wait') return ws.questionWait.read()
     if (kind === 'settings/save-question-wait') {

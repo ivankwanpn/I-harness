@@ -117,12 +117,18 @@ export function goalV3RunJournal(storage, root, sessionId, birth, assertWorkspac
 }
 
 /** DSH-style continuation prompt for a v3 goal round. No legacy reporting protocol. */
-export function goalV3RoundPrompt({ objective, round, maxGoalRounds }) {
+export function goalV3RoundPrompt({ objective, round, maxGoalRounds, goal }) {
+  const current = goal?.status === 'active' && goal.openRound === round && goal.roundsStarted === round &&
+    goal.objective === objective && isNonEmpty(goal.ref?.id) && isPositiveSafeInteger(goal.ref.revision)
   return [
     maxGoalRounds == null ? `Goal round ${round}` : `Goal round ${round} of ${maxGoalRounds}`,
     `Objective: ${objective}`,
     '',
-    'This is an automatic continuation round. Call get_goal for the current objective, id, revision and phase.',
+    'This is an automatic continuation round.',
+    current
+      ? `Active goal at admission: ${JSON.stringify({ goal_id: goal.ref.id, revision: goal.ref.revision })}. ` +
+        'Use get_goal only if context is missing or the goal may have changed.'
+      : 'Call get_goal for the current objective, id, revision and phase.',
     'Check each original requirement and applicable user correction against the current result. Keep the full scope.',
     'Verify every requested file, test and deliverable at its final version. Check original results behind teammate reports. Reuse valid evidence.',
     'If work remains, make progress and leave the goal active. Check existing operations before repeating them.',

@@ -159,6 +159,7 @@ export function createTeammatesSupervisor(options) {
     birth,
     config,
     authorize,
+    maxActiveSubagents: options.maxActiveSubagents,
     ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
   let lockTail = Promise.resolve()
@@ -322,6 +323,9 @@ export function createTeammatesSupervisor(options) {
       }
       if (changed) continue
 
+      // Detach only settled actors while this pump owns the snapshot. A
+      // blocked parent notification need not keep a finished child open.
+      if (!options.signal?.aborted) host.releaseIdle?.(state)
       // Derive fresh effects from current durable state and attempt each at
       // most once. A durable intent protects the host port call.
       let acted = false
@@ -361,6 +365,7 @@ export function createTeammatesSupervisor(options) {
         status: 'rejected',
         code: applied.code,
         reason: applied.reason,
+        ...(applied.capacity && { capacity: applied.capacity }),
         state: applied.state,
         revision: applied.revision,
         effects: applied.effects,

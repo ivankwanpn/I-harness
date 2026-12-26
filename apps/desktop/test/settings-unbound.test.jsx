@@ -1,4 +1,5 @@
 import { JSDOM } from 'jsdom'
+import { createRequire } from 'node:module'
 import React, { act, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { WorkbenchSettings } from '../src/WorkbenchSettings.jsx'
@@ -15,6 +16,7 @@ const workspaceReads = {
   'teammates/mode/read': { enabled: false, eligible: true },
   'ptc/mode/read': { enabled: false, eligible: true, readOnly: true },
   'settings/question-wait': { revision: 1, idleMinutes: 5 },
+  'settings/subagent-capacity': { revision: 0, maxActiveSubagents: 8 },
   'settings/role-models': { revision: 1, shared: null, byRole: {} },
   'settings/reviewer': { revision: 1, reviewer: null },
   models: { choices: [] },
@@ -288,6 +290,17 @@ describe.each([
   })
 })
 
+it.each(['同時執行的子代理數', '并发', 'Concurrent subagents', 'subagent limit'])(
+  'finds the workspace subagent limit when searching for %s', async term => {
+    let revealed
+    window.HTMLElement.prototype.scrollIntoView = function () { revealed = this }
+    await mount('about', workspace)
+    const section = await search(term, 'agents')
+    expect(section.contains(revealed)).toBe(true)
+    expect(revealed.querySelector('input').value).toBe('8')
+  },
+)
+
 it.each(['代審模型', '代审模型', 'Review model', '代我核准'])(
   'reveals the review model group in Agent preferences when searching for %s',
   async (term) => {
@@ -387,6 +400,33 @@ it('saves device prices before any workspace or conversation has been selected',
 
 const target = { opened: true, token: 'settings-only', sessionScope: other.id, workspace: other.path }
 
+it('routes the shared limit only through an explicitly selected workspace', async () => {
+  const { desktopRequestKinds, homeRequestKinds } = createRequire(import.meta.url)('../src/desktop-requests.cjs')
+  for (const kind of ['settings/subagent-capacity', 'settings/save-subagent-capacity']) {
+    expect(desktopRequestKinds.filter(item => item === kind)).toHaveLength(1)
+    expect(homeRequestKinds).not.toContain(kind)
+  }
+  const scoped = vi.fn(({ kind }) => kind === 'settings/save-subagent-capacity'
+    ? { revision: 1, maxActiveSubagents: 3 } : workspaceReads[kind])
+  const { request } = await mount('agents', home, {
+    folders: [other], handlers: {
+      'settings/choose-folder': () => target, 'settings/for-folder': scoped, 'settings/unbind': () => true,
+    },
+  })
+  expect(named('同時執行的子代理數')).toBeNull()
+  expect(request).not.toHaveBeenCalled()
+  await change(named('切換工作區'), other.id)
+  const field = named('同時執行的子代理數')
+  expect(field.value).toBe('8')
+  await change(field, '3')
+  await act(async () => field.form.requestSubmit())
+  expect(scoped).toHaveBeenLastCalledWith({
+    token: target.token, kind: 'settings/save-subagent-capacity', params: { revision: 0, maxActiveSubagents: 3 },
+  })
+  expect(field.value).toBe('3')
+  expect(scoped.mock.calls.every(([params]) => params.token === target.token)).toBe(true)
+})
+
 it('waits for an explicit target after picker cancellation, then writes only through that target', async () => {
   const choose = vi.fn().mockResolvedValueOnce({ opened: false }).mockResolvedValueOnce(target)
   const scoped = vi.fn(({ kind }) =>
@@ -417,6 +457,7 @@ it('waits for an explicit target after picker cancellation, then writes only thr
     'settings/reviewer',
     'settings/role-models',
     'settings/save-question-wait',
+    'settings/subagent-capacity',
   ])
   for (const [p] of scoped.mock.calls) expect(p.token).toBe(target.token)
   expect(scoped).toHaveBeenLastCalledWith({
@@ -470,6 +511,7 @@ it('reads and saves the reviewer only for the chosen workspace without borrowing
   expect(request.mock.calls.slice(before)).toStrictEqual([
     ['settings/choose-folder', { folderId: other.id }],
     forFolder('settings/question-wait'),
+    forFolder('settings/subagent-capacity'),
     forFolder('settings/role-models'),
     forFolder('settings/reviewer'),
     forFolder('models', { refresh: false }),

@@ -116,7 +116,7 @@ const server = http.createServer(async (req, res) => {
               id: discover ? 'find-finish' : 'finish-list',
               type: 'function',
               function: {
-                name: wholeList ? 'todo_write' : discover ? 'find_tools' : 'update_todos',
+                name: wholeList ? 'todo_write' : discover ? 'tool_search' : 'update_todos',
                 arguments: JSON.stringify(args),
               },
             },
@@ -163,7 +163,7 @@ const server = http.createServer(async (req, res) => {
               id: pick ? 'find-todos' : 'update',
               type: 'function',
               function: {
-                name: wholeList ? 'todo_write' : pick ? 'find_tools' : 'update_todos',
+                name: wholeList ? 'todo_write' : pick ? 'tool_search' : 'update_todos',
                 arguments: JSON.stringify(args),
               },
             },
@@ -201,7 +201,7 @@ const server = http.createServer(async (req, res) => {
             id: 'discover',
             type: 'function',
             function: {
-              name: 'find_tools',
+              name: 'tool_search',
               arguments: JSON.stringify({
                 names: [prompt.includes('核准卡') ? 'start_readonly_review' : 'ask_user_questions'],
               }),

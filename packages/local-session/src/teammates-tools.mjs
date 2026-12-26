@@ -96,7 +96,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'subagent',
       description:
-        preflight() + 'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests)—reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables, and must flag truncated or inconclusive evidence as inconclusive/failed. implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits; implementers keep edits focused and test them. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification, and testers use those checks. wait_agent/messages are real completion or failure deliveries (e.g. MODEL_TRUNCATED is a truthful terminal failure, not a missing result or hang); do not assume an idle teammate lost its result—check status/messages, avoid duplicate reviewers or indefinite deterministic retries, and finalize with verified evidence once required edits and available verification/review evidence are reasonably gathered. Supply a short description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
+        preflight() + 'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests)—reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables, and must flag truncated or inconclusive evidence as inconclusive/failed. implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits; implementers keep edits focused and test them. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification, and testers use those checks. Interim findings can arrive while the teammate is still working. Check its matching terminal receipt. MODEL_TRUNCATED is a truthful terminal failure. Verify the evidence and avoid duplicate reviewers. Supply a short/ description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -153,11 +153,12 @@ export function createTeammatesTools(service, options = {}) {
 
   const list_agents = {
     effect: 'read',
+    concurrencySafe: true,
     requiresLiveAdmission: false,
     definition: {
       name: 'list_agents',
       description:
-        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag, recovery marker, and lastReceipt (turnId, terminal status, summary, typed failureCode such as MODEL_TRUNCATED). A quarantined member is reported as blocked, never live. Acknowledged terminal results remain visible in lastReceipt even when no pending mail remains. Read-only. Set includeUsage for per-agent foreground usage, including the lead. Incomplete counts are known subtotals. Missing costs are unknown.' +
+        'List the lead and all non-dead teammates. capacity.active counts running or reserved children, excluding the lead and idle history. capacity.limit is shared by all roles. Each member shows role, status, slotOccupied, blocked, recovery and lastReceipt with typed failureCode such as MODEL_TRUNCATED. The eight most recently settled teammates include summaries. Use wait_agent with targets to read older results marked summaryOmitted. A quarantined member is blocked. Set includeUsage for per-agent foreground usage, including the lead. Missing costs are unknown.' +
         (roles ? ' Set includeCapabilities to inspect current role permissions and check IDs before assigning work.' : ''),
       inputSchema: {
         type: 'object', additionalProperties: false,
@@ -172,10 +173,9 @@ export function createTeammatesTools(service, options = {}) {
         if (!exactly(args, [], roles ? ['includeUsage', 'includeCapabilities'] : ['includeUsage']) ||
             Object.values(args).some(value => typeof value !== 'boolean'))
           return fail('INVALID_TEAMMATE_ARGUMENT', 'Use only the offered boolean options for list_agents.')
-        const result = args.includeUsage
-          ? await service.listAgents({ includeUsage: true, signal: ctx.signal })
-          : await service.listAgents()
+        const result = await service.listAgents({ includeUsage: !!args.includeUsage, signal: ctx.signal, compact: true })
         return { content: JSON.stringify({ root: result.root, agents: result.agents, revision: result.revision,
+          capacity: result.capacity,
           ...(args.includeUsage && { usage: result.usage ?? null }),
           ...(roles && args.includeCapabilities && { roles }) }) }
       })
@@ -233,7 +233,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'wait_agent',
       description:
-        'Wait until pending root mail exists or the selected teammates are no longer running, or until timeoutMs elapses. Returns {timedOut,messages,agents,revision}. Agents include status, lastReceipt and typed failureCode—even if a completion or failure was already delivered/acknowledged and messages is empty, the terminal result is still visible there; do not treat empty messages as a lost result or retry blindly. Read-only: never acknowledges, consumes or wakes mail.',
+        'Wait for pending mail, selected teammates to settle or timeoutMs. A progress message can arrive before completion. Check the matching lastReceipt.turnId, status and failureCode even when messages is empty. Omit targets for compact status with the eight most recent summaries, or name targets for full summaries. This read never consumes mail or wakes a teammate.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -265,7 +265,7 @@ export function createTeammatesTools(service, options = {}) {
             ...(args.targets !== undefined ? { targets: args.targets } : {}),
             ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           },
-          { ...timing, signal: ctx.signal },
+          { ...timing, signal: ctx.signal, compact: true },
         )
         return {
           content: JSON.stringify({

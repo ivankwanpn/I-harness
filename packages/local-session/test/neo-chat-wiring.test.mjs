@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import { closeSystemFetch } from '@ih-neo/http-transport'
+import { createLegacyModelClientBuilder } from '../src/legacy-model-bridge.mjs'
 import { openRuntime, runtimeEntries } from '../src/runtime-modules.mjs'
 import { selectModel } from '../src/model.mjs'
 
@@ -69,6 +70,77 @@ async function collect(prepared) {
   for await (const event of prepared.stream()) events.push(event)
   return events
 }
+
+async function retryingChat(baseUrl) {
+  const client = createLegacyModelClientBuilder()({
+    name: 'fixture', displayName: 'Fixture', protocol: 'openai-compatible', baseUrl, apiKey: 'synthetic',
+    retryPolicy: {
+      mode: 'normal', maxRetries: 2,
+      backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+    },
+  }, 'fixture-chat')
+  return client.prepare({
+    signal: new AbortController().signal, systemPrompt: '',
+    messages: [{ role: 'user', content: 'hi' }], tools: [],
+  })
+}
+
+test('Chat retries DONE-only and empty stop replies on the existing budget, retaining usage', async () => {
+  const peer = await chatServer((_req, res) => {
+    if (peer.requests.length === 3) return sendChat(res, 'one answer', { prompt_tokens: 12, completion_tokens: 2 })
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    if (peer.requests.length === 1) return res.end('data: [DONE]\n\n')
+    res.write('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}\n\n')
+    res.write('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n')
+    res.end('data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":0}}\n\n')
+  })
+  onTestFinished(() => peer.close())
+  const events = await collect(await retryingChat(peer.url))
+  expect(peer.requests).toHaveLength(3)
+  for (const request of peer.requests) expect(request.body).toEqual(peer.requests[0].body)
+  const retries = events.filter(e => e.type === 'retry').map(e => e.retry)
+  expect(retries.map(r => [r.phase, r.attempt])).toEqual([
+    ['waiting', 1], ['attempting', 1], ['waiting', 2], ['attempting', 2], ['recovered', 2],
+  ])
+  for (const retry of retries) expect(retry).toMatchObject({ code: 'EMPTY_RESPONSE', maxRetries: 2 })
+  expect(events.filter(e => e.type === 'usage').map(e => e.usage)).toMatchObject([
+    { inputTokens: 11, outputTokens: 0 }, { inputTokens: 12, outputTokens: 2 },
+  ])
+  expect(events.filter(e => e.type === 'text/chunk').map(e => e.text)).toEqual(['one answer'])
+  expect(events.at(-1)).toEqual({ type: 'end' })
+})
+
+test('Chat fails after two retries when every response is an empty stop', async () => {
+  const peer = await chatServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  onTestFinished(() => peer.close())
+  await expect(collect(await retryingChat(peer.url))).rejects.toMatchObject({ code: 'EMPTY_RESPONSE' })
+  expect(peer.requests).toHaveLength(3)
+})
+
+test.each([
+  ['emitted text', { content: ' ' }, 'stop', { type: 'text/chunk', text: ' ' }],
+  ['reasoning', { reasoning_content: 'thinking' }, 'stop', { type: 'reasoning', text: 'thinking' }],
+  ['tool call', { tool_calls: [{ index: 0, id: 'call-0', function: { name: 'read', arguments: '{}' } }] },
+    'stop', { type: 'tool_call', call: { id: 'call-0', name: 'read', args: {} } }],
+  ['refusal', { refusal: 'refused' }, 'stop', { type: 'end', refused: true }],
+  ['filtered', {}, 'content_filter', { type: 'end', refused: true }],
+  ['truncated', {}, 'length', { type: 'end', truncated: true }],
+])('Chat never retries a terminal response with %s', async (_name, delta, finish_reason, expected) => {
+  const peer = await chatServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n')
+    res.end('data: [DONE]\n\n')
+  })
+  onTestFinished(() => peer.close())
+  const events = await collect(await retryingChat(peer.url))
+  expect(peer.requests).toHaveLength(1)
+  expect(events.filter(e => e.type === 'retry')).toEqual([])
+  expect(events.filter(e => e.type === expected.type)).toMatchObject([expected])
+  expect(events.at(-1).type).toBe('end')
+})
 
 test('runtimeEntries is empty and runtime.load rejects every retired adapter including llm-openai even though the gateway fixture still stores them', async () => {
   expect(runtimeEntries).toEqual([])

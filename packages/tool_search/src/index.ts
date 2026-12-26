@@ -24,40 +24,16 @@ export interface ToolDetails extends PublicToolMetadata {
   readonly availability?: ToolAvailability
 }
 
-export type ToolDiscoveryProfile = 'canonical' | 'mcp'
-
-export interface ToolDiscoveryNames {
-  /** The one discovery control advertised to the model for this profile. */
-  readonly search: 'tool_search' | 'search_tools'
-  readonly details: 'get_tool_details'
-  /** Historical input-only names. They are never advertised alongside the selected control. */
-  readonly inputAliases: readonly string[]
-}
-
-const canonicalNames: ToolDiscoveryNames = Object.freeze({
+export const toolSearchNames = Object.freeze({
   search: 'tool_search',
   details: 'get_tool_details',
-  inputAliases: Object.freeze(['find_tools']),
-})
-const mcpNames: ToolDiscoveryNames = Object.freeze({
-  search: 'search_tools',
-  details: 'get_tool_details',
-  inputAliases: Object.freeze(['find_tools']),
-})
-
-/**
- * Select the public host-fallback names once, from injected host/model adapter capability.
- * These are model-facing meta-tool names, not provider-native tool-search wire contracts.
- */
-export function toolDiscoveryNames(profile: ToolDiscoveryProfile = 'canonical'): ToolDiscoveryNames {
-  if (profile === 'canonical') return canonicalNames
-  if (profile === 'mcp') return mcpNames
-  throw new TypeError('Unknown tool discovery profile.')
-}
+} as const)
 
 export interface ToolSearchOptions {
   readonly offset?: number
   readonly limit?: number
+  /** Rank public metadata by BM25 only when a free-text query has no strict matches. */
+  readonly lexicalFallback?: boolean
 }
 
 export interface ToolSearchPage {
@@ -229,6 +205,53 @@ function rank(tool: IndexedTool, query: string, key: string, terms: readonly str
   return 5
 }
 
+const han = /\p{Script=Han}/u
+let segmenter: Intl.Segmenter | undefined
+
+function words(text: string) {
+  return tokens(text).flatMap(word => {
+    if (!han.test(word)) return [word]
+    segmenter ??= new Intl.Segmenter('zh', { granularity: 'word' })
+    return [...segmenter.segment(word)].filter(s => s.isWordLike).map(s => s.segment)
+  })
+}
+
+// One lazily built BM25 corpus per authorized snapshot. No schema or handler
+// is reachable from the search index. Use document frequency within this scope.
+function buildBM25(index: readonly IndexedTool[]) {
+  const k1 = 1.2, b = 0.75
+  const postings = new Map<string, Map<number, number>>()
+  const lengths = index.map(({ metadata }, id) => {
+    const terms = words(metadata.name + ' ' + metadata.description)
+    for (const term of terms) {
+      let hits = postings.get(term)
+      if (!hits) postings.set(term, hits = new Map())
+      hits.set(id, (hits.get(id) ?? 0) + 1)
+    }
+    return terms.length
+  })
+  const average = lengths.reduce((sum, n) => sum + n, 0) / index.length || 1
+  const norms = lengths.map(length => k1 * (1 - b + b * length / average))
+  return (terms: ReadonlySet<string>) => {
+    const matches = new Map<number, { metadata: PublicToolMetadata; score: number; count: number }>()
+    for (const term of terms) {
+      const hits = postings.get(term)
+      if (!hits) continue
+      const idf = Math.log1p((index.length - hits.size + 0.5) / (hits.size + 0.5))
+      for (const [id, tf] of hits) {
+        const match = matches.get(id) ?? { metadata: index[id]!.metadata, score: 0, count: 0 }
+        match.score += idf * tf * (k1 + 1) / (tf + norms[id]!)
+        match.count++
+        matches.set(id, match)
+      }
+    }
+    // A single incidental word in a longer question is insufficient.
+    return [...matches.values()].filter(m => m.count >= 2)
+      .sort((a, b) => b.score - a.score || compareNames(a.metadata, b.metadata))
+      .map(m => m.metadata)
+  }
+}
+
 function searchIndex(index: readonly IndexedTool[], query: string) {
   if (query === '') return index.map(({ metadata }) => metadata)
 
@@ -277,12 +300,21 @@ export function createToolCatalog({ tools, allowedNames }: ToolCatalogOptions): 
     }),
   )
 
+  let lexical: ReturnType<typeof buildBM25> | undefined
   return Object.freeze<ToolCatalog>({
-    search(query, { offset = 0, limit = 10 } = {}) {
+    search(query, { offset = 0, limit = 10, lexicalFallback = false } = {}) {
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) {
         throw new RangeError('Expected a nonnegative integer offset and a positive integer limit.')
       }
-      const matches = searchIndex(index, query.trim())
+      const text = query.trim()
+      let matches = searchIndex(index, text)
+      // A missed compact name (namespace, snake_case or camelCase) must
+      // never select a neighboring tool through approximate ranking.
+      if (!matches.length && lexicalFallback === true && text &&
+          !text.normalize('NFKC').split(/[\s,;!?。]+/u).some(part => tokens(part).length > 1)) {
+        const terms = new Set(words(text))
+        if (terms.size > 1) matches = (lexical ??= buildBM25(index))(terms)
+      }
       const items = Object.freeze(matches.slice(offset, offset + limit))
       const end = offset + items.length
       return Object.freeze({ items, total: matches.length, ...(end < matches.length && { nextOffset: end }) })
