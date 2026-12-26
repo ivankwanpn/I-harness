@@ -362,9 +362,13 @@ test('offers all open tabs through an accessible menu only when the strip overfl
 })
 
 test('overflow reserves separate header actions and reveals the full file tab after shrink without taking focus', async () => {
-  const { rail, add } = await renderToolTabs([
-    'todos', 'context', 'notes', 'goal', 'outputs', 'jobs', 'skills', 'model-work', 'changes',
+  // Goal now lives in the composer. A saved tab from a previous version
+  // must not reopen a second goal editor or count toward the overflow.
+  const { rail, add, store } = await renderToolTabs([
+    'todos', 'context', 'notes', 'goal', 'instructions', 'outputs', 'jobs', 'skills', 'model-work', 'changes',
   ])
+  expect(store.snapshot().tabs).not.toContain('goal')
+  expect(store.snapshot().tabs).toContain('instructions')
   const style = document.createElement('style')
   style.textContent = await readFile(path.join(app, 'src/tool-sidebar.css'), 'utf8')
   document.head.append(style)
