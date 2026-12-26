@@ -37,6 +37,20 @@ it.each([['delegate','代審未核准'],['host','操作未獲授權'],[undefined
     expect(rows.find(r=>r.id==='tool:3:demo').title).toBe(label+' · operation')
   })
 
+it('collapses only a matching first-attempt failure into its own timeline row', () => {
+  const history = [
+    {revision:1, fact:{...opening[0].fact,origin:{kind:'goal',goalId:'test',revision:1,round:1}}},
+    opening[1],
+    {revision:3,fact:{type:'turn/failed',...turn,code:'QUOTA'}},
+  ]
+  const retry = {phase:'failed',...turn,httpStatus:402,retriesUsed:0}
+  const outcome = overrides => timelineRows(history, [], false, undefined, undefined, [], {...retry,...overrides})
+    .find(r=>r.label==='turn/failed')
+  expect(outcome({})).toMatchObject({automaticGoal:true,firstAttemptFailed:true,httpStatus:402})
+  for (const change of [{inputId:'other'}, {start:9}, {phase:'waiting'}, {retriesUsed:1}])
+    expect(outcome(change)).not.toHaveProperty('firstAttemptFailed')
+})
+
 it('keeps full and truncated previews as text, linking each to its own result revision', () => {
   const fullRef = 'ro1.' + 'a'.repeat(64)
   const truncatedRef = 'ro1.' + 'b'.repeat(64)

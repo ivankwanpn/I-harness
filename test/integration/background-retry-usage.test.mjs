@@ -94,7 +94,7 @@ async function runReview(root, workspace, home, status) {
       TMP: root,
       TMPDIR: root,
       IH_NEO_HOME: home,
-      IH_CONFIG_DIR: root,
+      IH_CONFIG_DIR: join(root, 'settings'),
     },
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],

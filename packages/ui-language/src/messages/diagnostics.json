@@ -1,4 +1,5 @@
 {
+  "目標未能繼續": ["目标未能继续","Goal could not continue"],
   "已撤回本次完整存取權，但無法儲存撤回紀錄。重新開啟前請檢查儲存權限。": ["已撤回本次完全访问权限，但无法保存撤回记录。重新打开前请检查存储权限。","Full access is off, but the revocation could not be saved. Check storage permissions before reopening."],
   "無法核對代審結果。": ["无法核对代审结果。", "Couldn’t verify the delegated review result."],
   "模型已回覆": ["模型已回复", "The model responded"],

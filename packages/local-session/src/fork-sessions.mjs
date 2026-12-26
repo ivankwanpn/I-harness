@@ -53,8 +53,10 @@ export function workspaceForks({
       await assertWorkspace()
       const root = await storageRoot(id, true)
       await mkdir(root, { recursive: true })
-      const history = readForkHistory(fields),
-        firstLine = history.draft?.content || history.turns.at(-1)?.messages[0]?.content
+      const history = readForkHistory(fields)
+      const parent = history.draft ?? history.turns.at(-1)
+      const input = history.draft ?? parent?.messages[0]
+      const firstLine = (parent?.origin ?? input?.origin)?.kind === 'goal' ? undefined : input?.content
       const branchTitle =
         '分支' + (firstLine ? ' · ' + firstLine.trim().split(/\r?\n/, 1)[0].slice(0, 90) : '')
       const log = await storage.createCommitLog(

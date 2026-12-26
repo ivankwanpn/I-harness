@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { openTextEventHistory, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
+import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { replaySessionGoalV3, transitionSessionGoalV3 } from '@ih-neo/session-goal'
 import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { goalV3Tools } from '../src/goal-v3-tools.mjs'
 import { recoveryFileKey, recoveryOperationKey } from '../src/tool-recovery.mjs'
+import { todoWriteTool } from '../src/session-todos.mjs'
 import { checkedWorkspaceFiles, goalTurnIntegration, turnVerification } from '../src/teammate-verification.mjs'
 import { teammateChildSessionId } from '../src/teammates-actor-host.mjs'
 
@@ -1124,9 +1126,140 @@ it.each(['read', 'write', 'execute', 'unknown'])('checks same-program effects be
 })
 
 it.each([
+  ['todo_write', true], ['update_todos', true], ['with read', true],
+  ['failed', false], ['denied', false], ['unknown', false], ['missing attestation', false],
+  ['replacement', false], ['wrong effect', false], ['other mutation', false], ['prior update', false],
+  ['file write', false], ['command', false], ['subagent', false], ['pending child', false],
+  ['missing delivery', false], ['missing check', false], ['wrong call id', false],
+])('checks the original operation before accepting a goal after local progress (%s)', async (scenario, accepted) => {
+  const prior = { tool: 'todo_write', effect: 'write', callId: 'c1', status: 'settled', outcome: 'success', change: 'unknown' }
+  if (scenario === 'update_todos') prior.tool = 'update_todos'
+  if (scenario === 'unknown') Object.assign(prior, { status: 'unknown', outcome: 'unknown' })
+  if (scenario === 'failed') Object.assign(prior, { outcome: 'failed', errorCode: 'INVALID_TODO_REQUEST' })
+  if (scenario === 'denied') Object.assign(prior, { status: 'not-started', outcome: 'denied', change: 'none' })
+  if (scenario === 'wrong effect') prior.effect = 'read'
+  if (scenario === 'other mutation') prior.tool = 'team_task_update'
+  if (scenario === 'prior update') prior.tool = 'update_goal'
+  const calls = [prior]
+  if (scenario === 'with read') calls.push({ tool: 'get_goal', effect: 'read', callId: 'get' })
+  if (scenario === 'file write') calls.push({ tool: 'edit_workspace_file', effect: 'write', callId: 'edit' })
+  if (scenario === 'command') calls.push({ tool: 'run_command', effect: 'execute', callId: 'exec' })
+  if (scenario === 'subagent') calls.push({ tool: 'subagent', effect: 'execute', callId: 'spawn' })
+  calls.push({ tool: 'update_goal', effect: 'write', callId: 'finish' })
+  const objective = scenario === 'missing delivery' ? 'Create report.md.'
+    : scenario === 'missing check' ? 'Run node --test labels.test.mjs.' : 'Review the findings.'
+  const f = fixture(objective, { source: {
+    isSessionLocalWrite: scenario === 'missing attestation' ? undefined : name => name === prior.tool && scenario !== 'replacement',
+    readProgram: async () => ({ status: 'partial', runId: 'r', calls }),
+  } })
+  if (scenario === 'pending child') f.delegate('pending', 'still-working')
+  const outer = f.request('run_code', { code: 'await tools.todo_write(args); return await tools.update_goal(goal)' })
+  const context = { ...outer, nestedCall: true, outerCallId: outer.callId,
+    callId: scenario === 'wrong call id' ? 'ptc:other:finish' : 'ptc:r:finish' }
+  const result = await f.complete({ context })
+  expect(result.errorCode, result.content).toBe(accepted ? undefined : pending)
+  if (accepted) expect(f.goal().completion.evidence).toEqual([])
+})
+
+it.each(['builtin', 'replacement'])('uses a single PTC completion after %s todo_write with earlier committed delivery checks', async kind => {
+  const base = await mkdtemp(path.join(tmpdir(), 'neo-goal-progress-'))
+  onTestFinished(() => rm(base, { recursive: true, force: true }))
+  const workspace = path.join(base, 'work')
+  await mkdir(workspace)
+  const ws = await localWorkspace(workspace, {
+    home: path.join(base, 'home'),
+    ptc: { mode: 'registry', execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 },
+    ...(kind === 'replacement' && { toolPackages: [{
+      id: 'replacement', supersedes: ['todos'], tools: [todoWriteTool(() => ({}), sessionId)],
+      mount: () => ({ execute: async () => ({ content: 'Updated todo list.' }) }),
+    }] }),
+  })
+  onTestFinished(() => ws.close())
+  const location = ws.location(sessionId, { workspaceEdits: true })
+  await withResource(await location.writer(false), async log => {
+    const birth = log.records()[0].digest
+    const store = await ws.goalV3(sessionId, birth)
+    const objective = 'Create labels.mjs and read it back. Run node --test labels.test.mjs.'
+    await store.apply({ actor: 'user', type: 'create', commandId: 'A', expected: null, objective })
+    const scripts = [
+      'await tools.create_workspace_file({path:"labels.mjs",content:"export {}"}); return await tools.read_file({path:"labels.mjs"})',
+      'return await tools.run_command({command:"node --test labels.test.mjs"})',
+      'await tools.todo_write({todos:[{content:"Verify changes",status:"completed"}]});' +
+        'return await tools.update_goal({goal_id:"A",revision:1,action:"complete"})',
+    ]
+    const model = {
+      binding: { version: 1, model: 'fixture', profile: null, fingerprint: 'f'.repeat(64) },
+      async generate(_request, emit) {
+        const code = scripts.shift()
+        if (code) return { type: 'tools', calls: [{ id: 'run', name: 'run_code', argumentsJson: JSON.stringify({ code }) }] }
+        emit('Done')
+        return { type: 'end' }
+      },
+    }
+    const command = {
+      definition: { name: 'run_command', description: 'Return a test fixture receipt.', inputSchema: {
+        type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false,
+      } },
+      effect: 'execute', confirmEachCall: true, requiresLiveAdmission: true,
+      execute: async () => ({ content: JSON.stringify(nodeSuccess) }),
+    }
+    await withResource(await location.execute(log, model, {
+      goalV3Coordinator: { sessionId, birth, activation: () => 'disarmed', canArm: () => true, arm: async () => true, wake: async () => {} },
+      operatorTools: () => [...ws.workspaceChatTools(), command],
+      requestApproval: async () => 'allow',
+    }), async actor => {
+      await actor.session.submit('work', objective, { origin: human, approval: 'ask-all', allowLiveTools: true })
+      expect((await actor.session.settled('work')).status).toBe('completed')
+    })
+    const runs = openTextEventHistory(log).page().events.filter(({ fact }) => fact.type === 'tool/result')
+    expect(runs).toHaveLength(3)
+    const last = JSON.parse(runs[2].fact.content)
+    expect(last.calls.map(c => c.tool)).toEqual(['todo_write', 'update_goal'])
+    expect(last.calls[0].outcome.kind).toBe('success')
+    const { inputId, start, request, callId } = runs[2].fact
+    const saved = await ws.ptcRuns(sessionId, birth).recover(log, { inputId, start, request, callId })
+    expect(saved.calls[0].sessionLocalWrite).toBe(kind === 'builtin' ? true : undefined)
+    expect(last.calls[0]).not.toHaveProperty('sessionLocalWrite')
+    const goal = await store.read()
+    if (kind === 'builtin') {
+      expect(last.calls[1].outcome.kind, runs[2].fact.content).toBe('success')
+      expect(goal.status).toBe('complete')
+      expect(goal.completion.evidence.map(s => JSON.parse(s).kind)).toEqual(['check', 'file'])
+    } else {
+      expect(runs[2].fact.content).toContain(pending)
+      expect(goal.status).toBe('active')
+    }
+  })
+}, 30000)
+
+it.each([
+  ['partial', 'todo_write', undefined, true],
+  ['partial', 'todo_write', false, true],
+  ['partial', 'todo_write', 'true', true],
+  ['partial', 'todo_write', true, false],
+  ['partial', 'update_todos', true, false],
+  ['recorded', 'update_todos', undefined, true],
+  ['recorded', 'update_todos', true, false],
+])('checks the original %s %s receipt after reopening (saved %s, mounted now %s)', async (status, tool, saved, current) => {
+  const queries = []
+  const f = fixture('Review the findings.', { source: {
+    isSessionLocalWrite(name) { queries.push(name); return current },
+    readProgram: async () => ({ status, runId: 'r', calls: [{
+      tool, effect: 'write', status: 'settled', outcome: 'success', change: 'unknown',
+      ...(saved !== undefined && { sessionLocalWrite: saved }),
+    }] }),
+  } })
+  f.interrupted('run_code', { code: 'await tools.' + tool + '(args)' }, { decision: 'allow' })
+  f.continueAfter(...resume)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(saved === true ? undefined : pending)
+  expect(queries).toEqual([])
+})
+
+it.each([
   ['unknown command', false], ['missing journal', false], ['unreadable', false],
   ['read only', true], ['not started', true], ['outer denied', true],
-  ['settled progress', true], ['progress and unknown', false],
+  ['settled progress', true], ['replacement progress', false], ['progress and unknown', false],
   ['later same command', true], ['later other command', false],
 ])('checks an interrupted program before reusing an earlier successful test (%s)', async (scenario, accepted) => {
   const args = { command: 'npm test' }
@@ -1137,9 +1270,10 @@ it.each([
     lookups.push([log.sessionId, key])
     if (scenario === 'missing journal') return { status: 'unknown', runId: null, calls: [] }
     if (scenario === 'unreadable') throw Error('private details')
-    const progress = { tool: 'todo_write', effect: 'write', status: 'settled', outcome: 'success', change: 'unknown' }
+    const progress = { tool: 'todo_write', effect: 'write', status: 'settled', outcome: 'success', change: 'unknown',
+      ...(scenario !== 'replacement progress' && { sessionLocalWrite: true }) }
     if (scenario === 'progress and unknown') return { status: 'partial', runId: 'r', calls: [progress, command] }
-    const call = scenario === 'settled progress' ? progress
+    const call = scenario.endsWith(' progress') ? progress
       : scenario === 'read only' ? { tool: 'read_file', effect: 'read' }
       : scenario === 'not started' ? { ...command, status: 'not-started', outcome: 'denied', change: 'none' }
       : scenario.startsWith('later') ? { ...command, operationKey: recoveryOperationKey('run_command', args) }

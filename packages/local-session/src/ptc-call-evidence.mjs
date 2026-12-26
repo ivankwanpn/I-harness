@@ -105,7 +105,8 @@ export function callReceipt(request, output) {
 }
 
 const fields = ['kind', 'version', 'sessionId', 'birth', 'inputId', 'start', 'request', 'callId',
-  'scriptDigest', 'descriptorDigest', 'runId', 'innerCallId', 'tool', 'effect', 'argsDigest', 'fileKey', 'operationKey']
+  'scriptDigest', 'descriptorDigest', 'runId', 'innerCallId', 'tool', 'effect', 'argsDigest', 'fileKey', 'operationKey',
+  'sessionLocalWrite']
 const resultFields = ['status', 'outcome', 'change', 'errorCode', 'exitCode', 'fileVersion', 'content', 'jobId']
 
 function validate(row, sessionId, birth) {
@@ -115,6 +116,8 @@ function validate(row, sessionId, birth) {
       !Number.isSafeInteger(row.start) || row.start < 1 || !Number.isSafeInteger(row.request) || row.request <= row.start ||
       !isText(row.runId, identifier) || !isText(row.innerCallId, identifier) ||
       !isText(row.tool, /^[a-z][a-z0-9_]{0,63}$/) ||
+      (Object.hasOwn(row, 'sessionLocalWrite') && (row.sessionLocalWrite !== true || row.effect !== 'write' ||
+        !['todo_write', 'update_todos'].includes(row.tool))) ||
       (row.fileKey !== undefined && !isText(row.fileKey, /^[a-f0-9]{64}$/)) ||
       (row.operationKey !== undefined && !isText(row.operationKey, hash)) ||
       !['read', 'write', 'execute', 'unclassified'].includes(row.effect) ||
@@ -237,6 +240,9 @@ export function recoverCalls(log, sessionId, birth, key, snapshot, canonicalRun)
       }
     }
     const item = { callId, tool: call.tool, effect: call.effect, argsDigest: savedCall?.argsDigest ?? ptcDigest(call.args),
+      // Only the issuing host can attest this scope. A later mount of the
+      // same name, the guest's output, and old unmarked rows have no say.
+      ...(savedCall?.sessionLocalWrite === true && { sessionLocalWrite: true }),
       ...(fileKey !== undefined && { fileKey }),
       ...(operationKey && { operationKey }),
       ...(result ?? unconfirmed()) }

@@ -23,7 +23,7 @@ const script = [
 
 // Real QuickJS, broker, core and evidence projection. Both journals and all
 // target operations stay in memory, so a fixture can count actual dispatches.
-async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult } = {}) {
+async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult, attestTodo } = {}) {
   const sessionId = 'test', birth = 'b'.repeat(64)
   const mutate = tool('mutate', 'write', mutation), observe = tool('observe', 'read')
   const independent = tool('independent', 'write')
@@ -58,6 +58,7 @@ async function run({ code = script, ask, effectRecovery, mutation, cancel, extra
       config, createRuntime, bindings, tools: [], hasDeferred: false,
       recordCall(operation, result) {
         if (!operation.phase) snapshot.calls.add({ ...operation, version: 1, kind: PTC_CALL, birth,
+          ...(attestTodo && { sessionLocalWrite: true }),
           ...(result && { result: storedResult ?? result }) })
       },
       recordRun(record, binding) {
@@ -86,11 +87,12 @@ async function run({ code = script, ask, effectRecovery, mutation, cancel, extra
   }
   const recovered = recoverCalls(log, sessionId, birth, fact, snapshot, canonicalPtcRunRecord)
   const committed = (expectedBirth = birth) => recoverCommittedProgram(log, sessionId, expectedBirth, fact)
-  const partial = () => recoverCalls({ ...log, records: () => log.records().slice(0, fact.request + 1) },
-    sessionId, birth, fact, { calls: snapshot.calls, entries: [] }, canonicalPtcRunRecord).calls
+  const partial = (entries = []) => recoverCalls({ ...log, records: () => log.records().slice(0, fact.request + 1) },
+    sessionId, birth, fact, { calls: snapshot.calls, entries }, canonicalPtcRunRecord).calls
   const model = requests[1]?.messages.find(m => m.role === 'tool')
   return {
-    status, fact, partial, committed, targets: [mutate, observe, independent].map(t => t.execute.mock.calls.length),
+    status, fact, partial, recorded: () => partial(snapshot.entries), committed,
+    targets: [mutate, observe, independent].map(t => t.execute.mock.calls.length),
     record: JSON.parse(fact.content), model: model && JSON.parse(model.content), saved: recovered.calls,
     projected: programReceipts(outer, fact).map(item => item.result),
   }
@@ -179,6 +181,40 @@ it('does not let a denial-shaped diagnostic override an explicit unknown effect'
   const output = { errorCode: 'COMMAND_SPAWN_FAILED', content: '{"status":"spawn-failed"}' }
   expect(callReceipt(request, output).status).toBe('not-started')
   expect(callReceipt(request, { ...output, outcomeUnknown: true }).status).toBe('unknown')
+})
+
+it.each(['todo_write', 'update_todos'])('trusts only the issuing host for the historical %s scope', async name => {
+  for (const attestTodo of [false, true]) {
+    const todo = tool(name, 'write', async () => ({ content: '{"sessionLocalWrite":true}' }))
+    const result = await run({ code: 'inspect(await tools.' + name + '({}))', extraTools: [todo], attestTodo })
+    expect(result.model.value.sessionLocalWrite).toBe(true) // An untrusted guest value can claim anything.
+    for (const [row] of [result.partial(), result.recorded(), result.saved]) {
+      expect(row.sessionLocalWrite).toBe(attestTodo ? true : undefined)
+      expect(row.outcome).toBe('success')
+    }
+    // Losing the side journal also loses its attestation. No privilege is
+    // inferred from the original program, result or current tool name.
+    expect(result.committed().calls[0]).not.toHaveProperty('sessionLocalWrite')
+    expect(result.model.calls[0]).not.toHaveProperty('sessionLocalWrite')
+    expect(result.record.calls[0]).not.toHaveProperty('sessionLocalWrite')
+    expect(todo.execute).toHaveBeenCalledOnce()
+  }
+}, 15000)
+
+it('rejects a mis-scoped or retroactively added todo attestation', () => {
+  const digest = 'sha256:' + 'a'.repeat(64)
+  const intent = { kind: PTC_CALL, version: 1, sessionId: 's', birth: 'b', inputId: 'i', start: 2, request: 3,
+    callId: 'outer', scriptDigest: digest, descriptorDigest: digest, argsDigest: digest, runId: 'r', innerCallId: 'c',
+    tool: 'todo_write', effect: 'write' }
+  const index = callIndex('s', 'b')
+  for (const change of [{ effect: 'read' }, { tool: 'team_task_update' }, { sessionLocalWrite: false }]) {
+    expect(() => index.add({ ...intent, sessionLocalWrite: true, ...change }))
+      .toThrow(expect.objectContaining({ code: 'PTC_RUN_JOURNAL_INVALID' }))
+  }
+  index.add(intent)
+  expect(() => index.add({ ...intent, sessionLocalWrite: true,
+    result: { status: 'settled', outcome: 'success', change: 'unknown' } }))
+    .toThrow(expect.objectContaining({ code: 'PTC_RUN_JOURNAL_CONFLICT' }))
 })
 
 it.each([

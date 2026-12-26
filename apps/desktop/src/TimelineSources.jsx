@@ -7,7 +7,8 @@ import { TurnChangeCard } from './TurnChanges.jsx'
 
 export function TurnIssue({ row }) {
   const partial = row.code === 'MODEL_TRUNCATED'
-  const heading = row.blockedBeforeModel ? '這一步未送至模型' : partial ? '回答未完成' : '回合未完成'
+  const heading = row.blockedBeforeModel ? '這一步未送至模型' : partial ? '回答未完成'
+    : row.automaticGoal ? '目標未能繼續' : '回合未完成'
   const message = failureExplanation(row.code)
   return (
     <section className="neo-operation-issue" aria-label={heading}>
@@ -15,11 +16,12 @@ export function TurnIssue({ row }) {
         <CircleAlert size={15} aria-hidden="true" />
         <strong>{heading}</strong>
       </header>
-      {row.inputLabel && <span className="neo-issue-input">原訊息 · {row.inputLabel}</span>}
+      {!row.automaticGoal && row.inputLabel && <span className="neo-issue-input">原訊息 · {row.inputLabel}</span>}
       <p>{message ?? row.title}</p>
       <details>
         <summary>查看錯誤詳情</summary>
         {row.code && <code>{row.code}</code>}
+        {row.httpStatus && <code>HTTP {row.httpStatus}</code>}
         <span>
           {row.inputRevision ? '輸入 #' + row.inputRevision : '輸入 ' + row.inputId} · 紀錄 #{row.seqs[0]}
         </span>

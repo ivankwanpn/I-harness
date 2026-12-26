@@ -76,7 +76,7 @@ export function BranchDialog({ bridge, sessionId, close, create, showRelations, 
             <select value={selected} disabled={busy || loading} onChange={(e) => setSelected(e.target.value)}>
               {rows.map((r) => (
                 <option key={r.inputId} value={r.inputId}>
-                  {r.text}
+                  {r.automaticGoal ? uiText('繼續執行目標') : r.text}
                 </option>
               ))}
             </select>
@@ -90,7 +90,7 @@ export function BranchDialog({ bridge, sessionId, close, create, showRelations, 
       )}
       <p>
         {mode === 'before'
-          ? '原提問會放進新會話的輸入框，可以修改後送出。'
+          ? chosen?.automaticGoal ? '分支會從這輪目標之前開始，輸入框保持空白。' : '原提問會放進新會話的輸入框，可以修改後送出。'
           : '新會話會保留到選定回答為止的對話，並以空白輸入框開啟。'}
       </p>
       {error && <p role="alert">{error}</p>}
@@ -151,7 +151,7 @@ export function InheritedConversation({ bridge, id, count }) {
         <div key={JSON.stringify([row.sourceSessionId, row.end])}>
           {row.messages.map((m, i) => (
             <p key={i}>
-              <strong>{m.role === 'user' ? '你' : '助理'}</strong>
+              <strong>{m.role === 'goal' ? uiText('繼續執行目標') : m.role === 'user' ? '你' : '助理'}</strong>
               {m.content}
             </p>
           ))}

@@ -41,6 +41,13 @@ async function render(issue) {
   return dom.window.document.querySelector('.neo-operation-issue')
 }
 
+it('does not label an internal continuation as a user message when quota is exhausted', async () => {
+  const issue = await render({...row, automaticGoal:true, code:'QUOTA', httpStatus:402})
+  expect(issue.querySelector('strong').textContent).toBe('目標未能繼續')
+  expect(issue.querySelector('.neo-issue-input')).toBeNull()
+  expect(issue.querySelector('details').textContent).toContain('HTTP 402')
+})
+
 it('shows what a provider failure means instead of only its code', async () => {
   const issue = await render({ ...row, code: 'QUOTA' })
   expect(issue.querySelector('strong').textContent).toBe('回合未完成')

@@ -43,7 +43,7 @@ async function fixture(answer) {
   })
   onTestFinished(() => peer.close())
   onTestFinished(() => vi.unstubAllEnvs())
-  vi.stubEnv('IH_CONFIG_DIR', root.path)
+  vi.stubEnv('IH_CONFIG_DIR', join(root.path, 'settings'))
   vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
   vi.stubEnv('IH_NEO_MODEL', leader.model)

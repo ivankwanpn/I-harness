@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { parentPort, workerData } from 'node:worker_threads'
 import { scheduler } from 'node:timers/promises'
-import { conversationTitle, openTextEventHistory } from '@ih-neo/commit-log-journal'
+import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { isTeammateTranscript, localWorkspace, withResource } from '@ih-neo/local-session'
 
 // This thread only opens journals for reading. It retains public text while the search dialog is open.
@@ -53,9 +53,10 @@ async function document(ws, item, search, labels) {
     if (isTeammateTranscript(item.id, log)) return
     const history = openTextEventHistory(log)
     const birth = log.records()[0].digest
-    const title = ws.titles.label(labels, birth, conversationTitle(log)) ?? item.id
+    const title = (await ws.titles.forLog(labels, log)) ?? item.id
     const entries = [{ role: 'session', text: item.id, revision: 0, anchor: history.birth }]
-    if (labels.has(birth)) entries.push({ role: 'session', text: title, revision: 0, anchor: history.birth })
+    if (labels.has(birth) || (title !== item.id && history.inputs[0]?.origin?.kind === 'goal'))
+      entries.push({ role: 'session', text: title, revision: 0, anchor: history.birth })
     let size = 256 + Buffer.byteLength(title) + Buffer.byteLength(item.id)
     for (const row of history.passages()) {
       entries.push(row)

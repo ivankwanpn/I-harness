@@ -958,8 +958,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
         id && view?.question?.scope?.sessionId === id ? view.question.scope : undefined,
         toolLabel,
         view?.localCommands,
+        view?.retry,
       ),
-    [view?.records, view?.steering, view?.question?.scope, view?.localCommands, id, language],
+    [view?.records, view?.steering, view?.question?.scope, view?.localCommands, view?.retry, id, language],
   )
   const launchSelection = info?.modelConfigured ? { profile: info.profile, model: info.model } : null
   const candidateModel =
@@ -1711,7 +1712,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const primaryStops = Boolean(active && !hasReadyDraft)
   const emptyChat = withoutWorkspace || (view && !view.headRevision && !view.live && !view.branch)
   const preview = active?.text ? { stepStartSeq: active.step, text: active.text, offset: 0 } : undefined
-  const retry = view?.retry
+  // A terminal provider refusal with zero retries is already in the
+  // conversation. Keep a separate strip for real retries and live waits.
+  const retry = view?.retry?.phase === 'failed' && rows.some(r => r.firstAttemptFailed)
+    ? undefined : view?.retry
   const liveRetry = active && !offline && retry?.inputId === active.inputId &&
     retry.start === active.start && retry.step === active.step &&
     (retry.phase === 'waiting' || retry.phase === 'attempting')

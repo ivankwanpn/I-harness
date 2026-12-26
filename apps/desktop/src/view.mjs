@@ -332,7 +332,7 @@ export function earlierPage(view, page) {
   }
 }
 
-export function timelineRows(records, steering = [], historical = false, pendingQuestion, toolLabel = (name) => name, localCommands = []) {
+export function timelineRows(records, steering = [], historical = false, pendingQuestion, toolLabel = (name) => name, localCommands = [], retry) {
   const rows = [],
     calls = new Map(),
     steps = new Map()
@@ -754,6 +754,12 @@ export function timelineRows(records, steering = [], historical = false, pending
           seqs: [revision],
           code: f.code,
           inputRevision: inputs.get(f.inputId)?.revision,
+          ...(inputs.get(f.inputId)?.fact.origin?.kind === 'goal' && { automaticGoal: true }),
+          ...(retry?.phase === 'failed' && retry.retriesUsed === 0 &&
+            retry.inputId === f.inputId && retry.start === f.start && {
+              firstAttemptFailed: true,
+              ...(Number.isSafeInteger(retry.httpStatus) && { httpStatus: retry.httpStatus }),
+            }),
           inputLabel: inputLabel(inputs.get(f.inputId))?.trim().slice(0, 90),
           blockedBeforeModel:
             f.component !== 'tool' &&

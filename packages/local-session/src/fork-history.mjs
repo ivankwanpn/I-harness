@@ -142,6 +142,16 @@ export function readForkHistory(header) {
   return Object.freeze({ turns, draft, draftImages: draftImages?.map((image) => ({ ...image })) })
 }
 
+// A fork keeps the real model transcript, including its origin. Internal
+// continuations must not become a title or an editable human draft.
+export function forkDisplayTitle(header) {
+  if (!header.fork) return header.branchTitle
+  const history = readForkHistory(header)
+  const last = history.turns.at(-1)
+  const origin = history.draft ? history.draft.origin : last?.origin ?? last?.messages[0]?.origin
+  return origin?.kind === 'goal' ? '分支' : header.branchTitle
+}
+
 function verifiedOutputs(header, snapshot, signal) {
   return (snapshot.checkedOutputs ??= collectForkOutputs(
     header,

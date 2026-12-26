@@ -23,7 +23,6 @@ import {
 } from '@ih-neo/core'
 import {
   commitLogJournal,
-  conversationTitle,
   readTextJournal,
   openTextEventHistory,
   findTextJournalInput,
@@ -3408,11 +3407,7 @@ async function hostForWorkspace(
           ? new Set(await location.settledTeamNoticeIds(log, teammateConfig(id).teamId)) : null
         const labels = await ws.titles.snapshot().catch(() => new Map())
         return {
-          title: ws.titles.label(
-            labels,
-            log.records()[0].digest,
-            conversationTitle(log) ?? log.header().branchTitle,
-          ),
+          title: await ws.titles.forLog(labels, log),
           preset: log.header().preset?.model,
           restrictedTools: !!log.header().preset,
           workspaceEdits: isWorkspaceSession(log.header()),
@@ -3436,7 +3431,7 @@ async function hostForWorkspace(
           branch: log.header().fork
             ? {
                 sourceSessionId: log.header().fork.operation.sourceSessionId,
-                title: log.header().branchTitle,
+                title: ws.titles.branchTitle(log.header()),
                 inheritedTurns: readForkHistory(log.header()).turns.length,
               }
             : null,
@@ -3744,10 +3739,10 @@ async function hostForWorkspace(
         return {
           ...receipt,
           sessionId: id,
-          title: writer.header().branchTitle,
+          title: ws.titles.branchTitle(writer.header()),
           inheritedTurns: history.turns.length,
-          draft: fresh ? history.draft : undefined,
-          draftImages: fresh ? history.draftImages : undefined,
+          draft: fresh && history.draft?.origin?.kind !== 'goal' ? history.draft : undefined,
+          draftImages: fresh && history.draft?.origin?.kind !== 'goal' ? history.draftImages : undefined,
         }
       })
     }
@@ -3770,15 +3765,20 @@ async function hostForWorkspace(
           kind === 'fork/choices'
             ? page.reverse().map((i) => ({
                 inputId: i.inputId,
-                text: i.text.slice(0, 140) || i.references?.[0]?.name || i.images?.[0]?.name || '圖片',
+                ...(i.origin?.kind === 'goal' ? { automaticGoal:true, text:'' } : {
+                  text: i.text.slice(0, 140) || i.references?.[0]?.name || i.images?.[0]?.name || '圖片',
+                }),
                 completed: i.status === 'completed',
               }))
             : page.map((t) => ({
                 sourceSessionId: t.sourceSessionId,
                 end: t.end,
-                messages: t.messages
-                  .filter((m, i) => m.role === 'user' || i === t.messages.length - 1)
-                  .map((m) => ({ role: m.role, content: m.content })),
+                messages: t.messages.flatMap((m, i) => {
+                  if (m.role !== 'user' && i !== t.messages.length - 1) return []
+                  if (m.origin?.kind === 'goal' || (i === 0 && t.origin?.kind === 'goal'))
+                    return [{role:'goal', content:''}]
+                  return [{role:m.role, content:m.content}]
+                }),
               }))
         return { rows, next: from || null }
       })

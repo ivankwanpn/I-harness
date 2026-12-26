@@ -107,7 +107,7 @@ function fixture({
 async function workspace(f) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-subscription-route-'))
   const env = process.env
-  process.env = { ...env, IH_CONFIG_DIR: root.path }
+  process.env = { ...env, IH_CONFIG_DIR: join(root.path, 'settings') }
   onTestFinished(() => {
     process.env = env
     return root.remove()

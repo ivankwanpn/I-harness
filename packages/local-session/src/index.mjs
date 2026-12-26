@@ -174,7 +174,6 @@ import {
   assertTextJournalHeader,
   readTextJournal,
   readDiagnosticTextGeneration,
-  conversationTitle,
   commitLogJournal,
   findTextJournalInput,
   turnOriginJournalHeader,
@@ -226,7 +225,7 @@ import { workflows } from './workflows.mjs'
 import { sessionPresets, presetTools } from './session-presets.mjs'
 import { parseAgentPreset } from '@ih-neo/agent-preset'
 import { webSearchSettings } from './web-search-settings.mjs'
-import { sessionTitles } from './session-titles.mjs'
+import { sessionTitles, titleFallback } from './session-titles.mjs'
 import { videoModel, videoTransport, isVideoInput } from './video-model.mjs'
 import { codingReview } from './coding-suggestions.mjs'
 import { relatedWork } from './related-code.mjs'
@@ -942,7 +941,8 @@ export async function localWorkspace(directory, options = {}) {
       const belongs = header.workspace === workKey && header.directoryId === directoryId
       return {
         belongs,
-        title: belongs ? conversationTitle(log) : undefined,
+        title: belongs ? titleFallback(log) : undefined,
+        workspaceEdits: header.workspaceEdits === true,
         teammate: belongs && isTeammateTranscript(sessionId, log),
         birth: belongs ? log.records()[0]?.digest : undefined,
         oldPreferences: header.workspaceLayout === undefined,
@@ -1733,6 +1733,8 @@ export async function localWorkspace(directory, options = {}) {
           storage, path.join(stateRoot, 'ptc-runs', workspaceKey, directoryId),
           sessionId, goalBirth, assertWorkspace, { stateRoot },
         )
+        const isSessionLocalWrite = name => (name === 'todo_write' || name === 'update_todos') &&
+          mounted.some(t => t.definition.name === name && t.sessionLocalWrite === true)
         const goalV3Mounted = goalV3Live
           ? goalV3Tools({
               sessionId,
@@ -1743,6 +1745,7 @@ export async function localWorkspace(directory, options = {}) {
               activation: goalV3Coordinator,
               evidenceSource: { log, workspace, proposal, assertWorkspace, jobs: backgroundJobs, localReceipt, hasCurrentGoalRef,
                 info, activityGeneration, isTeammateTranscript,
+                isSessionLocalWrite,
                 readProgram: (log, key) => programEvidence.recover(log, key) },
             }).map((tool) => ({
               ...tool,
@@ -1809,7 +1812,13 @@ export async function localWorkspace(directory, options = {}) {
               memory: ptcMemory,
               webResults: web.fetch && savedOutputs.web,
               recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),
-              recordCall: ptcRunRecorder.recordCall,
+              // Record what was mounted for this call. The registry may
+              // contain a different implementation when a session reopens.
+              recordCall: (operation, result) => ptcRunRecorder.recordCall(
+                operation.effect === 'write' && isSessionLocalWrite(operation.tool)
+                  ? { ...operation, sessionLocalWrite: true } : operation,
+                result,
+              ),
             })
             if (ptcConfig.mode === 'registry') {
               ptcMemory = await programMemory(() => session?.approvalState()?.revision)
@@ -2438,6 +2447,9 @@ export async function localWorkspace(directory, options = {}) {
     location,
     assertWorkspace,
     modelWork,
+    async readObjective(id, birth) {
+      return (await goalV3For(id, birth).read())?.objective
+    },
   })
   async function list(
     onIssue = (error) => {
@@ -2456,7 +2468,7 @@ export async function localWorkspace(directory, options = {}) {
         if (slot === 'path') {
           const owner = await legacySession(id)
           if (!owner?.belongs || owner.teammate) continue
-          title = titles.label(labels, owner.birth, owner.title)
+          title = await titles.forOwner(labels, id, owner)
           birth = owner.birth
           legacyLocation = owner.oldPreferences
         } else {
@@ -2465,7 +2477,7 @@ export async function localWorkspace(directory, options = {}) {
           title = await withResource(reader, (log) => {
             if (isTeammateTranscript(id, log)) return
             birth = log.records()[0].digest
-            return titles.label(labels, birth, conversationTitle(log))
+            return titles.forLog(labels, log)
           })
           if (!birth) continue
         }
@@ -2531,13 +2543,13 @@ export async function localWorkspace(directory, options = {}) {
         if (slot === 'path') {
           identity = await legacySession(id)
           if (!identity?.belongs) continue
-          identity = { ...identity, title: titles.label(labels, identity.birth, identity.title) }
+          identity = { ...identity, title: await titles.forOwner(labels, id, identity) }
         } else {
           const log = await location(id).read(true)
           if (!log) continue
-          identity = await withResource(log, (reader) => ({
+          identity = await withResource(log, async (reader) => ({
             birth: reader.records()[0]?.digest,
-            title: titles.label(labels, reader.records()[0].digest, conversationTitle(reader)),
+            title: await titles.forLog(labels, reader),
           }))
         }
         const ledger = modelUsageStore(storage, usageRoot, id, identity.birth)

@@ -17,7 +17,8 @@ const background = new Map([
 ])
 const verificationTools = new Set([...background.keys(), ...background.values()])
 const shellTools = new Set(['run_command', 'run_local_command'])
-const progressTools = new Set(['todo_write', 'update_todos', 'team_task_create', 'team_task_update', 'create_goal', 'update_goal'])
+const todoTools = new Set(['todo_write', 'update_todos'])
+const progressTools = new Set(['team_task_create', 'team_task_update', 'create_goal', 'update_goal'])
 // These calls can invalidate prior acceptance, even when their results
 // cannot serve as a versioned file receipt (for example, a shell exit).
 const canChangeFiles = new Set([
@@ -37,6 +38,13 @@ const missing = reason => ({ reason })
 const notStarted = row => !row.result.outcomeUnknown &&
   (row.result.notStarted === true || toolNotStarted(row.name, row.result.errorCode, row.value))
 
+// A todo receipt establishes only that the local list was updated. A
+// replacement package can use the same name but cannot attest local scope.
+function settledTodo(call, sessionLocalWrite) {
+  return sessionLocalWrite === true && call.effect === 'write' && call.status === 'settled' &&
+    call.outcome === 'success' && !call.errorCode && !call.outcomeUnknown && !call.fileVersion && call.change !== 'confirmed'
+}
+
 async function separateCompletion(history, source, ctx) {
   const batch = history.entryAt(ctx.request)?.record.fact
   if (batch?.type !== 'tool/request' || batch.inputId !== ctx.inputId || batch.start !== ctx.start) return false
@@ -47,11 +55,17 @@ async function separateCompletion(history, source, ctx) {
   // During a program its outer result has not committed. Do not overlook
   // a check, an assignment or a write already attempted in that program.
   const { inputId, start, request, outerCallId: callId } = ctx
-  if (batch.calls.at(-1)?.id !== callId) return false
+  const outer = batch.calls.at(-1)
+  if (outer?.name !== 'run_code' || outer.id !== callId) return false
   const program = await source.readProgram?.(source.log, { inputId, start, request, callId })
-  return program?.status === 'partial' &&
-    program.calls.some(c => c.tool === 'update_goal' && ctx.callId === 'ptc:' + program.runId + ':' + c.callId) &&
-    program.calls.every(c => c.tool === 'update_goal' || c.effect === 'read')
+  if (program?.status !== 'partial' || !program.runId || !Array.isArray(program.calls)) return false
+  const current = program.calls.at(-1)
+  if (current?.tool !== 'update_goal' || current.effect !== 'write' ||
+      ctx.callId !== 'ptc:' + program.runId + ':' + current.callId) return false
+  return program.calls.slice(0, -1).every(call => {
+    if (todoTools.has(call.tool)) return settledTodo(call, source.isSessionLocalWrite?.(call.tool))
+    return call.effect === 'read' && !canChangeFiles.has(call.tool) && !progressTools.has(call.tool)
+  })
 }
 
 // Only tool requests and their own native results have standing. Inspected
@@ -139,7 +153,9 @@ async function pendingProgram(source, ctx, outer) {
       (saved.status === 'partial' && !saved.calls.length)) return
   return saved.calls.filter(call => {
     if (call.status === 'not-started' && call.outcome === 'denied' && call.change === 'none') return false
-    // Completed bookkeeping has its own journal and cannot attest a deliverable.
+    // A later mount cannot prove the scope of an earlier call. Older
+    // journals without the original host attestation stay unconfirmed.
+    if (todoTools.has(call.tool)) return !settledTodo(call, call.sessionLocalWrite)
     if (progressTools.has(call.tool) && call.status === 'settled' && call.outcome === 'success') return false
     return call.effect !== 'read' || canChangeFiles.has(call.tool)
   })

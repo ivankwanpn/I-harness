@@ -3,17 +3,21 @@ import { conversationTitle, openTextEventHistory } from '@ih-neo/commit-log-jour
 import { featureJournal } from './feature-journal.mjs'
 import { withResource, localFailure } from './resource.mjs'
 import { isDeepStrictEqual } from 'node:util'
+import { forkDisplayTitle } from './fork-history.mjs'
+
+export function titleFallback(log) {
+  const header = log.header()
+  const original = conversationTitle(log)
+  if (!header.fork || (original && original !== header.branchTitle)) return original ?? header.branchTitle
+  return forkDisplayTitle(header)
+}
 
 const stale = () => localFailure('TITLE_CHANGED', '會話或標題已變更，請重新載入。')
 const invalid = () => localFailure('INVALID_TITLE', '請使用一行簡短標題，最多 36 個字元。')
-const original = (log) => {
-  const raw = conversationTitle(log)
-  return localSessionTitle(raw) ?? (log.header().branchTitle || null)
-}
 
 // One metadata journal per workspace, outside the immutable user turns. The
 // first record digest distinguishes recreated sessions that reuse a public ID.
-export function sessionTitles({ storage, root, scope, location, assertWorkspace, modelWork }) {
+export function sessionTitles({ storage, root, scope, location, assertWorkspace, modelWork, readObjective }) {
   const journal = featureJournal(storage, root, scope, { kind: 'ih-neo/titles', schema: 1, scope })
   const fold = (rows, decode) => {
     const latest = new Map()
@@ -36,21 +40,35 @@ export function sessionTitles({ storage, root, scope, location, assertWorkspace,
     const saved = titles.get(birth)
     return saved?.title ?? localSessionTitle(fallback) ?? (fallback ? '新對話' : undefined)
   }
-  const describe = (log, titles) => {
+  // A goal can be the very first action in a new conversation. Use the
+  // actual objective only as a fallback; the generated turn is never a title.
+  async function forOwner(titles, id, { birth, title, workspaceEdits }) {
+    const name = label(titles, birth, title)
+    if (name || !readObjective || !workspaceEdits) return name
+    const objective = await readObjective(id, birth).catch(() => undefined)
+    return localSessionTitle(objective)
+  }
+  const forLog = (titles, log) => forOwner(titles, log.sessionId, {
+    birth: log.records()[0].digest,
+    title: titleFallback(log),
+    workspaceEdits: log.header().workspaceEdits === true,
+  })
+  const describe = async (log, titles) => {
     const birth = log.records()[0].digest
     const last = titles.get(birth)
     return {
       sessionId: log.sessionId,
       birth,
       revision: last?.revision ?? 0,
-      title: last?.title ?? original(log),
+      title: last?.title ?? (await forLog(titles, log)) ?? null,
     }
   }
   async function read(id) {
     await assertWorkspace()
     return withResource(await location(id).read(), async (log) => {
-      const current = describe(log, await snapshot())
-      const first = openTextEventHistory(log).inputs.find((f) => f.status === 'completed' && f.text?.trim())
+      const current = await describe(log, await snapshot())
+      const first = openTextEventHistory(log).inputs.find((f) =>
+        f.status === 'completed' && f.text?.trim() && (!f.origin || f.origin.kind === 'human'))
       // The editor shows the exact initial excerpt before any optional paid work.
       const excerpt = first?.text?.slice(0, 360).replace(/[\uD800-\uDBFF]$/u, '') ?? ''
       return { current, excerpt }
@@ -63,8 +81,8 @@ export function sessionTitles({ storage, root, scope, location, assertWorkspace,
     return withResource(await location(id).read(), async (log) => {
       let updated
       await journal.change(
-        (rows, decode) => {
-          const current = describe(log, fold(rows, decode))
+        async (rows, decode) => {
+          const current = await describe(log, fold(rows, decode))
           if (!isDeepStrictEqual(expected, current)) throw stale()
           updated = { ...current, title: value, revision: current.revision + 1 }
           return updated
@@ -116,5 +134,5 @@ export function sessionTitles({ storage, root, scope, location, assertWorkspace,
       throw localFailure('INVALID_TITLE_REPLY', '模型沒有傳回合適的標題。你仍然可以自行編輯。')
     }
   }
-  return { snapshot, label, read, rename, suggest }
+  return { snapshot, label, forOwner, forLog, branchTitle:forkDisplayTitle, read, rename, suggest }
 }

@@ -6,6 +6,7 @@ import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal, openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { goalV3RoundPrompt, localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
+import { desktopForkClient } from '../src/fork-client.mjs'
 import { conversationPage } from '../src/conversation-reference.mjs'
 import { displayRecord } from '../src/records.mjs'
 import { applyNotice, earlierPage, initialView, timelineRows } from '../src/view.mjs'
@@ -115,6 +116,27 @@ it('keeps the original model input and reply anchor across a cold open, earlier 
     const passage = await request('history/window', { anchor: hits[0].anchor, direction: 'around' })
     expect(timelineRows(passage.events, [], true).filter(r => r.label === 'goal')).toMatchObject([{ title, seqs: [4] }])
     expect(JSON.stringify(passage.events)).not.toContain('automatic continuation round')
+    const choices = await request('fork/choices')
+    expect(choices.rows.find(row => row.inputId === inputId)).toMatchObject({automaticGoal:true,text:''})
+    expect(JSON.stringify(choices)).not.toContain('automatic continuation round')
+    const { sessionScope } = await host.request('bootstrap')
+    const fork = desktopForkClient({
+      home:config.desktopHome, scope:sessionScope,
+      codec:{encode:s => Buffer.from(s), decode:bytes => bytes.toString('utf8')},
+      rpc:(kind, params) => host.request(kind, params),
+    })
+    for (const boundary of ['before','through']) {
+      await request('open')
+      const branch = await fork({sessionId,intentId:crypto.randomUUID(),[boundary]:inputId})
+      expect(branch.draft).toBeUndefined()
+      expect(branch.title).not.toContain('Goal round')
+      await request('open',{sessionId:branch.sessionId})
+      const inherited = await request('fork/history',{sessionId:branch.sessionId})
+      expect(JSON.stringify(inherited)).not.toContain('automatic continuation round')
+      if (boundary === 'through') expect(inherited.rows.at(-1).messages).toEqual([
+        {role:'goal',content:''},{role:'assistant',content:answer},
+      ])
+    }
   } finally {
     await host.close()
   }
