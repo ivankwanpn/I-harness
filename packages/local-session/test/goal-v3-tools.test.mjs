@@ -13,6 +13,7 @@ import {
   GOAL_V3_TOOL_NAMES,
   UPDATE_GOAL_DESCRIPTION,
   goalV3Tools,
+  goalV3TurnControl,
 } from '../src/goal-v3-tools.mjs'
 import { sessionGoalV3 } from '../src/session-goal-v3.mjs'
 
@@ -97,9 +98,14 @@ async function setup(options = {}) {
   let originLookups = 0
   const defaultOrigin = 'defaultOrigin' in options ? options.defaultOrigin : human
   const activation = 'activation' in options ? options.activation : fakeActivation()
+  const control = options.allowGoalSuggestion && goalV3TurnControl({
+    store, activation: activation.port,
+    inputFor: inputId => ({ inputId, start: 1, status: 'started', origin: origins.get(inputId) ?? defaultOrigin }),
+    allowGoalSuggestion: options.allowGoalSuggestion, canCreateGoal: options.canCreateGoal,
+  })
   const tools = goalV3Tools({
     sessionId: SESSION,
-    store,
+    store, control,
     originFor: (inputId) => {
       originLookups++
       return origins.has(inputId) ? origins.get(inputId) : defaultOrigin
@@ -124,7 +130,7 @@ async function setup(options = {}) {
   return {
     directory,
     root,
-    store,
+    store, control,
     tools,
     byName,
     origins,
@@ -141,6 +147,68 @@ async function createGoal(f, ctx, args = {}) {
 }
 
 describe('goal v3 model-facing tools', () => {
+  it('binds the creation and completion exception to the live turn and rechecks it at commit', async () => {
+    let eligible = true
+    const f = await setup({ allowGoalSuggestion: () => eligible })
+    const create = context('task', 'create', { liveAdmission: true })
+    const complete = context('task', 'complete', { liveAdmission: true })
+    const args = { objective: 'Test goal' }
+    const call = (name, args) => ({ name, argumentsJson: JSON.stringify(args) })
+    const start = call('create_goal', args)
+    const done = { action: 'complete', goal_id: expectedCommandId('create', 'task', 'create'), revision: 1 }
+    const end = call('update_goal', done)
+    expect(await f.control.automatic(start, create)).toBeUndefined()
+    f.control.offered('task', 1, 0)
+    for (const change of [{ liveAdmission: false }, { inputId: 'other' }, { start: 9 }])
+      expect(await f.control.automatic(start, { ...create, ...change })).toBeUndefined()
+    expect(await f.control.automatic(end, complete)).toBeUndefined()
+    expect(await f.control.automatic(start, create)).toBe('create')
+    eligible = false
+    expect((await f.run('create_goal', args, create)).result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+    expect((await f.store.state()).seq).toBe(0)
+    eligible = true
+    expect((await createGoal(f, { ...create })).id).toBe(done.goal_id)
+    for (const change of [{ revision: 2 }, { goal_id: 'other' }, { action: 'edit' }, { action: 'resume' }])
+      expect(await f.control.automatic(call('update_goal', { ...done, ...change }), complete)).toBeUndefined()
+    expect(await f.control.automatic(end, { ...complete, inputId: 'other' })).toBeUndefined()
+    expect(await f.control.automatic(end, complete)).toBe('complete')
+    eligible = false
+    expect((await f.run('update_goal', done, complete)).result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+    expect((await f.store.read()).status).toBe('active')
+    eligible = true
+    expect((await f.run('update_goal', done, { ...complete })).value.goal.phase).toBe('complete')
+    f.activation.setArmed(false)
+    expect(await f.control.automatic(start, create)).toBeUndefined()
+    expect((await f.run('create_goal', args, { ...create, callId: 'again' })).result.errorCode)
+      .toBe('GOAL_TOOL_STALE_REVISION')
+  })
+
+  it('does not derive same-turn ownership from a replayed creation', async () => {
+    const f = await setup({ allowGoalSuggestion: () => true })
+    const ctx = context('task', 'create', { liveAdmission: true })
+    const created = await createGoal(f, ctx)
+    f.control.offered('task', 1, 0)
+    expect((await createGoal(f, ctx)).id).toBe(created.id)
+    expect(await f.control.automatic({
+      name: 'update_goal', argumentsJson: JSON.stringify({ action: 'complete', goal_id: created.id, revision: 1 }),
+    }, { ...ctx, callId: 'complete' })).toBeUndefined()
+    expect((await f.store.state()).seq).toBe(1)
+  })
+
+  it('requires the seen completed revision even without a prior clear', async () => {
+    let seen
+    const f = await setup({ canCreateGoal: (inputId, seq, ref) =>
+      inputId === 'fresh' && seen?.id === ref?.id && seen?.revision === ref?.revision })
+    await createGoal(f, context('old'))
+    const done = await f.store.apply({
+      type: 'complete', actor: 'user', commandId: 'complete', expected: (await f.store.read()).ref,
+    })
+    seen = done.goal.ref
+    const late = await f.run('create_goal', { objective: 'Stale' }, context('old', 'another'))
+    expect(late.result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+    expect((await createGoal(f, context('fresh'))).phase).toBe('active')
+  })
+
   it('rejects a delayed first create after clear and keeps recorded commands idempotent', async () => {
     const checks = []
     const seen = new Map([['old-turn', 0], ['fresh', 2], ['other-turn', 2]])
@@ -238,10 +306,12 @@ describe('goal v3 model-facing tools', () => {
     )
     expect(CREATE_GOAL_DESCRIPTION).toBe(
       'Create a persisted goal that keeps this session working across automatic continuation rounds. ' +
-        'Use it for a long-running direct human request, even if the user did not say "goal". Skip it for single-turn work. ' +
+        'Use for new, sustained work requested directly by the user. Skip single steps and existing or resumed work. ' +
         'Leave automatic rounds unlimited unless the user explicitly sets a limit.',
     )
-    expect(UPDATE_GOAL_DESCRIPTION).toBe('Update the current goal.')
+    expect(UPDATE_GOAL_DESCRIPTION).toBe(
+      'Update the current goal using its exact goal_id and revision. Complete only after verifying every requirement.',
+    )
     expect(getGoal.definition.inputSchema).toEqual({ type: 'object', properties: {} })
     expect(createGoalTool.definition.inputSchema).toEqual({
       type: 'object',

@@ -36,6 +36,7 @@ describe('goal v3 Desktop window approvals and labels', () => {
       const base = {
         birth,
         policy: 'full-access',
+        builtInGoal: true,
         proposalRef: null,
         workspaceId: 'workspace-scope',
         workspace: 'workspace-scope',
@@ -56,6 +57,13 @@ describe('goal v3 Desktop window approvals and labels', () => {
       expect(await decide('update_goal', { goal_id: 'g', revision: 1, action: 'complete' }, 'write')).toBe(
         'allow',
       )
+
+      // A replacement package or model-supplied flag cannot attest to the
+      // implementation, even when its name and advertised effect match.
+      for (const name of ['get_goal', 'create_goal', 'update_goal']) {
+        expect(await decide(name, { builtInGoal: true, builtIn: true, automatic: 'create' },
+          name === 'get_goal' ? 'read' : 'write', { builtInGoal: undefined })).toBe('deny')
+      }
 
       // Proposal / project-source / confirmEachCall contexts get no blanket goal-tool allowance.
       expect(await decide('get_goal', {}, 'read', { proposalRef: { id: 'p' } })).toBe('deny')

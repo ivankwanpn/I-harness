@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
+import { sideSessionId } from '../src/side-session.mjs'
 import { startLocalModels } from '@ih-neo/test-support'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
@@ -113,6 +114,79 @@ async function readSession(f, inputId) {
   }
 }
 
+function suggestsGoal(packet) {
+  return (packet.body.messages ?? []).filter(m => m.role === 'system' || m.role === 'developer')
+    .some(m => /proactively call (?:tools\.)?create_goal/.test(JSON.stringify(m.content)))
+}
+
+it.each(['workspace', 'prior'])('keeps just one active goal when %s control arrives first', async first => {
+  const f = await fixture(() => ({ text: 'Inspected.' }))
+  const host = await f.open()
+  try {
+    const { sessionId } = await host.request('create', { mode: 'workspace' })
+    const rpc = (kind, data) => host.request(kind, { sessionId, ...data })
+    const { birth } = await rpc('open')
+    const command = { type: 'create', expected: null, objective: 'Inspect the report' }
+    const workspace = () => rpc('goal-v3/control', { birth, command: { ...command, commandId: 'current' } })
+    const prior = () => rpc('goal/edit', { command: { ...command, commandId: 'previous', actor: 'user' } })
+    if (first === 'workspace') {
+      const { ref } = await workspace()
+      await expect(prior()).rejects.toMatchObject({ code: 'GOAL_V3_GOAL_EXISTS' })
+      expect((await rpc('goal-v3/read')).ref).toEqual(ref)
+      expect(await rpc('goal/read')).toBeNull()
+    } else {
+      const { ref } = await prior()
+      const paused = await rpc('goal/edit', {
+        command: { type: 'pause', actor: 'user', commandId: 'pause', expected: ref },
+      })
+      await expect(workspace()).rejects.toMatchObject({ code: 'GOAL_V3_GOAL_EXISTS' })
+      expect((await rpc('goal-v3/read')).goal).toBeNull()
+      expect((await rpc('goal/read')).ref).toEqual(paused.ref)
+      await rpc('submit', { inputId: 'different', text: 'Inspect, fix and verify the report.', mode: 'workspace' })
+      await f.wait(n => n.record?.fact.type === 'turn/end' && n.record.fact.inputId === 'different')
+      expect(f.packets).toHaveLength(1)
+      expect(suggestsGoal(f.packets[0])).toBe(false)
+      expect((await rpc('goal/read')).status).toBe('paused')
+    }
+    expect(f.packets).toHaveLength(first === 'workspace' ? 0 : 1)
+  } finally {
+    await host.close()
+    await f.close()
+  }
+}, 30000)
+
+it.each([false, true])('gives the model initiative on a fresh main request only, with PTC %s', async ptc => {
+  const f = await fixture(() => ({ text: 'No tool was called.' }))
+  const host = await f.open()
+  try {
+    const { sessionId } = await host.request('create', { mode: 'workspace' })
+    const { birth } = await host.request('open', { sessionId })
+    await host.request('ptc/mode', { sessionId, enabled: ptc })
+    const send = async (id, inputId, text) => {
+      const count = f.packets.length
+      await host.request('submit', { sessionId: id, mode: 'workspace', inputId, text })
+      await f.wait(n => n.sessionId === id && n.record?.fact.type === 'turn/end' && n.record.fact.inputId === inputId)
+      expect(f.packets).toHaveLength(count + 1)
+      return f.packets.at(-1)
+    }
+    const task = 'Review these modules, fix their behavior, then verify and deliver the changes.'
+    const lead = await send(sessionId, 'lead', task)
+    expect(lead.offered).toContain(ptc ? 'run_code' : 'create_goal')
+    expect(suggestsGoal(lead)).toBe(true)
+    expect(suggestsGoal(await send(sessionId, 'progress', '目前進度？'))).toBe(false)
+    expect(suggestsGoal(await send(sessionId, 'hold', 'Stop.'))).toBe(false)
+    expect(suggestsGoal(await send(sessionId, 'continue', '繼續'))).toBe(false)
+    const side = sideSessionId(birth)
+    await host.request('side/open', { sessionId: side, parentId: sessionId, parentBirth: birth, draft: true })
+    expect(suggestsGoal(await send(side, 'followup', task))).toBe(false)
+    expect((await host.request('goal-v3/read', { sessionId })).goal).toBeNull()
+    expect(f.notices.some(n => n.record?.fact.type === 'tool/request')).toBe(false)
+  } finally {
+    await host.close()
+    await f.close()
+  }
+}, 30000)
+
 it('runs the real Desktop request frame: human create_goal -> automatic goal-origin round -> update_goal complete -> settled with no further model turn', async () => {
   const created = {}
   const completed = {}
@@ -199,6 +273,7 @@ it('runs the real Desktop request frame: human create_goal -> automatic goal-ori
     )
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(f.packets).toHaveLength(4)
+    expect(f.packets.map(suggestsGoal)).toEqual([true, false, false, false])
     expect(created).toMatchObject({ phase: 'active', revision: 1, activation: 'armed' })
     expect(created.errorCode).toBeUndefined()
     expect(completed.errorCode).toBeUndefined()
@@ -281,6 +356,7 @@ it('offers goal v3 tools to the live human turn but withholds them from a real h
     })
     expect(scheduled.state.status).toBe('active')
     await vi.waitFor(() => expect(autoPacket).toBeDefined(), { timeout: 8000 })
+    expect(suggestsGoal(autoPacket)).toBe(false)
     expect(autoPacket.offered.length).toBeGreaterThan(0)
     expect(autoPacket.offered.filter((name) => /goal/.test(name))).toEqual([])
     await vi.waitFor(

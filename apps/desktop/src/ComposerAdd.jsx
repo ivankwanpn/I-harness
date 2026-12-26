@@ -302,7 +302,7 @@ export function ComposerAdd({ disabled, nav, current, scope, files, references, 
                   <ChevronRight size={14} />
                 </button>
                 <h4>工作區</h4>
-                {menuItem(Goal, '目標', () => showTool('goal'))}
+                {menuItem(Goal, '目標', () => showTool('goal'), '設定或查看長期目標')}
                 {menuItem(ListChecks, '待辦', () => showTool('todos'))}
                 {menuItem(BookOpen, '技能', () => showTool('skills'))}
               </>

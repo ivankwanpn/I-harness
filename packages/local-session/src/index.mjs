@@ -251,7 +251,7 @@ import { questionWaitPreferences } from './question-wait.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
 import { allowGoalV3Retry, goalV3Meter, readGoalV3TurnUsage, withGoalV3Receipts } from './goal-v3-usage.mjs'
-import { goalV3Tools } from './goal-v3-tools.mjs'
+import { GOAL_V3_TOOL_NAMES, goalV3Suggestion, goalV3Tools, goalV3TurnControl } from './goal-v3-tools.mjs'
 import {
   createGoalV3Coordinator,
   goalV3RunJournal,
@@ -370,7 +370,7 @@ const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() :
 /** @typedef {import('./project-sources.mjs').ResolvedProjectSource} ResolvedProjectSource */
 /** @typedef {{id:string,primaryFolderId:string,folders:readonly {id:string,project:string,directoryId:string,path:string,name?:string,membership?:string}[]}} ProjectSelection */
 /** @typedef {NonNullable<import('@ih-neo/core').SessionOptions['requestApproval']>} CoreApproval */
-/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal, projectSource?:NonNullable<Awaited<ReturnType<typeof sourceApproval>>>])=>ReturnType<CoreApproval>} LocalApproval */
+/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal, projectSource?:NonNullable<Awaited<ReturnType<typeof sourceApproval>>>,goalTool?:{builtIn:true,automatic?:"create"|"complete"}])=>ReturnType<CoreApproval>} LocalApproval */
 /** @typedef {import('./runtime-modules.mjs').RuntimeEntry} RuntimeEntry */
 /** @typedef {import('./tool-profile.mjs').ToolPackage} ToolPackage */
 
@@ -611,7 +611,7 @@ export async function localWorkspace(directory, options = {}) {
       // Never spill raw command output into a project or silently substitute a
       // less restricted runner. Other project tools need no command directory.
       if (error?.code !== 'COMMAND_OUTPUT_LOCATION_INVALID') throw error
-      managedCommandIssue = error.code
+      managedCommandIssue = 'COMMAND_OUTPUT_LOCATION_INVALID'
     }
   }
   const settings = await openSettings()
@@ -1183,7 +1183,7 @@ export async function localWorkspace(directory, options = {}) {
     /**
      * @param {Parameters<typeof commitLogJournal>[0]} log
      * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
-     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],authorizeEffect?:import('@ih-neo/core').SessionOptions['authorizeEffect'],effectRecovery?:import('@ih-neo/core').SessionOptions['effectRecovery'],deferRestoredQueue?:boolean,canCreateGoal?:(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean,canResumeGoal?:(inputId:string,ref:object)=>boolean,hasCurrentGoalRef?:(inputId:string,ref:object)=>boolean,localReceipt?:(key:object)=>Promise<object|undefined>,recoveryContext?:(inputId:string)=>string|undefined,teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],authorizeEffect?:import('@ih-neo/core').SessionOptions['authorizeEffect'],effectRecovery?:import('@ih-neo/core').SessionOptions['effectRecovery'],deferRestoredQueue?:boolean,allowGoalSuggestion?:(inputId:string)=>boolean,canCreateGoal?:(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean,canResumeGoal?:(inputId:string,ref:object)=>boolean,hasCurrentGoalRef?:(inputId:string,ref:object)=>boolean,localReceipt?:(key:object)=>Promise<object|undefined>,recoveryContext?:(inputId:string)=>string|undefined,teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
      */
     async function execute(
       log,
@@ -1200,6 +1200,7 @@ export async function localWorkspace(directory, options = {}) {
         authorizeEffect,
         effectRecovery,
         deferRestoredQueue,
+        allowGoalSuggestion,
         canCreateGoal,
         canResumeGoal,
         hasCurrentGoalRef,
@@ -1460,9 +1461,10 @@ export async function localWorkspace(directory, options = {}) {
         },
       ]
       // New deferred tools document their use at discovery; keep the shared prompt prefix stable.
-      const openedThrough = teamNoticeId ? log.records().length - 1 : 0
+      const openedThrough = teamNoticeId || allowGoalSuggestion ? log.records().length - 1 : 0
       const teamPresentations = teamNoticeId ? createTeamPresentationIndex() : undefined
-      const systemPrompt = (available, inputId) => {
+      let goalSuggestion
+      const systemPrompt = (available, inputId, request) => {
         const base = foregroundPrompt(
           { version: log.header().promptVersion, nativeVerificationName, proposal, preset },
           available,
@@ -1470,9 +1472,14 @@ export async function localWorkspace(directory, options = {}) {
         const instructions = teamNoticeId && inputId
           ? teammateInstructions(extraInstructions, session?.input(inputId), openedThrough)
           : extraInstructions
-        return typeof instructions === 'string' && instructions.length
+        const prompt = typeof instructions === 'string' && instructions.length
           ? base + '\n\n' + instructions
           : base
+        if (!goalSuggestion || request.step !== request.start) return prompt
+        const input = session?.input(inputId)
+        if (!(input?.admitted > openedThrough)) return prompt
+        return goalV3Suggestion({ ...goalSuggestion, request, input })
+          .then(hint => hint ? prompt + '\n\n' + hint : prompt)
       }
       const imageStore = images(sessionId)
       await imageStore.reconcile(log)
@@ -1735,10 +1742,16 @@ export async function localWorkspace(directory, options = {}) {
         )
         const isSessionLocalWrite = name => (name === 'todo_write' || name === 'update_todos') &&
           mounted.some(t => t.definition.name === name && t.sessionLocalWrite === true)
+        const goalStore = goalV3Live ? goalV3For(sessionId, goalBirth) : undefined
+        const control = goalStore && goalV3TurnControl({
+          store: goalStore, legacy: goalDomain, activation: goalV3Coordinator, inputFor: id => session?.input(id),
+          allowGoalSuggestion, canCreateGoal,
+        })
         const goalV3Mounted = goalV3Live
           ? goalV3Tools({
               sessionId,
-              store: goalV3For(sessionId, goalBirth),
+              store: goalStore,
+              control,
               originFor: (inputId) => session?.input(inputId)?.origin,
               canCreateGoal,
               canResumeGoal,
@@ -1822,7 +1835,15 @@ export async function localWorkspace(directory, options = {}) {
             })
             if (ptcConfig.mode === 'registry') {
               ptcMemory = await programMemory(() => session?.approvalState()?.revision)
-              toolEntry = (bindings) => guides.afterProgram(makeProgram(bindings).tool)
+              toolEntry = (bindings) => {
+                const program = makeProgram(bindings)
+                // Core copies definitions. Match the actual SDK offered to this
+                // request, after admission and schema filtering, without parsing it.
+                if (goalSuggestion)
+                  goalSuggestion.program = GOAL_V3_TOOL_NAMES.every(name => program.names.includes(name))
+                    ? program.tool.definition.description : undefined
+                return guides.afterProgram(program.tool)
+              }
             } else {
               ptcMount = makeProgram()
               tools = [...baseTools, ptcMount.tool]
@@ -1850,6 +1871,9 @@ export async function localWorkspace(directory, options = {}) {
           }
         }
         const visibleTools = typeof toolFilter === 'function' ? tools.filter(toolFilter) : tools
+        const builtInGoals = goalV3Mounted.filter(tool => visibleTools.includes(tool))
+        if (control && allowGoalSuggestion && builtInGoals.length === GOAL_V3_TOOL_NAMES.length)
+          goalSuggestion = { store: goalStore, activation: goalV3Coordinator, allowGoalSuggestion, canCreateGoal, control }
         const catalog = sessionToolCatalog(
           protectGoalTools(
             retainReadOnly
@@ -1975,6 +1999,9 @@ export async function localWorkspace(directory, options = {}) {
                     policyInfo,
                     approvalSignal,
                     projectSource,
+                    builtInGoals.some(tool => tool.definition.name === call.name && tool.effect === effect)
+                      ? { builtIn: true, automatic: policyInfo?.reevaluated ? undefined : await control?.automatic(call, ctx) }
+                      : undefined,
                   ),
               )
             }),
@@ -2348,7 +2375,7 @@ export async function localWorkspace(directory, options = {}) {
           rows.map((row) => {
             const { inputId, start, request, callId, kind, tool, repeat, policyRevision } = decode(row)
             return { inputId, start, request, callId, kind, repeat, policyRevision,
-              ...(kind === 'goal-control' && tool === 'update_goal' && { tool }) }
+              ...(kind === 'goal-control' && ['create_goal', 'update_goal'].includes(tool) && { tool }) }
           }),
         ),
       display: (log, ids) => presentationStore(sessionId, log).read(ids),
@@ -2931,9 +2958,22 @@ export async function localWorkspace(directory, options = {}) {
         reader = await loc.read()
       }
       if (!reader) return null
-      return withResource(reader, (log) =>
-        command ? goalFor(id, log).edit(command) : goalFor(id, log).read(),
-      )
+      return withResource(reader, async log => {
+        const domain = goalFor(id, log)
+        if (!command) return domain.read()
+        if (command.type !== 'create' || !isWorkspaceSession(log.header())) return domain.edit(command)
+        // An earlier desktop may still be attached to this workspace. Use
+        // the same creation lease as the current desktop, without adding a
+        // second v3 event or changing proposal storage.
+        const current = goalV3For(id, log.records()[0].digest)
+        let result
+        await current.command(command.commandId, async ({ goal }) => {
+          if (goal && goal.status !== 'complete')
+            throw localFailure('GOAL_V3_GOAL_EXISTS', '已有未完成的目標。請先修改或清除目前的目標。')
+          result = await domain.edit(command)
+        })
+        return result
+      })
     },
     /**
      * Host-only workspace-bound v3 goal service. Opens the original session

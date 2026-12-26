@@ -19,7 +19,8 @@ export function approvalHistory() {
         if (prior?.type === 'delegate' && prior.policyRevision === row.policyRevision) values.delete(id)
         return
       }
-      const type = row.kind === 'goal-control' && row.tool === 'update_goal' ? 'host' : types.get(row.kind)
+      const type = row.kind === 'goal-control' && ['create_goal', 'update_goal'].includes(row.tool)
+        ? 'host' : types.get(row.kind)
       if (!type) return
       if (type === 'session' && row.repeat !== 'session') return
       values.set(id, { type, policyRevision: row.policyRevision })

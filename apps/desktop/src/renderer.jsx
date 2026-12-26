@@ -33,6 +33,7 @@ import {
   editDraft,
   resolveDelivery,
   slashDelivery,
+  sideMessageDraft,
   refusedBeforeAdmission,
   admissionMatches,
   attemptGenerationChanged,
@@ -261,12 +262,13 @@ function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
   )
 }
 
-function ComposerGoalControls({ workspace, entryRef, ...props }) {
-  const { ready, active, goal, openPanel } = useGoal()
-  // Keep the existing goal panel in charge of any unfinished legacy goal.
-  const eligible = workspace && ready && !active && (!goal || goal.status === 'complete')
-  return <GoalV3Dock {...props} entryRef={eligible ? entryRef : undefined}
-    openLegacyGoal={goal?.status === 'complete' ? openPanel : undefined} />
+function ComposerGoalControls({ workspace, ...props }) {
+  const { ready, active, goal, error, retry } = useGoal()
+  // Preserve the original work target for a running task. Both engines
+  // share the composer and only one can register its controls at a time.
+  if (!workspace || active || (goal && goal.status !== 'complete'))
+    return <GoalBar {...props} />
+  return <GoalV3Dock {...props} legacyReady={ready} legacyError={error} retryLegacy={retry} />
 }
 
 function Workbench({ location, tree, videoFor, images, side }) {
@@ -1008,8 +1010,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
           ? '這次請單獨傳送影片。'
           : recording.error || (!recording.media ? '正在本機讀取影片資料…' : null))) ||
     (attachments.length && !imageCapable ? '此模型未宣告圖片輸入。請選擇支援圖片的模型，或移除附件。' : '')
-  const changeDraft = (value) => {
+  const changeDraft = (value, { keepGoalStatus = false } = {}) => {
     if (attemptRef.current || sendingLock.current) return false
+    if (!keepGoalStatus) goalEntry.current?.onDraftChange?.()
     draftRef.current = value
     setDraft(value)
     rememberRecovery(value, null)
@@ -1118,6 +1121,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       if (!admissionMatches(attempt, result.value)) throw Error('無法核對這筆訊息的收據。')
       attemptRef.current = null
       setAttempt(null)
+      goalEntry.current?.onDraftChange?.()
       draftRef.current = { text: '' }
       setDraft({ text: '' })
       forgetRecovery()
@@ -1431,11 +1435,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setPanel(panel === 'tools' && same ? null : 'tools')
   }
   function showTool(key) {
-    if (key === 'goal' && goalEntry.current?.sessionId === id) {
+    if (key === 'goal') {
       // Opening a menu must never consume the text or attachments already in the composer.
       setPanel(null)
       navDrawer.close()
-      goalEntry.current.open()
+      if (!id || goalEntry.current?.sessionId !== id) return setIssue(ui('此會話不支援目標。'))
+      if (goalEntry.current.canCompose && !draftRef.current.text && !draftRef.current.delivery &&
+          !draftRef.current.references?.length && !attachments.length && !recording) composeGoal()
+      else void goalEntry.current.open()
       return
     }
     showTab(key)
@@ -1464,29 +1471,48 @@ function Workbench({ location, tree, videoFor, images, side }) {
   }
   const [workShortcut, setWorkShortcut] = useState(null)
   const [sandboxFocus, setSandboxFocus] = useState(null)
-  function openGoal(objective) {
+  function composeGoal(fromSlash = false) {
+    const original = draftRef.current
+    if (!canOpenGoal || scope.current?.id !== id || references.busy() ||
+        sendingLock.current || attemptRef.current) return
+    if (original.references?.length || attachments.length || recording) {
+      setIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
+      return
+    }
+    if (original.delivery || (!fromSlash && original.text && goalCommand(original.text) !== '')) {
+      setIssue(ui('請先送出或清空目前的草稿，再建立目標。'))
+      return
+    }
+    const text = '/goal '
+    setIssue('')
+    changeDraft({ text })
+    const input = editor.current
+    input?.focus({ preventScroll: true })
+    requestAnimationFrame(() => {
+      if (input && editor.current === input && input.value === text && document.activeElement === input)
+        input.setSelectionRange(text.length, text.length)
+    })
+  }
+  async function openGoal(objective) {
     if (!canOpenGoal || scope.current?.id !== id || references.busy()) return
     const entry = goalEntry.current
-    if (entry && entry.sessionId !== id) return
+    if (!entry || entry.sessionId !== id) return setIssue(ui('此會話不支援目標。'))
+    const owner = scope.current
     const original = draftRef.current
     setIssue('')
-    if (entry) {
-      setPanel(null)
-      navDrawer.close()
-      const accepted = objective ? entry.open(objective) : entry.open()
-      if (!accepted) return
-    } else {
-      showTool('goal')
-      if (objective) return
-    }
-    // The goal editor takes plain text only. Keep attachments together with
-    // their original draft, including when the command came from the menu.
+    setPanel(null)
+    navDrawer.close()
+    if (objective && (attachments.length || recording || original.references?.length))
+      return setIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
+    const accepted = await (objective ? entry.open(objective) : entry.open())
+    if (!accepted || scope.current !== owner || draftRef.current !== original) return
+    // A status lookup must leave an attached draft intact.
     if (!attachments.length && !recording && !original.references?.length)
-      changeDraft({ ...original, text: '' })
+      changeDraft({ ...original, text: '' }, { keepGoalStatus: true })
   }
   function runSlash(key) {
     if (sendingLock.current || attemptRef.current) return
-    if (key === 'goal') return openGoal()
+    if (key === 'goal') return composeGoal(true)
     if (key === 'btw' && embedded) {
       setIssue('請從主對話新增側邊對話。')
       return
@@ -1649,9 +1675,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const canSend = canUseComposer && !imageProblem && available
   const routeDraft = async () => {
     if (sendingLock.current || attemptRef.current || references.busy()) return
-    const objective = goalCommand(draftRef.current.text)
+    const objective = draftRef.current.delivery ? null : goalCommand(draftRef.current.text)
     if (objective !== null) return openGoal(objective)
-    const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/u.exec(draftRef.current.text.trim())
+    const compactCommand = !draftRef.current.delivery &&
+      /^\/compact(?:\s+([\s\S]*))?$/u.exec(draftRef.current.text.trim())
     if (compactCommand) {
       changeDraft({ ...draftRef.current, text: '' })
       void runCompact(compactCommand[1]?.trim() ?? '')
@@ -1668,7 +1695,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       let linked
       try { linked = mergeReferences(refs, [reference]) }
       catch (error) { setIssue(error.message); return }
-      const seed = { draft: { text: route.text, references: linked }, attachments, attempt: null,
+      const seed = { draft: sideMessageDraft(route.text, linked), attachments, attempt: null,
         deliver: Boolean(route.text.trim() || refs.length || attachments.length) }
       openSideChat(undefined, seed)
       changeDraft({ text: '' })
@@ -1703,8 +1730,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
     sideOwner.seed.deliver = false
     void send()
   }, [canSend, draft, view, sideOwner])
-  const goalRequested = goalCommand(draft.text) !== null
-  const mainLabel = goalRequested ? ui('查看或編輯會話目標') : routing.label
+  const goalText = draft.delivery ? null : goalCommand(draft.text)
+  const goalRequested = goalText !== null
+  const mainLabel = goalRequested ? ui(goalText ? '建立並開始' : '查看會話目標') : routing.label
   const serviceStatus = useServiceStatus(bridge, view?.sessionId)
   const hasReadyDraft = Boolean(draft.text.trim() || attachments.length ||
     (draft.references?.length && !(embedded && draft.references.length === 1 &&
@@ -1918,7 +1946,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
         fullAccessActive={fullAccessActive}
         ensureFullAccess={ensureFullAccess}
         offline={offline}
-        openPanel={() => showTab('goal')}
       >
         <div className="neo-workspace">
           {page && withoutWorkspace && navigation.openError && (
@@ -2374,15 +2401,17 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     </button>
                   </div>
                 )}
-                {view && <GoalBar key={id} />}
                 {view && (
                   <ComposerGoalControls
-                    key={'v3:' + id + ':' + view.selectionVersion}
+                    key={'goal:' + id + ':' + view.selectionVersion}
                     entryRef={goalEntry}
                     workspace={fileAccess.editDirectory}
+                    openSource={openSource}
+                    openJob={job => showTool('job:' + job)}
                     controlRef={goalView}
                     sessionBirth={view.birth}
                     onCreated={rememberTitle}
+                    onComposeGoal={composeGoal}
                     interruption={recoveryTarget(view)}
                     bridge={bridge}
                     sessionId={id}
@@ -2426,11 +2455,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
                           bridge={bridge}
                           sessionId={id}
                           text={view ? draft.text : ''}
+                          goalPrompt={goalRequested}
                           placeholder={withoutWorkspace ? '從左側欄開啟工作區後即可輸入訊息' : undefined}
                           disabled={!view || offline || pendingAttempt || sending || compacting}
                           onChange={(text) => changeDraft(editDraft(draftRef.current, text))}
                           onPaste={pasteImages}
-                          command={runSlash}
+                          command={draft.delivery ? undefined : runSlash}
                           send={routeDraft}
                         />
                       </>
@@ -2603,7 +2633,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
                   })
                   select(dest.sessionId)
                 }}
-                approvalPolicy={approvalInForce}
                 workShortcut={workShortcut}
                 sandboxFocus={sandboxFocus === diagnosticScope ? () => setSandboxFocus(null) : null}
                 manageServices={openPage}
@@ -2622,16 +2651,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 setMode={setMode}
                 modeBusy={modeBusy || offline || sending}
                 cancelJob={(jobId) => action('cancelJob', { id: jobId })}
-                useObjective={
-                  !pendingAttempt && !draft.text.trim() && !sending
-                    ? (text) => {
-                        if (attemptRef.current || draftRef.current.text.trim() || sendingLock.current)
-                          return
-                        changeDraft({ ...draftRef.current, text })
-                        editor.current?.focus()
-                      }
-                    : undefined
-                }
                 context={
                   <>
                     <ContextSize window={view.historyWindow} request={view.modelSize} />

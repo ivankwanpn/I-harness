@@ -23,11 +23,32 @@
   gap: 5px;
   border-radius: 17px;
 }
-.neo-dock .session-composer .zc-composer .composer-input {
+.neo-prompt-field {
+  min-width: 0;
+  position: relative;
+}
+.neo-dock .session-composer .zc-composer .composer-input,
+.neo-goal-hint {
   min-height: 2lh;
   line-height: 1.55;
   padding: 2px 3px;
 }
+.neo-dock .session-composer .neo-prompt-field[data-goal-hint] .composer-input {
+  color: var(--ih-accent);
+  caret-color: var(--ih-text);
+}
+.neo-goal-hint {
+  position: absolute;
+  inset: 0;
+  color: var(--ih-muted);
+  opacity: .85;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.neo-goal-hint > span { visibility: hidden; margin-inline-end: 3px; }
 .neo-dock .session-composer:has(.neo-reference-strip) .composer-input:placeholder-shown {
   min-height: calc(1lh + 4px);
 }

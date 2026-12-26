@@ -10,7 +10,8 @@ import React, {
 import { createPortal } from 'react-dom'
 import { File, Folder } from 'lucide-react'
 import { fileMention, insertFileMention } from './file-mention.mjs'
-import { matchingSlash, SlashMenu } from './SlashMenu.jsx'
+import { goalCommand, matchingSlash, SlashMenu } from './SlashMenu.jsx'
+import { uiText } from './ui-language.mjs'
 
 export const WorkspaceFileSuggestions = forwardRef(function Suggestions(
   { bridge, sessionId, query, editor, listId, pick, dismiss, highlight, surface = 'composer' },
@@ -166,6 +167,7 @@ export function FileComposer({
   sessionId,
   text,
   placeholder,
+  goalPrompt = false,
   disabled,
   onChange,
   onPaste,
@@ -185,6 +187,8 @@ export function FileComposer({
       ? matchingSlash(text, ...selection)
       : null
   const idx = slash?.length ? Math.min(slashIndex, slash.length - 1) : 0
+  const hint = goalPrompt && !composing && /^\/(?:goal|目標|目标) $/iu.test(text)
+    ? uiText('輸入目標，代理會持續執行') : ''
   const choose = (key) => {
     if (editor.current?.value !== text) return
     setDismissed(text)
@@ -214,71 +218,80 @@ export function FileComposer({
   }
   return (
     <>
-      <textarea
-        ref={editor}
-        className="composer-input"
-        aria-label="訊息"
-        placeholder={placeholder ?? '輸入提示…  / 命令，@ 檔案'}
-        value={text}
-        disabled={disabled}
-        aria-autocomplete="list"
-        onPaste={onPaste}
-        aria-controls={visible || slash?.length ? listId : undefined}
-        aria-activedescendant={visible ? activeId : slash?.length ? listId + '-' + idx : undefined}
-        onFocus={(e) => {
-          setFocused(true)
-          locate(e.currentTarget)
-        }}
-        onBlur={() => setFocused(false)}
-        onSelect={(e) => locate(e.currentTarget)}
-        onCompositionStart={() => setComposing(true)}
-        onCompositionEnd={(e) => {
-          setComposing(false)
-          locate(e.currentTarget)
-        }}
-        onChange={(e) => {
-          setDismissed(null)
-          setSlashIndex(0)
-          locate(e.currentTarget)
-          onChange(e.target.value)
-        }}
-        onKeyDown={(e) => {
-          if (composing || e.nativeEvent.isComposing || e.keyCode === 229) return
-          if (slash?.length && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
-            if (e.key === 'Escape') {
+      <div className="neo-prompt-field" data-goal-hint={hint ? '' : undefined}>
+        <textarea
+          ref={editor}
+          className="composer-input"
+          aria-label="訊息"
+          aria-description={hint || undefined}
+          placeholder={placeholder ?? '輸入提示…  / 命令，@ 檔案'}
+          value={text}
+          disabled={disabled}
+          aria-autocomplete="list"
+          onPaste={onPaste}
+          aria-controls={visible || slash?.length ? listId : undefined}
+          aria-activedescendant={visible ? activeId : slash?.length ? listId + '-' + idx : undefined}
+          onFocus={(e) => {
+            setFocused(true)
+            locate(e.currentTarget)
+          }}
+          onBlur={() => setFocused(false)}
+          onSelect={(e) => locate(e.currentTarget)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={(e) => {
+            setComposing(false)
+            locate(e.currentTarget)
+          }}
+          onChange={(e) => {
+            setDismissed(null)
+            setSlashIndex(0)
+            locate(e.currentTarget)
+            onChange(e.target.value)
+          }}
+          onKeyDown={(e) => {
+            if (composing || e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (slash?.length && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setDismissed(text)
+                return
+              }
+              if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
+                e.preventDefault()
+                setSlashIndex((idx + (e.key === 'ArrowDown' ? 1 : -1) + slash.length) % slash.length)
+                return
+              }
+              if (['Enter', 'Tab'].includes(e.key)) {
+                e.preventDefault()
+                if (e.key === 'Enter' && slash[idx][0] === 'goal' && goalCommand(text) === '') {
+                  setDismissed(text)
+                  void send()
+                  return
+                }
+                choose(slash[idx][0])
+                return
+              }
+            }
+            if (
+              visible &&
+              !e.shiftKey &&
+              !e.ctrlKey &&
+              !e.altKey &&
+              !e.metaKey &&
+              controller.current?.key(e.key)
+            ) {
               e.preventDefault()
-              e.stopPropagation()
-              setDismissed(text)
               return
             }
-            if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
-              setSlashIndex((idx + (e.key === 'ArrowDown' ? 1 : -1) + slash.length) % slash.length)
-              return
+              void send()
             }
-            if (['Enter', 'Tab'].includes(e.key)) {
-              e.preventDefault()
-              choose(slash[idx][0])
-              return
-            }
-          }
-          if (
-            visible &&
-            !e.shiftKey &&
-            !e.ctrlKey &&
-            !e.altKey &&
-            !e.metaKey &&
-            controller.current?.key(e.key)
-          ) {
-            e.preventDefault()
-            return
-          }
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault()
-            void send()
-          }
-        }}
-      />
+          }}
+        />
+        {hint && <span className="neo-goal-hint" aria-hidden="true"><span>{text}</span>{hint}</span>}
+      </div>
       {!!slash?.length && (
         <SlashMenu
           editor={editor}

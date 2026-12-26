@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { GoalV3Dock } from '../src/GoalV3Dock.jsx'
+import { GoalEditor, GoalV3Dock } from '../src/GoalV3Dock.jsx'
 import { setLanguage } from '../src/ui-language.mjs'
 
 vi.mock('../build/retained.mjs', () => ({ listenForegroundEscape: () => () => {} }))
@@ -41,6 +41,12 @@ const viewOf = (fields = {}) => ({
     round: null,
     halted: null,
   },
+})
+const emptyView = () => ({
+  sessionId, supported: true, preparable: true, birth: null, ref: null, goal: null, seq: 0, activation: 'disarmed',
+})
+const createdView = ({ command }) => viewOf({
+  activation: 'armed', goal: { id: command.commandId, objective: command.objective },
 })
 let dom, root
 
@@ -381,58 +387,506 @@ describe('GoalV3Dock compact human controls', () => {
     expect(form()).toBeNull()
   })
 
-  it('opens /goal in a blank chat and binds creation to the displayed sequence and active model', async () => {
+  it('shows only usage for a bare /goal, then delegates composition back to the original input', async () => {
+    const entryRef = { current: null }
+    const compose = vi.fn()
+    const bridge = bridgeFor({ 'goal-v3/read': emptyView })
+    await render(<><button type="button">入口</button>
+      <GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} onComposeGoal={compose} />
+    </>)
+    button('入口').focus()
+    expect(entryRef.current.canCompose).toBe(true)
+    expect(await enterGoal(entryRef)).toBe(true)
+    expect(entryRef.current.canCompose).toBe(false)
+    expect(readOnlyDetails().textContent).toContain('尚未設定目標')
+    expect(readOnlyDetails().textContent).toContain('在輸入框輸入 /goal 和目標內容')
+    expect(document.activeElement).toBe(button('關閉'))
+    await keydown(button('關閉'), 'Escape')
+    expect(document.activeElement).toBe(button('入口'))
+    expect(document.querySelector('.neo-goal-details')).toBeNull()
+    expect(compose).not.toHaveBeenCalled()
+    expect(await enterGoal(entryRef, '  \n')).toBe(true)
+    await click('建立新目標')
+    expect(compose).toHaveBeenCalledExactlyOnceWith()
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+    expect(entryRef.current.canCompose).toBe(true)
+    expect(commands(bridge)).toEqual([])
+  })
+
+  it('keeps the shared editor draft local through refresh, IME, busy and disabled states', async () => {
+    const save = vi.fn()
+    const dismiss = vi.fn()
+    const show = props => render(<GoalEditor initial="起始內容" save={save} dismiss={dismiss} {...props} />)
+    await show({})
+    const field = textOnlyForm()
+    expect(field.value).toBe('起始內容')
+    setValue(field, '  修改內容\n  第二行   ')
+    await keydown(field, 'Escape', { isComposing: true })
+    await keydown(field, 'Enter', { keyCode: 229 })
+    await keydown(field, 'Enter', { shiftKey: true })
+    await show({ initial: '更新中的版本', busy: true })
+    expect(field.readOnly).toBe(true)
+    expect(button('儲存修改').disabled).toBe(true)
+    expect(button('取消').disabled).toBe(true)
+    await keydown(field, 'Escape')
+    await keydown(field, 'Enter')
+    await show({ disabled: true })
+    expect(field.readOnly).toBe(false)
+    expect(button('取消').disabled).toBe(false)
+    await keydown(field, 'Enter')
+    expect(save).not.toHaveBeenCalled()
+    expect(dismiss).not.toHaveBeenCalled()
+    await show({})
+    expect(field.value).toBe('  修改內容\n  第二行   ')
+    await keydown(field, 'Enter')
+    expect(save).toHaveBeenCalledExactlyOnceWith('修改內容\n  第二行')
+    await keydown(field, 'Escape')
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it.each(['goal/read', 'goal-v3/read'])('keeps the composer routed during delayed %s and waits for another send', async blocked => {
+    const entryRef = { current: null }
+    const reading = Promise.withResolvers()
+    const bridge = bridgeFor({
+      'goal-v3/read': () => blocked === 'goal-v3/read' ? reading.promise : emptyView(),
+      'goal-v3/control': createdView,
+    })
+    const show = legacyReady => render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      legacyReady={legacyReady} choice={{ model: 'fixture' }} />)
+    await show(blocked !== 'goal/read')
+    expect(entryRef.current).toMatchObject({ sessionId, canCompose: false })
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(false)
+    expect(document.querySelector('[role=status]').textContent).toBe('正在讀取目標…')
+    if (blocked === 'goal/read') await show(true)
+    else await act(async () => reading.resolve(emptyView()))
+    expect(document.querySelector('[role=status]').textContent).toBe('目標狀態已更新，請再送出一次。')
+    expect(commands(bridge)).toEqual([])
+    expect(entryRef.current.canCompose).toBe(true)
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(true)
+    expect(commands(bridge)).toHaveLength(1)
+    expectCreate(commands(bridge)[0], 'Verify files')
+    expect(document.querySelector('[role=status]')).toBeNull()
+  })
+
+  it('opens only read-only details after the plus action waits for an empty chat', async () => {
+    const entryRef = { current: null }
+    const compose = vi.fn()
+    const reading = Promise.withResolvers()
+    const bridge = bridgeFor({ 'goal-v3/read': () => reading.promise })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} onComposeGoal={compose} />)
+    expect(entryRef.current.canCompose).toBe(false)
+    expect(await enterGoal(entryRef)).toBe(false)
+    expect(document.querySelector('[role=status]').textContent).toBe('正在讀取目標…')
+    await act(async () => reading.resolve(emptyView()))
+    expect(readOnlyDetails().textContent).toContain('尚未設定目標')
+    expect(compose).not.toHaveBeenCalled()
+    expect(commands(bridge)).toEqual([])
+    await click('建立新目標')
+    expect(compose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps focus and a new composer draft when an earlier bare /goal lookup finishes', async () => {
+    const entryRef = { current: null }
+    const reading = Promise.withResolvers()
+    const bridge = bridgeFor({ 'goal-v3/read': () => reading.promise })
+    await render(<>
+      <GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} />
+      <textarea aria-label="composer" onChange={() => entryRef.current.onDraftChange()} />
+    </>)
+    const composer = document.querySelector('textarea')
+    composer.focus()
+    expect(await enterGoal(entryRef)).toBe(false)
+    expect(document.querySelector('[role=status]')).toBeTruthy()
+    setValue(composer, '接著處理其他檔案')
+    expect(document.querySelector('[role=status]')).toBeNull()
+    await act(async () => reading.resolve(emptyView()))
+    expect(document.activeElement).toBe(composer)
+    expect(composer.value).toBe('接著處理其他檔案')
+    expect(document.querySelector('.neo-goal-details')).toBeNull()
+    expect(button('關閉')).toBeUndefined()
+    expect(commands(bridge)).toEqual([])
+  })
+
+  it('withdraws an initial read failure when the user moves on, while retaining an explicit retry path', async () => {
+    const entryRef = { current: null }
+    const read = vi.fn().mockRejectedValueOnce(Error('unavailable')).mockImplementationOnce(emptyView)
+    const bridge = bridgeFor({ 'goal-v3/read': read })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} />)
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(false)
+    expect(document.querySelector('[role=alert]').textContent).toBe('目標讀取失敗。')
+    await act(async () => entryRef.current.onDraftChange())
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+    expect(read).toHaveBeenCalledOnce()
+    expect(await enterGoal(entryRef)).toBe(false)
+    await click('重新讀取')
+    expect(readOnlyDetails().textContent).toContain('尚未設定目標')
+    expect(commands(bridge)).toEqual([])
+  })
+
+  it('offers an immediate retry when a failed refresh disables an active strip, even without a lookup', async () => {
+    const entryRef = { current: null }
+    const retry = Promise.withResolvers()
+    const read = vi.fn()
+      .mockResolvedValueOnce(viewOf({ activation: 'armed' }))
+      .mockRejectedValueOnce(Error('temporary failure'))
+      .mockReturnValueOnce(retry.promise)
+    const bridge = bridgeFor({
+      'goal-v3/read': read,
+      'goal-v3/control': () => viewOf({ goal: { status: 'paused', revision: 3 } }),
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} />)
+    compact('進行中的目標', '暫停持續工作')
+    await changed(bridge)
+    expect(document.querySelector('[role=alert]').textContent).toBe('目標讀取失敗。')
+    expect(button('關閉')).toBeUndefined()
+    expect([...strip().querySelectorAll('button')].map(btn => btn.disabled)).toEqual([true, true, true])
+    await act(async () => entryRef.current.onDraftChange())
+    await click('重新讀取')
+    expect(document.querySelector('[role=status]').textContent).toBe('正在讀取目標…')
+    expect(button('重新讀取')).toBeUndefined()
+    await act(async () => retry.resolve(viewOf({ activation: 'armed', revision: 2, goal: { revision: 2 } })))
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(document.querySelector('[role=alert], [role=status]')).toBeNull()
+    expect([...strip().querySelectorAll('button')].map(btn => btn.disabled)).toEqual([false, false, false])
+    expect(commands(bridge)).toEqual([])
+    await click('暫停持續工作')
+    expect(commands(bridge)[0].command).toMatchObject({ type: 'pause', expected: ref(2) })
+  })
+
+  it('does not resurrect an abandoned command warning after a late failure and failed recovery read', async () => {
+    const entryRef = { current: null }
+    const delayed = Promise.withResolvers()
+    const bridge = bridgeFor({
+      'goal-v3/read': vi.fn().mockImplementationOnce(emptyView).mockRejectedValueOnce(Error('read failed')),
+      'goal-v3/control': () => delayed.promise,
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model: 'fixture' }} />)
+    let sent
+    await act(async () => { sent = entryRef.current.open('Verify files') })
+    await act(async () => entryRef.current.onDraftChange())
+    await act(async () => {
+      delayed.reject(Error('lost reply'))
+      expect(await sent).toBe(false)
+    })
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+    expect(commands(bridge)).toHaveLength(1)
+  })
+
+  it('retries an initial v3 read only after explicit demand, and never submits during recovery', async () => {
+    const entryRef = { current: null }
+    const second = Promise.withResolvers()
+    const read = vi.fn().mockRejectedValueOnce(Error('private diagnostic')).mockReturnValueOnce(second.promise)
+    const bridge = bridgeFor({ 'goal-v3/read': read, 'goal-v3/control': createdView })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model: 'fixture' }} />)
+    expect(entryRef.current.canCompose).toBe(false)
+    expect(document.body.textContent).toBe('')
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(false)
+    expect(document.querySelector('[role=alert]').textContent).toBe('目標讀取失敗。')
+    expect(document.body.textContent).not.toContain('private diagnostic')
+    expect(read).toHaveBeenCalledOnce()
+    await click('重新讀取')
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(button('重新讀取')).toBeUndefined()
+    expect(document.querySelector('[role=status]').textContent).toBe('正在讀取目標…')
+    await act(async () => second.resolve(emptyView()))
+    expect(entryRef.current.canCompose).toBe(true)
+    expect(commands(bridge)).toEqual([])
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(true)
+    expect(commands(bridge)).toHaveLength(1)
+  })
+
+  it('waits for the earlier work check and returns to the same composer after retry', async () => {
+    const entryRef = { current: null }
+    const retry = vi.fn()
+    const compose = vi.fn()
+    const bridge = bridgeFor({ 'goal-v3/read': emptyView })
+    const show = (ready, error) => render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      legacyReady={ready} legacyError={error} retryLegacy={retry} onComposeGoal={compose} />)
+    await show(false, 'unavailable')
+    expect(entryRef.current.canCompose).toBe(false)
+    expect(document.body.textContent).toBe('')
+    expect(await enterGoal(entryRef)).toBe(false)
+    await click('重新讀取')
+    expect(retry).toHaveBeenCalledOnce()
+    await show(false)
+    expect(document.querySelector('[role=status]').textContent).toBe('正在讀取目標…')
+    await show(true)
+    expect(readOnlyDetails().textContent).toContain('尚未設定目標')
+    expect(compose).not.toHaveBeenCalled()
+    expect(entryRef.current.canCompose).toBe(false)
+    await click('建立新目標')
+    expect(compose).toHaveBeenCalledOnce()
+    expect(entryRef.current.canCompose).toBe(true)
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+    expect(bridge.request.mock.calls.map(([method]) => method)).toEqual(['goal-v3/read'])
+  })
+
+  it('keeps an unsupported command in the composer and shows an actionable, dismissible notice', async () => {
+    const entryRef = { current: null }
+    const reading = Promise.withResolvers()
+    const bridge = bridgeFor({ 'goal-v3/read': () => reading.promise })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} />)
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(false)
+    await act(async () => reading.resolve({ supported: false, reason: 'legacy', goal: null }))
+    expect(entryRef.current).toMatchObject({ sessionId, canCompose: false })
+    expect(document.querySelector('[role=alert]').textContent).toBe('此會話不支援目標。')
+    expect(button('重新讀取')).toBeUndefined()
+    await click('關閉')
+    expect(document.body.textContent).toBe('')
+    expect(await enterGoal(entryRef)).toBe(false)
+    expect(document.querySelector('[role=alert]').textContent).toBe('此會話不支援目標。')
+    await act(async () => entryRef.current.onDraftChange())
+    expect(document.body.textContent).toBe('')
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(false)
+    expect(form()).toBeNull()
+    expect(button('建立新目標')).toBeUndefined()
+    expect(commands(bridge)).toEqual([])
+  })
+
+  it('ignores the result of a delayed lookup after a chat switch', async () => {
+    const entryRef = { current: null }
+    const reading = Promise.withResolvers()
+    const bridge = bridgeFor({
+      'goal-v3/read': p => p.sessionId === sessionId ? reading.promise : { ...emptyView(), sessionId: p.sessionId },
+    })
+    const show = id => render(<GoalV3Dock bridge={bridge} sessionId={id} entryRef={entryRef} />)
+    await show(sessionId)
+    const old = entryRef.current
+    expect(await enterGoal(entryRef)).toBe(false)
+    await show('other')
+    await act(async () => reading.resolve(viewOf()))
+    expect(entryRef.current).toMatchObject({ sessionId: 'other', canCompose: true })
+    expect(await old.open('original')).toBe(false)
+    expect(document.body.textContent).toBe('')
+    expect(commands(bridge)).toEqual([])
+  })
+
+  it('does not consume a draft, ask for access or invoke a model without a selected route', async () => {
+    const entryRef = { current: null }
+    const grant = vi.fn()
+    const bridge = bridgeFor({ 'goal-v3/read': emptyView })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      approval="full-access" ensureFullAccess={grant} />)
+    expect(await enterGoal(entryRef, '整理發票')).toBe(false)
+    expect(grant).not.toHaveBeenCalled()
+    expect(document.querySelector('[role=alert]').textContent).toContain('請選擇這次持續工作使用的模型')
+    expect(form()).toBeNull()
+    await click('關閉')
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+    expect(commands(bridge)).toEqual([])
+  })
+
+  it('keeps the draft when the returned goal is not the one that was submitted', async () => {
+    const entryRef = { current: null }
+    const onCreated = vi.fn()
+    const bridge = bridgeFor({
+      'goal-v3/read': emptyView,
+      'goal-v3/control': () => viewOf({ goal: { id: 'unrelated', objective: '不同的目標' } }),
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} onCreated={onCreated} />)
+    expect(await enterGoal(entryRef, '確認目前版本')).toBe(false)
+    expect(onCreated).not.toHaveBeenCalled()
+    expect(strip()).toBeNull()
+    expect(document.querySelector('[role=alert]').textContent).toContain('目標操作失敗')
+    expect(commands(bridge)).toHaveLength(1)
+  })
+
+  it('reuses the exact create command for a lost response, without creating an extra editor', async () => {
+    const entryRef = { current: null }
+    const created = vi.fn()
+    const control = vi.fn().mockRejectedValueOnce(Error('Reply lost')).mockImplementation(createdView)
+    const bridge = bridgeFor({ 'goal-v3/read': emptyView, 'goal-v3/control': control })
+    const draft = '核對發票\n  保留縮排'
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} approval="delegate" onCreated={created} />)
+    expect(await enterGoal(entryRef, draft)).toBe(false)
+    expect(created).not.toHaveBeenCalled()
+    expect(document.querySelector('[role=alert]').textContent).toContain('Reply lost')
+    expect(form()).toBeNull()
+    expect(await enterGoal(entryRef, draft)).toBe(true)
+    const [first, second] = commands(bridge)
+    expectCreate(first, draft)
+    expect(first.start.approval).toBe('delegate')
+    expect(second).toStrictEqual(first)
+    expect(created).toHaveBeenCalledExactlyOnceWith(sessionId, draft)
+    expect(document.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it.each([
+    ['complete', 'disarmed'],
+    ['active', 'armed'],
+    ['active', 'disarmed'],
+    ['paused', 'disarmed'],
+  ])('consumes a lost create reply once when its exact goal is %s and %s', async (status, activation) => {
+    const entryRef = { current: null }
+    const created = vi.fn()
+    let current = { ...emptyView(), birth, preparable: false }
+    const bridge = bridgeFor({
+      'goal-v3/read': () => current,
+      'goal-v3/control': ({ command }) => {
+        current = viewOf({ activation, goal: { id: command.commandId, objective: command.objective, status } })
+        throw Error('Reply lost')
+      },
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} onCreated={created} />)
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(true)
+    expect(commands(bridge)).toHaveLength(1)
+    expect(created).toHaveBeenCalledExactlyOnceWith(sessionId, 'Verify files')
+    expect(document.body.textContent).not.toContain('Reply lost')
+    if (status === 'complete') expect(strip()).toBeNull()
+    else expect(overview().textContent).toContain('Verify files')
+    if (status === 'active' && activation === 'disarmed') {
+      expect(button('繼續目標')).toBeTruthy()
+      expect(document.querySelector('[role=alert]').textContent).toContain('操作已保存，但工作尚未開始')
+    } else expect(document.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it.each(['other id', 'other birth'])('never acknowledges a different goal with identical text after a lost reply (%s)', async mismatch => {
+    const entryRef = { current: null }
+    const created = vi.fn()
+    let current = { ...emptyView(), birth, preparable: false }
+    const bridge = bridgeFor({
+      'goal-v3/read': () => current,
+      'goal-v3/control': ({ command }) => {
+        current = { ...viewOf({ goal: { id: mismatch === 'other id' ? 'other' : command.commandId,
+          objective: command.objective, status: 'complete' } }), birth: mismatch === 'other birth' ? 'b'.repeat(64) : birth }
+        throw Error('Reply lost')
+      },
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} onCreated={created} />)
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(false)
+    expect(commands(bridge)).toHaveLength(1)
+    expect(created).not.toHaveBeenCalled()
+    expect(document.querySelector('[role=alert]').textContent).toBe('Reply lost')
+  })
+
+  it('does not create another completed goal if both the reply and its first recovery read were lost', async () => {
+    const entryRef = { current: null }
+    const created = vi.fn()
+    let recorded
+    const read = vi.fn().mockImplementationOnce(emptyView).mockRejectedValueOnce(Error('Temporary read failure'))
+      .mockImplementation(() => recorded)
+    const bridge = bridgeFor({
+      'goal-v3/read': read,
+      'goal-v3/control': ({ command }) => {
+        recorded = viewOf({ goal: { id: command.commandId, objective: command.objective, status: 'complete' } })
+        throw Error('Reply lost')
+      },
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} onCreated={created} />)
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(false)
+    expect(document.querySelector('[role=alert]').textContent).toBe('目標讀取失敗。')
+    await click('重新讀取')
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(created).not.toHaveBeenCalled()
+    expect(document.querySelector('[role=status]').textContent).toBe('目標狀態已更新，請再送出一次。')
+    expect(await enterGoal(entryRef, 'Verify files')).toBe(true)
+    expect(created).toHaveBeenCalledExactlyOnceWith(sessionId, 'Verify files')
+    expect(commands(bridge)).toHaveLength(1)
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+  })
+
+  it('keeps the submitted draft and offers resume when the saved goal could not start', async () => {
+    const entryRef = { current: null }
+    const created = vi.fn()
+    const bridge = bridgeFor({
+      'goal-v3/read': emptyView,
+      'goal-v3/control': params => ({ ...createdView(params), activation: 'disarmed', activationFailed: true }),
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} onCreated={created} />)
+    expect(await enterGoal(entryRef, '校對')).toBe(false)
+    expect(created).toHaveBeenCalledExactlyOnceWith(sessionId, '校對')
+    expect(document.querySelector('[role=alert]').textContent).toContain('操作已保存，但工作尚未開始')
+    compact('待繼續的目標', '繼續目標')
+    expect(await enterGoal(entryRef, '校對')).toBe(false)
+    expect(commands(bridge)).toHaveLength(1)
+  })
+
+  it('shows the current objective after a concurrent creation wins and never overwrites it', async () => {
+    const entryRef = { current: null }
+    const created = vi.fn()
+    let current = emptyView()
+    const bridge = bridgeFor({
+      'goal-v3/read': () => current,
+      'goal-v3/control': () => {
+        current = viewOf({ goal: { objective: '另一個目標' } })
+        throw Object.assign(Error('Already exists'), { code: 'GOAL_V3_GOAL_EXISTS' })
+      },
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} onCreated={created} />)
+    expect(await enterGoal(entryRef, '本機草稿')).toBe(false)
+    expect(created).not.toHaveBeenCalled()
+    expect(readOnlyDetails().textContent).toContain('另一個目標')
+    expect(readOnlyDetails().querySelector('[role=alert]').textContent).toContain('已有未完成的目標')
+    expect(await enterGoal(entryRef, '本機草稿')).toBe(false)
+    expect(commands(bridge)).toHaveLength(1)
+  })
+
+  it('submits a multiline objective once, with the displayed sequence, active model and approval', async () => {
     const entryRef = { current: null }
     const onCreated = vi.fn()
     const choice = { profile: 'native', model: 'model-a', reasoningEffort: 'max' }
     const bridge = bridgeFor({
-      'goal-v3/read': () => ({
-        sessionId, supported: true, preparable: true, birth: null, ref: null, goal: null, seq: 0, activation: 'disarmed',
-      }),
-      'goal-v3/control': ({ command }) => viewOf({
-        activation: 'armed', goal: { id: command.commandId, objective: command.objective },
-      }),
+      'goal-v3/read': emptyView,
+      'goal-v3/control': createdView,
     })
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
       choice={choice} approval="ask-changes" onCreated={onCreated} />)
     expect(strip()).toBeNull()
-    expect(await enterGoal(entryRef, '整理發票')).toBe(true)
-    expect(textOnlyForm().value).toBe('整理發票')
-    expect(commands(bridge)).toHaveLength(0)
-    expect(onCreated).not.toHaveBeenCalled()
-    await click('建立並開始')
+    const objective = '整理發票\n  核對金額 🧾'
+    expect(await enterGoal(entryRef, '  ' + objective + '  ')).toBe(true)
+    expect(form()).toBeNull()
+    expect(button('建立並開始')).toBeUndefined()
     expect(commands(bridge)).toHaveLength(1)
-    expectCreate(commands(bridge)[0], '整理發票')
-    expect(onCreated.mock.calls).toEqual([[sessionId, '整理發票']])
+    expectCreate(commands(bridge)[0], objective)
+    expect(onCreated.mock.calls).toEqual([[sessionId, objective]])
     expect(commands(bridge)[0]).toMatchObject({
       sessionId, birth: null, expectedSeq: 0,
       start: { selection: choice, mode: 'workspace', approval: 'ask-changes' },
     })
     compact('進行中的目標', '暫停持續工作')
+    expect(entryRef.current.canCompose).toBe(false)
     expect(await enterGoal(entryRef, '不要覆蓋這筆草稿')).toBe(false)
-    readOnlyDetails()
+    expect(readOnlyDetails().textContent).toContain(objective)
+    expect(readOnlyDetails().querySelector('[role=alert]').textContent).toContain('已有未完成的目標')
     expect(form()).toBeNull()
+    expect(commands(bridge)).toHaveLength(1)
+    await click('修改目標')
+    setValue(textOnlyForm(), '尚未提交的修改')
+    expect(await enterGoal(entryRef, '另一個草稿')).toBe(false)
+    expect(textOnlyForm().value).toBe('尚未提交的修改')
+    await click('取消')
     expect(commands(bridge)).toHaveLength(1)
   })
 
   it('opens a completed Goal only on request and binds a replacement to the completed version', async () => {
     const entryRef = { current: null }
+    const compose = vi.fn()
     const done = viewOf({ goal: { status: 'complete', revision: 6, completion: { actor: 'model' } } })
     const bridge = bridgeFor({
       'goal-v3/read': () => done,
-      'goal-v3/control': ({ command }) => viewOf({ goal: { id: 'second', objective: command.objective } }),
+      'goal-v3/control': createdView,
     })
-    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model: 'fixture' }} />)
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model: 'fixture' }}
+      onComposeGoal={compose} />)
     expect(strip()).toBeNull()
     expect(button('建立新目標')).toBeUndefined()
+    expect(entryRef.current.canCompose).toBe(true)
     await enterGoal(entryRef)
     expect(document.body.textContent).toContain('目標已完成')
     await click('建立新目標')
-    expect(textOnlyForm().value).toBe('')
-    await click('取消')
+    expect(compose).toHaveBeenCalledExactlyOnceWith()
+    expect(form()).toBeNull()
+    expect(commands(bridge)).toEqual([])
     expect(await enterGoal(entryRef, '追查下一筆')).toBe(true)
-    expect(form().querySelector('textarea').value).toBe('追查下一筆')
-    await click('建立並開始')
+    expect(form()).toBeNull()
     expect(commands(bridge)).toHaveLength(1)
     expectCreate(commands(bridge)[0], '追查下一筆', done.ref)
   })
@@ -443,7 +897,7 @@ describe('GoalV3Dock compact human controls', () => {
     const pending = Promise.withResolvers()
     const bridge = bridgeFor({
       'goal-v3/read': () => viewOf({ activation: 'armed', seq: 8 }),
-      'goal-v3/control': ({ command }) => command.type === 'clear' ? pending.promise : viewOf({ goal: { id: 'next' } }),
+      'goal-v3/control': params => params.command.type === 'clear' ? pending.promise : createdView(params),
     })
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} controlRef={controlRef} choice={{ model: 'fixture' }} />)
     const remove = button('清除目標')
@@ -458,8 +912,7 @@ describe('GoalV3Dock compact human controls', () => {
     }))
     expect(strip()).toBeNull()
     expect(controlRef.current).toEqual({ sessionId, birth, ref: null, seq: 9 })
-    await enterGoal(entryRef, '新的目標')
-    await click('建立並開始')
+    expect(await enterGoal(entryRef, '新的目標')).toBe(true)
     expectCreate(commands(bridge)[1], '新的目標')
     expect(commands(bridge)[1]).toMatchObject({ birth, expectedSeq: 9 })
   })
@@ -548,12 +1001,27 @@ describe('GoalV3Dock compact human controls', () => {
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} offline />)
     compact('進行中的目標', '暫停持續工作')
     expect(await enterGoal(entryRef, '留下草稿')).toBe(false)
+    expect(entryRef.current.canCompose).toBe(false)
     expect(form()).toBeNull()
     for (const name of ['修改目標', '清除目標', '暫停持續工作']) {
       expect(button(name)?.disabled, name).toBe(true)
       await act(async () => button(name).click())
     }
     expect(commands(bridge)).toHaveLength(0)
+  })
+
+  it('refuses creation and status entry in an offline empty chat without asking for access', async () => {
+    const entryRef = { current: null }
+    const grant = vi.fn()
+    const bridge = bridgeFor({ 'goal-v3/read': emptyView })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} offline
+      choice={{ model: 'fixture' }} approval="full-access" ensureFullAccess={grant} />)
+    expect(entryRef.current.canCompose).toBe(false)
+    expect(await enterGoal(entryRef)).toBe(false)
+    expect(await enterGoal(entryRef, '保留的目標草稿')).toBe(false)
+    expect(grant).not.toHaveBeenCalled()
+    expect(document.querySelector('.neo-goal-v3')).toBeNull()
+    expect(commands(bridge)).toEqual([])
   })
 
   it('shows only a localized round-limit explanation without revealing diagnostics', async () => {
@@ -709,29 +1177,22 @@ describe('GoalV3Dock compact human controls', () => {
     },
   )
 
-  it('rejects empty text before authorization and retains a cancelled full-access draft for explicit retry', async () => {
+  it('does not authorize an empty command, and declines draft consumption until full access is granted', async () => {
     const entryRef = { current: null }
     const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(birth)
-    const bridge = bridgeFor({
-      'goal-v3/read': () => ({
-        sessionId, supported: true, preparable: true, birth: null, ref: null, goal: null, seq: 0, activation: 'disarmed',
-      }),
-      'goal-v3/control': ({ command }) => viewOf({ activation: 'armed', goal: { objective: command.objective } }),
-    })
+    const bridge = bridgeFor({ 'goal-v3/read': emptyView, 'goal-v3/control': createdView })
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
       choice={{ model: 'fixture' }} approval="full-access" ensureFullAccess={confirm} />)
-    expect(await enterGoal(entryRef)).toBe(true)
-    const field = textOnlyForm()
-    setValue(field, '   ')
-    await act(async () => form().dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
+    expect(await enterGoal(entryRef, '   ')).toBe(true)
+    expect(readOnlyDetails().textContent).toContain('尚未設定目標')
     expect(commands(bridge)).toEqual([])
     expect(confirm).not.toHaveBeenCalled()
-    setValue(field, '核對版本')
-    await click('建立並開始')
+    await click('關閉')
+    expect(await enterGoal(entryRef, '核對版本')).toBe(false)
     expect(commands(bridge)).toEqual([])
     expect(confirm).toHaveBeenCalledOnce()
-    expect(textOnlyForm().value).toBe('核對版本')
-    await click('建立並開始')
+    expect(form()).toBeNull()
+    expect(await enterGoal(entryRef, '核對版本')).toBe(true)
     expect(confirm).toHaveBeenCalledTimes(2)
     expect(commands(bridge)).toHaveLength(1)
     expectCreate(commands(bridge)[0], '核對版本')
@@ -770,7 +1231,6 @@ describe('GoalV3Dock compact human controls', () => {
     await client('init', { workspace })
     expect((await client('open', { sessionId })).birth).toBeUndefined()
     const initial = Promise.withResolvers()
-    const retried = Promise.withResolvers()
     const refreshed = Promise.withResolvers()
     let failure
     const bridge = bridgeFor({
@@ -782,11 +1242,8 @@ describe('GoalV3Dock compact human controls', () => {
       },
       'goal-v3/control': async params => {
         try {
-          const state = await client('goal-v3/control', params)
-          retried.resolve(state)
-          return state
+          return await client('goal-v3/control', params)
         } catch (error) {
-          if (failure) retried.reject(error)
           failure = error
           throw error
         }
@@ -797,27 +1254,19 @@ describe('GoalV3Dock compact human controls', () => {
     await show({ profile: 'unconfigured', model: 'missing' })
     await act(async () => { await initial.promise })
     const objective = '核對這份草稿'
-    await enterGoal(entryRef, objective)
-    expect(textOnlyForm().value).toBe(objective)
-    await act(async () => {
-      button('建立並開始').click()
-      await refreshed.promise
-    })
+    expect(await enterGoal(entryRef, objective)).toBe(false)
+    expect(form()).toBeNull()
     expect(failure.code).toBe('MODEL_CHOICE_UNAVAILABLE')
     const empty = await refreshed.promise
     expect(empty).toMatchObject({ seq: 0, goal: null, ref: null })
     expect(received).toEqual([])
     expect(commands(bridge)[0]).toMatchObject({ birth: null, expectedSeq: 0 })
-    console.log('Rejected first Goal', { error: failure.code, requests: received.length,
-      materialized: !!empty.birth, retained: form()?.querySelector('textarea')?.value === objective })
+    console.log('Rejected first Goal', { error: failure.code, requests: received.length, materialized: !!empty.birth })
     expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
-    expect(form()?.querySelector('textarea')?.value).toBe(objective)
     await show({ profile: null, model: 'fixture' })
-    expect(textOnlyForm().value).toBe(objective)
-    await act(async () => {
-      button('建立並開始').click()
-      await retried.promise
-    })
+    expect(commands(bridge)).toHaveLength(1)
+    expect(await enterGoal(entryRef, objective)).toBe(true)
+    expect(document.querySelector('[role="alert"]')).toBeNull()
     expect(commands(bridge)).toHaveLength(2)
     expect(commands(bridge)[1]).toMatchObject({
       birth: empty.birth, expectedSeq: 0,
@@ -826,7 +1275,7 @@ describe('GoalV3Dock compact human controls', () => {
     expectCreate(commands(bridge)[0], objective)
     expectCreate(commands(bridge)[1], objective)
     expect(commands(bridge)[1].command.commandId).not.toBe(commands(bridge)[0].command.commandId)
-    // The text-only form leaves the normal round limit unchanged. Stop the test
+    // The command leaves the normal round limit unchanged. Stop the test
     // at its first actual delivery, before the model can request a continuation.
     await vi.waitFor(() => expect(received).toEqual(['fixture']), { timeout: 9000 })
     const state = await client('goal-v3/read', { sessionId })
@@ -839,7 +1288,7 @@ describe('GoalV3Dock compact human controls', () => {
   }, 30000)
 
 
-  it.each(['first message', 'mode enabled while editing'])(
+  it.each(['first message', 'mode enabled while viewing empty status'])(
     'binds /goal to the new birth of the same empty chat after %s', async source => {
       const entryRef = { current: null }
       const controlRef = { current: null }
@@ -847,7 +1296,7 @@ describe('GoalV3Dock compact human controls', () => {
         goal: null, ref: null, activation: 'disarmed' }
       const bridge = bridgeFor({
         'goal-v3/read': () => current,
-        'goal-v3/control': ({ command }) => viewOf({ activation: 'armed', goal: { objective: command.objective } }),
+        'goal-v3/control': createdView,
       })
       const show = sessionBirth => render(<GoalV3Dock bridge={bridge} sessionId={sessionId} sessionBirth={sessionBirth}
         entryRef={entryRef} controlRef={controlRef} choice={{ profile: null, model: 'fixture' }} approval="scoped" />)
@@ -855,8 +1304,8 @@ describe('GoalV3Dock compact human controls', () => {
       await show(undefined)
       expect(controlRef.current).toBeNull()
       if (source !== 'first message') {
-        expect(await enterGoal(entryRef, '最初內容')).toBe(true)
-        setValue(textOnlyForm(), draft)
+        expect(await enterGoal(entryRef)).toBe(true)
+        expect(readOnlyDetails().textContent).toContain('尚未設定目標')
       }
       // A normal admission or mode switch materializes the text journal. No Goal event was emitted.
       current = { ...current, birth, preparable: false }
@@ -864,9 +1313,9 @@ describe('GoalV3Dock compact human controls', () => {
       await flush()
       expect(controlRef.current).toEqual({ sessionId, birth, ref: null, seq: 0 })
       expect(commands(bridge)).toEqual([])
-      if (source === 'first message') expect(await enterGoal(entryRef, draft)).toBe(true)
-      expect(form()?.querySelector('textarea')?.value).toBe(draft)
-      await click('建立並開始')
+      expect(document.querySelector('.neo-goal-details')).toBeNull()
+      expect(await enterGoal(entryRef, draft)).toBe(true)
+      expect(form()).toBeNull()
       expect(commands(bridge)).toHaveLength(1)
       expectCreate(commands(bridge)[0], draft)
       expect(commands(bridge)[0]).toMatchObject({
@@ -877,7 +1326,7 @@ describe('GoalV3Dock compact human controls', () => {
   )
 
   it.each(['other chat', 'replacement birth', 'other goal'])(
-    'discards a stale creation draft when the view changes (%s)', async change => {
+    'rejects an old draft through its stale entry when the view changes (%s)', async change => {
       const entryRef = { current: null }
       const controlRef = { current: null }
       const otherBirth = 'b'.repeat(64)
@@ -888,8 +1337,9 @@ describe('GoalV3Dock compact human controls', () => {
       const show = (id, sessionBirth) => render(<GoalV3Dock bridge={bridge} entryRef={entryRef} controlRef={controlRef}
         sessionId={id} sessionBirth={sessionBirth} choice={{ model: 'fixture' }} />)
       await show(sessionId, current.birth ?? undefined)
-      expect(await enterGoal(entryRef, '舊聊天的草稿')).toBe(true)
-      const oldSave = button('建立並開始')
+      expect(await enterGoal(entryRef)).toBe(true)
+      const oldDetails = readOnlyDetails()
+      const oldEntry = entryRef.current
       current = change === 'other goal'
         ? { ...viewOf({ goal: { id: 'replacement', objective: '另一個目標' } }), birth: otherBirth }
         : { ...current, sessionId: target, birth: otherBirth }
@@ -897,8 +1347,9 @@ describe('GoalV3Dock compact human controls', () => {
       await flush()
       expect(controlRef.current).toMatchObject({ sessionId: target, birth: otherBirth })
       expect(form()).toBeNull()
-      expect(oldSave.isConnected).toBe(false)
-      await act(async () => oldSave.click())
+      expect(oldDetails.isConnected).toBe(false)
+      expect(oldEntry.canCompose).toBe(false)
+      expect(await oldEntry.open('舊聊天的草稿')).toBe(false)
       expect(commands(bridge)).toHaveLength(0)
       if (change === 'other goal') {
         expect(overview().textContent).toContain('另一個目標')
@@ -944,5 +1395,22 @@ describe('GoalV3Dock compact human controls', () => {
     expect(button('Continue goal')).toBeTruthy()
     expect(button('Edit goal')).toBeTruthy()
     readOnlyDetails()
+  })
+
+  it.each([
+    ['en', 'No goal set', 'Type /goal followed by your objective', 'Create new goal'],
+    ['zh-Hans', '尚未设置目标', '在输入框输入 /goal 和目标内容', '创建新目标'],
+  ])('localizes the read-only empty goal and compose action in %s', async (language, label, hint, action) => {
+    setLanguage(language)
+    const entryRef = { current: null }
+    const compose = vi.fn()
+    const bridge = bridgeFor({ 'goal-v3/read': emptyView })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} onComposeGoal={compose} />)
+    expect(await enterGoal(entryRef)).toBe(true)
+    expect(readOnlyDetails().textContent).toContain(label)
+    expect(readOnlyDetails().textContent).toContain(hint)
+    await click(action)
+    expect(compose).toHaveBeenCalledOnce()
+    expect(commands(bridge)).toEqual([])
   })
 })

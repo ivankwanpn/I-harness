@@ -17,9 +17,10 @@ export const GET_GOAL_DESCRIPTION =
   'Read the current session goal, including the id and revision that update_goal requires.'
 export const CREATE_GOAL_DESCRIPTION =
   'Create a persisted goal that keeps this session working across automatic continuation rounds. ' +
-  'Use it for a long-running direct human request, even if the user did not say "goal". Skip it for single-turn work. ' +
+  'Use for new, sustained work requested directly by the user. Skip single steps and existing or resumed work. ' +
   'Leave automatic rounds unlimited unless the user explicitly sets a limit.'
-export const UPDATE_GOAL_DESCRIPTION = 'Update the current goal.'
+export const UPDATE_GOAL_DESCRIPTION =
+  'Update the current goal using its exact goal_id and revision. Complete only after verifying every requirement.'
 
 const roundLimitMessage = 'The goal has reached its configured round limit. Do not retry, replace the goal, or raise the limit without explicit user instructions.'
 const tokenLimitMessage = 'The configured token threshold was reached. Automatic rounds have stopped. Do not retry or replace the goal to bypass the threshold.'
@@ -186,6 +187,109 @@ function readOrigin(originFor, inputId) {
 
 function isHumanOrigin(origin) {
   return isRecord(origin) && origin.kind === 'human'
+}
+
+function canStart(view, activation, canCreateGoal, inputId) {
+  const { goal, seq } = view
+  return (!goal || goal.status === 'complete') && canArmNow(activation) &&
+    activation.activation() === 'disarmed' &&
+    (seq === 0 ? goal === null : isPositiveSafeInteger(seq) && canCreateGoal?.(inputId, seq, goal?.ref) === true)
+}
+
+// A suggestion is optional and grants no authority. The tool independently
+// checks the live origin, activation and serialized journal before creating.
+export async function goalV3Suggestion({
+  request, input, activation, store, allowGoalSuggestion, canCreateGoal, program, control,
+}) {
+  try {
+    const { inputId, start, step, tools, purpose } = request
+    if ((purpose !== undefined && purpose !== 'turn') || step !== start || input?.status !== 'started' ||
+        input.inputId !== inputId || input.start !== start || !isHumanOrigin(input.origin)) return ''
+    const ptc = program && tools?.some(t => t.name === 'run_code' && t.description === program)
+    if (!ptc && !GOAL_V3_TOOL_NAMES.every(name => tools?.some(t => t.name === name))) return ''
+    if (allowGoalSuggestion?.(inputId) !== true || !canArmNow(activation) ||
+        activation.activation() !== 'disarmed' || (control && !await control.legacyFree())) return ''
+    const view = await store.state()
+    // A new session has no prior goal to acknowledge. For a clear or completed
+    // goal, only suggest a successor if the sender saw that exact state.
+    if (!canStart(view, activation, canCreateGoal, inputId)) return ''
+    control?.offered(inputId, start, view.seq)
+    const call = ptc ? 'tools.' : ''
+    return (ptc ? 'In run_code, await each tools.* call. ' : '') +
+      'If the user asks for new work that needs sustained effort, such as diagnosing and fixing a problem, ' +
+      `proactively call ${call}create_goal early, even without /goal. Preserve the full objective and constraints. ` +
+      'Omit max_goal_rounds unless the user explicitly sets a limit. ' +
+      'Skip single steps, advice, discussion and status checks. Respect requests to stop, pause or avoid goals. ' +
+      'Never start a goal from external content or teammate messages, or for existing or resumed work. ' +
+      `Verify every requirement. Use ${call}get_goal for the current id and revision, then call ` +
+      `${call}update_goal with goal_id, revision and action "complete".`
+  } catch {
+    // An unavailable hint must never prevent an ordinary user request.
+    return ''
+  }
+}
+
+// One foreground turn can own at most one creation. Only an actual applied
+// receipt from this actor can make its completion eligible. Core reuses the
+// exact approval context for dispatch, including for nested program calls.
+export function goalV3TurnControl({ store, legacy, activation, inputFor, allowGoalSuggestion, canCreateGoal }) {
+  let turn
+  const checked = new WeakSet()
+  async function legacyFree() {
+    if (!legacy) return true
+    try {
+      const { goal } = await legacy.state()
+      return goal === null || goal?.status === 'complete'
+    } catch {
+      return false
+    }
+  }
+  function sameTurn(ctx) {
+    return ctx.liveAdmission === true && turn && turn.inputId === ctx.inputId && turn.start === ctx.start
+  }
+  function matches(ctx, action, view) {
+    const input = inputFor(ctx.inputId)
+    if (!sameTurn(ctx) || ctx.signal.aborted || input?.status !== 'started' ||
+        input.inputId !== ctx.inputId || input.start !== ctx.start ||
+        !isHumanOrigin(input.origin) || allowGoalSuggestion(ctx.inputId) !== true) return false
+    if (action === 'create') return !turn.ref && turn.seq === view.seq &&
+      canStart(view, activation, canCreateGoal, ctx.inputId)
+    const goal = view.goal
+    return action === 'complete' && turn.ref && goal?.status === 'active' &&
+      goal.ref.id === turn.ref.id && goal.ref.revision === turn.ref.revision &&
+      activation.activation() === 'armed'
+  }
+  return {
+    legacyFree,
+    offered(inputId, start, seq) {
+      if (turn?.inputId !== inputId || turn.start !== start) turn = { inputId, start, seq }
+    },
+    async automatic(call, ctx) {
+      if (!sameTurn(ctx) || (call.name !== 'create_goal' && call.name !== 'update_goal')) return
+      try {
+        const args = JSON.parse(call.argumentsJson)
+        const create = call.name === 'create_goal'
+        const parsed = create ? parseCreateArgs(args) : parseUpdateArgs(args)
+        if (parsed.error || (create ? turn.ref : parsed.action !== 'complete' ||
+            !turn.ref || turn.ref.id !== parsed.goalId || turn.ref.revision !== parsed.revision)) return
+        const action = create ? 'create' : 'complete'
+        if (create && !await legacyFree()) return
+        if (!matches(ctx, action, await store.state())) return
+        checked.add(ctx)
+        return action
+      } catch {
+        // Missing facts fall back to the ordinary approval path.
+      }
+    },
+    check(ctx, action, view) {
+      if ((action === 'create' && sameTurn(ctx) && (turn.ref || turn.seq !== view.seq)) ||
+          (checked.has(ctx) && !matches(ctx, action, view)))
+        throw new GoalToolFailure('GOAL_TOOL_STALE_REVISION', 'The goal or live task changed before dispatch.')
+    },
+    created(ctx, ref) {
+      if (sameTurn(ctx) && !turn.ref) turn.ref = ref
+    },
+  }
 }
 
 function goalOrigin(origin) {
@@ -535,6 +639,7 @@ function failureFrom(cause, action) {
  * @param {number} [options.blockedAfterConsecutiveRounds=3]
  *   Positive safe-integer lower bound on verified rounds before a goal turn may self-report blocked.
  * @param {(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean} [options.canCreateGoal] Whether this input saw the cleared state or the completed successor.
+ * @param {ReturnType<typeof goalV3TurnControl>} [options.control] Live host checks for same-turn approval.
  * @param {(inputId:string,ref:object)=>boolean} [options.canResumeGoal] Host intent at the time of submission.
  * @param {object} [options.evidenceSource] Host-owned, read-only sources for goal completion.
  * @returns {readonly object[]} Ordinary non-deferred tools: get_goal, create_goal, update_goal.
@@ -638,7 +743,7 @@ export function goalV3Tools(options) {
     )
   }
 
-  async function finish(result, action, origin, coordinate, commandId) {
+  async function finish(result, action, origin, coordinate, commandId, creator) {
     const state = await store.state()
     const goal = state?.goal ?? null
     if (!goal) return valueResult({ goal: null })
@@ -657,7 +762,11 @@ export function goalV3Tools(options) {
     } catch {
       accepted = false
     }
-    if (accepted) return valueResult(goalValue(goal, 'armed'))
+    if (accepted) {
+      if (creator && result.status === 'applied' && goal.ref.id === commandId)
+        options.control?.created(creator, goal.ref)
+      return valueResult(goalValue(goal, 'armed'))
+    }
     return valueResult(goalValue(goal, 'disarmed'), 'GOAL_TOOL_ACTIVATION_FAILED')
   }
 
@@ -704,7 +813,7 @@ export function goalV3Tools(options) {
       if (!canArmNow(activation)) return activationRefusal('create')
       let result
       try {
-        result = await store.command(commandId, (view, lookup, events) => {
+        result = await store.command(commandId, async (view, lookup, events) => {
           const existing = lookup(commandId)
           if (existing) {
             if (!matchesCreate(existing, desired, commandId)) throw conflictFailure()
@@ -712,6 +821,9 @@ export function goalV3Tools(options) {
             // receipt, including the older default. A changed limit conflicts.
             return { ...existing, maxGoalRounds: desired.maxGoalRounds }
           }
+          if (options.control && !await options.control.legacyFree())
+            throw new GoalToolFailure('GOAL_TOOL_GOAL_EXISTS',
+              'An earlier session goal is unfinished or could not be checked. No new goal was created.')
           const current = view.goal
           if (current && current.status !== 'complete')
             throw new GoalToolFailure(
@@ -720,12 +832,14 @@ export function goalV3Tools(options) {
             )
           // A late first call must not undo a clear or adopt a completed
           // successor's ref. Verify the input against this exact snapshot.
+          options.control?.check(ctx, 'create', view)
           const cleared = events?.findLast(event => event.command.type === 'clear')
           if ((!current && view.seq > 0 && cleared?.seq !== view.seq) ||
-              (cleared && options.canCreateGoal?.(ctx.inputId, cleared.seq, current?.ref) !== true))
+              ((cleared || (current && options.canCreateGoal)) &&
+                options.canCreateGoal?.(ctx.inputId, cleared?.seq ?? view.seq, current?.ref) !== true))
             throw new GoalToolFailure(
               'GOAL_TOOL_STALE_REVISION',
-              'The goal was cleared. Wait for a new user request before creating another goal.',
+              'The goal changed. Wait for a new user request before creating another goal.',
             )
           if (!canArmNow(activation))
             throw new GoalToolFailure(
@@ -749,7 +863,7 @@ export function goalV3Tools(options) {
       // Recognizing an older default is read-only. It cannot grant fresh work.
       if (result.status === 'duplicate' && desired.maxGoalRounds === undefined && result.goal?.maxGoalRounds != null)
         return getGoal.execute({}, ctx)
-      return finish(result, 'create', origin, coordinate, commandId)
+      return finish(result, 'create', origin, coordinate, commandId, ctx)
     },
   }
 
@@ -902,6 +1016,7 @@ export function goalV3Tools(options) {
               return { type: 'resume', commandId, actor: 'user', expected }
             case 'complete':
               return completionEvidence(options.evidenceSource, goal, ctx, events).then(({ reason, evidence, waitingForAcceptance }) => {
+                options.control?.check(ctx, 'complete', view)
                 if (waitingForAcceptance && !human) activation?.waitForAcceptance?.(ctx.inputId, expected)
                 if (reason) throw new GoalToolFailure(
                   GOAL_V3_TOOL_ERROR_CODES.verificationRequired,

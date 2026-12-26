@@ -2,6 +2,7 @@ import { it, expect } from 'vitest'
 import {
   draftDelivery,
   editDraft,
+  sideMessageDraft,
   resolveDelivery,
   refusedBeforeAdmission,
   admissionMatches,
@@ -9,6 +10,20 @@ import {
 } from '../src/composer-delivery.mjs'
 
 const selection = { profile: 'one', model: 'swift', reasoningEffort: 'low' }
+
+it('preserves literal slash content on a /btw retry and keeps plain side drafts editable', () => {
+  const references = [{ name: 'Parent' }]
+  expect(sideMessageDraft('What changed?', references)).toEqual({ text: 'What changed?', references })
+  for (const text of ['/goal check', '  /目標 說明', '/compact notes', '/btw /goal', '/queue next']) {
+    const draft = sideMessageDraft(text, references)
+    expect(draft.references).toBe(references)
+    const retry = editDraft({ ...draft, references: [] }, text + ' again')
+    expect(draftDelivery(retry)).toBe('queue')
+    expect(resolveDelivery(retry, false, 'steer')).toMatchObject({
+      typed: false, control: false, needsTurn: false, text: text + ' again',
+    })
+  }
+})
 
 it('keeps an explicit delivery choice with the edited text', () => {
   for (const delivery of ['queue', 'aside', 'steer']) {

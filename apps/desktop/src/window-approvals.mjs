@@ -114,13 +114,11 @@ export function permitted(tool, effect, args, source, original) {
         (effect === 'write' && (tool === 'team_task_create' || tool === 'team_task_update')))
     )
   if (source.confirmEachCall) return false
-  // Goal v3 controls are ordinary workspace-session tools. Under an existing
-  // full-access window grant get_goal is a read; create/update are writes
-  // scoped to this non-proposal workspace. Non-full-access policies still go
-  // through the normal reviewer / explicit human approval path.
-  if (tool === 'get_goal') return effect === 'read' && !source.proposalRef && !source.projectSource
-  if (tool === 'create_goal' || tool === 'update_goal')
-    return effect === 'write' && !source.proposalRef && !source.projectSource
+  // A package with the same name cannot inherit a Goal tool's grant when
+  // the built-in coordinator is unavailable or the tool has been filtered.
+  if (tool === 'get_goal' || tool === 'create_goal' || tool === 'update_goal')
+    return source.builtInGoal === true && !source.proposalRef && !source.projectSource &&
+      effect === (tool === 'get_goal' ? 'read' : 'write')
   if (source.projectSource) {
     if (source.projectSource.listing) return tool === 'list_project_sources' && effect === 'read'
     if (!source.projectSource.id || source.projectSource.id !== args.sourceId) return false

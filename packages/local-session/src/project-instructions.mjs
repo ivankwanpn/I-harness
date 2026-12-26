@@ -303,7 +303,7 @@ export function projectGuidance({
             historyMessageOffset: (req.historyMessageOffset ?? 0) + 1,
           }),
         instructions: [
-          typeof systemPrompt === 'function' ? systemPrompt(req.tools, req.inputId) : systemPrompt,
+          systemPrompt,
           req.approval === 'ask-all' &&
           limit &&
           req.purpose !== 'aside' &&
@@ -370,6 +370,19 @@ export function projectGuidance({
       return { ...req, messages: [...req.messages.slice(0, n), state.handoff, ...req.messages.slice(n)],
         historyMessageCount: n + 1 }
     }
+    // Resolve once per candidate, including when pricing a leaner variant.
+    async function context(req) {
+      const state = stateFor(req),
+        root = await state.root
+      req.signal.throwIfAborted()
+      req = attach(req, state)
+      let prompt = typeof systemPrompt === 'function' ? systemPrompt(req.tools, req.inputId, req) : systemPrompt
+      if (typeof prompt?.then === 'function') {
+        prompt = await prompt
+        req.signal.throwIfAborted()
+      }
+      return { req, state, root, prompt }
+    }
     return {
       ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
       ...(model.extensions?.length && { extensions: model.extensions }),
@@ -377,22 +390,16 @@ export function projectGuidance({
         retainProviderContinuation: (continuation) => model.retainProviderContinuation(continuation),
       }),
       ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
-      async generate(req, emit) {
-        const state = stateFor(req),
-          root = await state.root
-        req.signal.throwIfAborted()
-        req = attach(req, state)
-        const chosen = project(req, state, state.pinned ? state.prefix : root?.prefix, true, systemPrompt)
+      async generate(request, emit) {
+        const { req, state, root, prompt } = await context(request)
+        const chosen = project(req, state, state.pinned ? state.prefix : root?.prefix, true, prompt)
         issue(req, state, root, chosen)
         return model.generate(chosen.request, emit)
       },
       ...(model.prepare && {
-        async prepare(req) {
-          const state = stateFor(req),
-            root = await state.root
-          req.signal.throwIfAborted()
-          req = attach(req, state)
-          let chosen = project(req, state, state.pinned ? state.prefix : root?.prefix, true, systemPrompt)
+        async prepare(request) {
+          const { req, state, root, prompt } = await context(request)
+          let chosen = project(req, state, state.pinned ? state.prefix : root?.prefix, true, prompt)
           let candidate = await model.prepare(chosen.request)
           const window = req.historyWindow
           const expanding = window?.budgetSource === 'default' && window.budgetBytes > window.configuredBytes
@@ -409,7 +416,7 @@ export function projectGuidance({
               alternatives.unshift(prefixFor(root.project))
             for (const prefix of alternatives) {
               req.signal.throwIfAborted()
-              const lean = project(req, state, prefix, false, systemPrompt)
+              const lean = project(req, state, prefix, false, prompt)
               const priced = await model.prepare(lean.request)
               if (priced.measurement?.bodyBytes <= maxRequestBytes) {
                 candidate = priced

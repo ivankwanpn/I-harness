@@ -10,7 +10,6 @@ import { TeamUsage } from './TeamUsage.jsx'
 import { SideQuestionPage } from './SideQuestions.jsx'
 import { LocalCommandPage, LocalCommandRows } from './LocalCommands.jsx'
 import { RecordedSources } from './RecordedSources.jsx'
-import { sourceTab } from './source-tab.mjs'
 import { BackgroundJobs, jobStatus } from './BackgroundJobs.jsx'
 import { ProjectTests, ProjectTestReceipt } from './ProjectTests.jsx'
 import { CommandReceipt } from './ProjectCommand.jsx'
@@ -22,7 +21,6 @@ import { ManualBrowser } from './ManualBrowser.jsx'
 import { SessionTodos } from './SessionTodos.jsx'
 import { ProjectSkills } from './ProjectSkills.jsx'
 import { WorkspaceNotes } from './WorkspaceNotes.jsx'
-import { SessionGoal } from './SessionGoal.jsx'
 import { LocalServices } from './LocalServices.jsx'
 import { RelatedResults } from './RelatedCode.jsx'
 import { RenamePreview } from './SymbolRename.jsx'
@@ -624,7 +622,6 @@ export function ToolSidebar({
   teamData,
   agents,
   choices,
-  approvalPolicy,
   workShortcut,
   sandboxFocus,
   navigateRelated,
@@ -643,7 +640,6 @@ export function ToolSidebar({
   setMode,
   modeBusy,
   cancelJob,
-  useObjective,
   context,
   returnFocus,
 }) {
@@ -1130,18 +1126,6 @@ export function ToolSidebar({
               view={view}
               openLocation={(hit) => chooseFile(hit.path, undefined, true, hit)}
               showJob={(id) => store.show('job:' + id)}
-            />
-          )}
-          {current === 'goal' && (
-            <SessionGoal
-              key={view.sessionId}
-              bridge={bridge}
-              sessionId={view.sessionId}
-              writable={view.writable}
-              approval={approvalPolicy}
-              useObjective={useObjective}
-              openSource={(ref) => store.show(sourceTab(ref))}
-              openJob={(job) => store.show('job:' + job)}
             />
           )}
           {(current === 'outputs' || current.startsWith('output:')) && (

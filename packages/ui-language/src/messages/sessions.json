@@ -1,4 +1,12 @@
 {
+  "此會話不支援目標。": ["此会话不支持目标。","Goals are unavailable in this conversation."],
+  "目標狀態已更新，請再送出一次。": ["目标状态已更新，请再发送一次。","Goal status refreshed. Send again to continue."],
+  "尚未設定目標": ["尚未设置目标","No goal set"],
+  "在輸入框輸入 /goal 和目標內容，送出後就會開始。": ["在输入框输入 /goal 和目标内容，发送后就会开始。","Type /goal followed by your objective, then send to start."],
+  "已有未完成的目標。請先修改或清除目前的目標。": ["已有未完成的目标。请先修改或清除当前目标。","There is an unfinished goal. Edit or clear it before starting another."],
+  "目標只支援文字。請先移除附件和引用，或改用一般訊息。": ["目标仅支持文字。请先移除附件和引用，或改用普通消息。","Goals use plain text. Remove attachments and references or send a regular message."],
+  "請先送出或清空目前的草稿，再建立目標。": ["请先发送或清空当前草稿，再创建目标。","Send or clear your draft before creating a goal."],
+  "設定或查看長期目標": ["设置或查看长期目标","Set or view a long-term goal"],
   "分支會從這輪目標之前開始，輸入框保持空白。": ["分支将从这轮目标之前开始，输入框保持空白。","Branch before this goal round with an empty composer."],
   "已啟動 {round} 輪": ["已开始 {round} 轮","Rounds started: {round}"],
   "已復原預覽中的編輯，其他檔案保持原狀。": ["已恢复预览中的编辑，其他文件保持原状。","Reverted the edits shown in the preview. Other files are unchanged."],

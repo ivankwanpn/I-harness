@@ -2005,12 +2005,15 @@ async function hostForWorkspace(
     }
     let result
     try {
-      result = await store.command(raw.commandId, (current, find) => {
+      result = await store.command(raw.commandId, async (current, find) => {
         if (find(raw.commandId)) return wanted
         const goal = current.goal
         if (raw.type === 'create') {
           if (goal && goal.status !== 'complete')
             reject('GOAL_V3_GOAL_EXISTS', '此會話已有未完成的目標；請先完成或移除目前目標。')
+          const prior = await ws.goal(id)
+          if (prior && prior.status !== 'complete')
+            reject('GOAL_V3_GOAL_EXISTS', '已有未完成的目標。請先修改或清除目前的目標。')
           if (!goal) {
             if (expected !== null || (payload.expectedSeq ?? 0) !== current.seq)
               reject('GOAL_V3_STALE_GOAL', '目標已不存在，請重新載入。')
@@ -2441,8 +2444,15 @@ async function hostForWorkspace(
       // for the same ordinary workspace gate and are granted per input below.
       const workspaceCommands = workspaceTools.length ? ws.workspaceCommandTools() : []
       const goalV3Coordinator = await goalV3CoordinatorFor(id, log.header(), actorBirth)
+      // Both the first-step suggestion and automatic human-turn control
+      // require the same live, primary-workspace assignment.
+      function allowGoalSuggestion(inputId) {
+        const input = operatorInputs.get(inputId)
+        return input?.goalCandidate === true && input.workspaceEdits === true && !input.progressOnly && !input.handoff
+      }
       execution = await location.execute(log, client, {
         deferRestoredQueue: foreground,
+        allowGoalSuggestion,
         canCreateGoal(inputId, afterClearSeq, currentRef) {
           const input = operatorInputs.get(inputId)
           return currentRef
@@ -2580,6 +2590,7 @@ async function hostForWorkspace(
           policyInfo,
           signal,
           projectSource,
+          goalTool,
         ) => {
           const context = { ...original, signal: signal ?? original.signal }
           context.signal.throwIfAborted()
@@ -2611,6 +2622,8 @@ async function hostForWorkspace(
             birth: log.records()[0].digest,
             policy: policyInfo?.policy ?? 'ask-all',
             ...(policyInfo?.confirmEachCall && { confirmEachCall: true }),
+            ...(goalTool?.builtIn === true && goalV3Coordinator && context.liveAdmission === true &&
+              { builtInGoal: true }),
             ...(call.name === 'run_command' && operatorInputs.get(context.inputId)?.workspaceEdits &&
               workspaceCommands.some(t => t.definition.name === call.name) && { workspaceCommands: true }),
             ...((call.name === 'cua_observe' || call.name === 'cua_control') &&
@@ -2642,22 +2655,38 @@ async function hostForWorkspace(
           }
           const approvalOptions = { nested: original.nestedCall === true }
           context.signal.throwIfAborted()
-          // Reporting the terminal status of an already authorized automatic
-          // round is session bookkeeping. Keep the existing approval gate for
-          // creation, resume, edits, manual turns and every external effect.
-          if ((source.policy === 'ask-changes' || source.policy === 'delegate') && !source.confirmEachCall && !source.reevaluated &&
-              !projectSource && !source.proposalRef && effect === 'write' && call.name === 'update_goal' &&
-              operatorInputs.get(context.inputId)?.goalV3) {
-            const origin = actors.get(id)?.session.input(context.inputId)?.origin
+          // The local session attests to the mounted implementation and the
+          // exact creation or same-turn completion. Neither the tool name
+          // nor a model-supplied claim can grant that exception.
+          if (source.builtInGoal && (source.policy === 'ask-changes' || source.policy === 'delegate') &&
+              !source.confirmEachCall && !source.reevaluated && !projectSource && !source.proposalRef &&
+              effect === 'write' && source.birth === actorBirth && context.sessionId === id) {
+            const { inputId, start, request, callId } = context
+            const actor = actors.get(id)
+            const owner = operatorInputs.get(inputId)
+            const input = actor?.session.input(inputId)
+            const origin = input?.origin
             let args
             try { args = JSON.parse(call.argumentsJson) } catch { /* Normal review below. */ }
-            if (origin?.kind === 'goal' && origin.goalId === args?.goal_id && origin.revision === args.revision &&
-                ['complete', 'blocked'].includes(args.action) && await authorizeEffect(context.inputId, 'tool')) {
+            const direct = origin?.kind === 'human' && allowGoalSuggestion(inputId) &&
+              ((call.name === 'create_goal' && goalTool.automatic === 'create') ||
+               (call.name === 'update_goal' && args?.action === 'complete' && goalTool.automatic === 'complete'))
+            const terminal = owner?.goalV3 && owner.birth === actorBirth && origin?.kind === 'goal' &&
+              call.name === 'update_goal' && origin.goalId === args?.goal_id && origin.revision === args.revision &&
+              ['complete', 'blocked'].includes(args.action)
+            const current = () => {
+              const state = actor?.session.approvalState()
+              return !closed && log.open && actor?.log === log && actors.get(id) === actor &&
+                owner?.workspaceEdits === true && operatorInputs.get(inputId) === owner &&
+                input?.status === 'started' && input.start === start && state?.inputId === inputId &&
+                state.start === start && state.policy === source.policy && state.revision === policyInfo.revision
+            }
+            if ((direct || terminal) && current() && await authorizeEffect(inputId, 'tool')) {
               context.signal.throwIfAborted()
-              await audit({ kind:'goal-control', decision:'allow', tool:call.name, birth:actorBirth,
-                inputId:context.inputId, start:context.start, request:context.request, callId:context.callId })
+              await audit({ kind: 'goal-control', decision: 'allow', tool: call.name, birth: actorBirth,
+                inputId, start, request, callId })
               context.signal.throwIfAborted()
-              return 'allow'
+              return current() ? 'allow' : 'deny'
             }
           }
           // Application and system-input consent are checked independently
@@ -3119,6 +3148,8 @@ async function hostForWorkspace(
                 ...(workspaceSession && { readTeam: () => teammateQuarantineStatus(id) }),
               }) : null
           actor.operatorInputs.set(inputId, {
+            ...(human && workspaceEdits && !sideParent(id) && !recovery &&
+              !continuationRequested(text) && { goalCandidate: true }),
             // Never upgrade the sender's view of an empty or replaced goal on late delivery.
             ...(human && attemptBirth === actor.log.records()[0].digest && goalAtSend && emptyGoalSeq === undefined &&
               { seenGoal: goalV3Ref(goalAtSend) }),

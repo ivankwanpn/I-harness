@@ -13,7 +13,6 @@ const tools = new Set([
   'todos',
   'skills',
   'notes',
-  'goal',
   'services',
   'language',
   'model-work',
