@@ -544,10 +544,14 @@ it.skipIf(!runtime).each([
       expect(requests).toHaveLength(count)
       if (!stop) {
         const verification = requests[1]
-        expect(verification.messages.some(m => m.content?.includes('An earlier tool call did not return a confirmed result.'))).toBe(true)
+        const warning = 'An earlier tool call did not return a confirmed result.'
+        expect(verification.messages.filter(m => m.content?.includes(warning)).map(m => m.role)).toEqual(['tool'])
         expect(verification.result.id).toBe('change-7')
         expect(verification.result.content).toContain(diagnostic.errorCode)
-        expect(verification.result.content).toContain(diagnostic.content)
+        const json = verification.result.content.slice(verification.result.content.indexOf('{'))
+        expect(JSON.parse(json)).toEqual({
+          ...JSON.parse(diagnostic.content), modelContext: { recovery: expect.stringContaining(warning) },
+        })
         expect(verification.messages.find(m => m.tool_calls)?.tool_calls[0]).toMatchObject({
           id: 'change-7', function: { name: 'held_change', arguments: JSON.stringify(args) },
         })

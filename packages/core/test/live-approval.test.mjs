@@ -1127,6 +1127,23 @@ it('does not restart a switched tool after it reports an unknown external outcom
   expect(cold.execute).not.toHaveBeenCalled()
 })
 
+it('attaches recovery to a plain session without paging, history selection or a projection', async () => {
+  const generate = vi.fn().mockResolvedValueOnce(batch(call('write', 'change'))).mockResolvedValue(end)
+  const { session } = await open({
+    generate,
+    tools: [tool('change', async () => ({
+      content: 'incomplete', outcomeUnknown: true, errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN',
+    }), { effect: 'write' })],
+    effectRecovery: { check: () => undefined, observe: () => true, notice: 'Check the original.' },
+  })
+  await session.submit('a', 'run')
+  expect((await session.settled('a')).status).toBe('completed')
+  expect(generate).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(generate.mock.calls[1][0].messages.at(-1).content)).toEqual({
+    result: 'incomplete', modelContext: { recovery: 'Check the original.' },
+  })
+})
+
 it.each([1, 2])('adds live recovery guidance to the projected inline result only (cap %i)', async maxParallelToolCalls => {
   const raw = 'PRIVATE_RECEIPT_SENTINEL'
   const projected = '{"result":"projected"}'

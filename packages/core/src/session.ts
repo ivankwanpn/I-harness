@@ -299,7 +299,8 @@ class Session implements TextSession {
     if (options.yieldToSteering) this.steeringWaits = new Set(options.yieldToSteering.waits)
     this.history = new TextHistory(
       options.selectHistory !== undefined,
-      options.openToolResultPages !== undefined || options.openActiveTurnWindow !== undefined,
+      options.openToolResultPages !== undefined || options.openActiveTurnWindow !== undefined ||
+        !!options.effectRecovery?.notice,
       options.inheritedTurns,
       options.completedContext,
     )

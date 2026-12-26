@@ -206,11 +206,17 @@ async function fixture(t, scenario) {
         { id: siblingId, name: mutation, argumentsPreview: '{"receipt":"sibling-must-not-run"}' },
       ],
     })
-    expect(requests[1].messages.some(m => m.content?.includes('An earlier tool call did not return a confirmed result.'))).toBe(true)
-    expect(requests[1].messages.filter(m => m.role === 'tool').map(m => [m.toolCallId, m.content])).toEqual([
-      [mutationId, expect.stringContaining(uncertain + ': ' + rawOutput)],
+    const warning = 'An earlier tool call did not return a confirmed result.'
+    const replies = requests[1].messages.filter(m => m.role === 'tool')
+    expect(requests[1].messages.filter(m => m.content?.includes(warning))).toEqual([replies[0]])
+    expect(replies.map(m => [m.toolCallId, m.content])).toEqual([
+      [mutationId, expect.stringContaining(uncertain + ': ')],
       [siblingId, expect.stringContaining('TOOL_CANCELLED_BEFORE_DISPATCH')],
     ])
+    const json = replies[0].content.slice(replies[0].content.indexOf('{'))
+    expect(JSON.parse(json)).toEqual({
+      ...JSON.parse(rawOutput), modelContext: { recovery: expect.stringContaining(warning) },
+    })
     expect(original.outputRef).toMatch(/^ro1\./)
     return { inputId, claim, ref: original.outputRef, started }
   }
