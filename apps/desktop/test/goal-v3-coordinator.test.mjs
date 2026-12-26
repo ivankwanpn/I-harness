@@ -1,5 +1,5 @@
 import { expect, it, vi, afterEach } from 'vitest'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
@@ -962,7 +962,14 @@ it('R11: human redirection during an automatic round is answered without a new o
       ? [n.record.fact.errorCode] : [])
     console.log('Steering a Goal', {status:view.goal.status, activation:view.activation,
       admitted:view.goal.roundsStarted, requests:f.packets.length, reported, calls})
-    expect(calls).toEqual(['TOOL_CANCELLED_BEFORE_DISPATCH', 'TOOL_EFFECT_UNRESOLVED'])
+    // Steering preempts the parked provider before it emits the stale
+    // call. Only the subsequent status-only request reaches the tool gate.
+    expect(calls).toEqual(['TOOL_EFFECT_UNRESOLVED'])
+    const facts = f.notices.flatMap(n => n.record?.fact.inputId === live.inputId ? [n.record.fact] : [])
+    expect(facts.flatMap(x => x.calls?.map(c => c.id) ?? [])).toEqual(['after-direction'])
+    expect(facts.filter(x => x.type === 'steer/applied').map(x => x.steerIds)).toEqual([['redirect']])
+    expect(facts.filter(x => x.type === 'turn/end').map(x => x.answer)).toEqual(['Progress reported.'])
+    expect(await readdir(f.workspace)).toEqual([])
     expect(reported).toBe(1)
     expect(view.activation).toBe('disarmed')
     expect(view.goal.roundsStarted).toBe(1)

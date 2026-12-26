@@ -354,6 +354,21 @@ it('desktop explicitly restricted to read tools: a program cannot call write too
   expect(f.facts.filter((fact) => fact.type === 'tool/approval')).toEqual([])
 }, 30000)
 
+// An approval question requires the host handler, but a denial leaves the
+// target untouched. Neither an unknown result nor a late settlement qualifies.
+function expectApprovalReceipts(calls, deniedIds) {
+  for (const call of calls) {
+    expect(call).toMatchObject({ dispatched: true, handlerInvoked: true, ignoredSettlement: false })
+    expect(call).not.toHaveProperty('outcomeUnknown')
+    if (deniedIds.includes(call.callId))
+      expect(call).toMatchObject({ started: false, notStarted: true, errorCode: 'TOOL_APPROVAL_DENIED' })
+    else {
+      expect(call.started).toBe(true)
+      expect(call).not.toHaveProperty('notStarted')
+    }
+  }
+}
+
 it('desktop explicit env: human enable + normal ask-changes cards guard every nested create/edit and never cache approval', async () => {
   const f = await hostFixture('neo-ptc-desktop-writes-', { writes: 'create_workspace_file,edit_workspace_file' })
   // Configuring the env does not turn PTC on: the human mode RPC is still required.
@@ -528,17 +543,16 @@ it('desktop explicit env: human enable + normal ask-changes cards guard every ne
       call.outcome.kind,
     ]),
   ).toEqual([
-    ['c1', 'create_workspace_file', 'write', 'settled', true, true, true, 'denied'],
+    ['c1', 'create_workspace_file', 'write', 'settled', true, true, false, 'denied'],
     ['c2', 'create_workspace_file', 'write', 'settled', true, true, true, 'success'],
     ['c3', 'read_file', 'read', 'settled', true, true, true, 'success'],
     ['c4', 'edit_workspace_file', 'write', 'settled', true, true, true, 'success'],
-    ['c5', 'edit_workspace_file', 'write', 'settled', true, true, true, 'denied'],
+    ['c5', 'edit_workspace_file', 'write', 'settled', true, true, false, 'denied'],
     ['c6', 'read_file', 'read', 'settled', true, true, true, 'success'],
   ])
   expect(record.calls[0].outcome).toEqual({ kind: 'denied' })
   expect(record.calls[4].outcome).toEqual({ kind: 'denied' })
-  for (const index of [0, 4])
-    expect(record.calls[index]).toMatchObject({ notStarted: true, errorCode: 'TOOL_APPROVAL_DENIED' })
+  expectApprovalReceipts(record.calls, ['c1', 'c5'])
   expect(record.calls[0].args).toEqual({ path: 'created.txt', content: 'first attempt' })
   expect(record.calls[4].args).toMatchObject({ oldText: 'EDITED', newText: 'SHOULD_NOT_HAPPEN' })
   expect(await readFile(f.file('created.txt'), 'utf8')).toBe('EDITED content\n')
@@ -685,9 +699,10 @@ it('desktop ask-all: concurrent nested read approvals are presented one at a tim
   expect(entries).toHaveLength(1)
   const nested = entries[0].result.calls.filter((call) => call.tool === 'read_file')
   expect(nested.map((call) => [call.callId, call.args.path, call.effect, call.status, call.dispatched, call.started])).toEqual([
-    ['c1', 'a.txt', 'read', 'settled', true, true],
+    ['c1', 'a.txt', 'read', 'settled', true, false],
     ['c2', 'b.txt', 'read', 'settled', true, true],
   ])
+  expectApprovalReceipts(nested, ['c1'])
   expect(nested[0].outcome).toEqual({ kind: 'denied' })
   expect(nested[1].outcome).toMatchObject({ kind: 'success', value: { path: 'b.txt', content: 'bravo\n' } })
   completed.reply({ text: 'Done.' })
@@ -786,9 +801,9 @@ it('desktop guarded writes: a human approval wait longer than the guest timeout 
   })
   expect(record.calls.map((call) => [call.callId, call.tool, call.status, call.dispatched, call.handlerInvoked, call.started, call.outcome.kind])).toEqual([
     ['c1', 'create_workspace_file', 'settled', true, true, true, 'success'],
-    ['c2', 'create_workspace_file', 'settled', true, true, true, 'denied'],
+    ['c2', 'create_workspace_file', 'settled', true, true, false, 'denied'],
   ])
-  expect(record.calls[1]).toMatchObject({ notStarted: true, errorCode: 'TOOL_APPROVAL_DENIED' })
+  expectApprovalReceipts(record.calls, ['c2'])
   await expect(readFile(f.file('approved.txt'), 'utf8')).resolves.toBe('approved by human\n')
   await expect(readFile(f.file('denied.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(readFile(f.file('target.txt'), 'utf8')).resolves.toBe('original\n')
