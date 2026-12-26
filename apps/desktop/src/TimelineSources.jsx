@@ -7,7 +7,9 @@ import { TurnChangeCard } from './TurnChanges.jsx'
 
 export function TurnIssue({ row }) {
   const partial = row.code === 'MODEL_TRUNCATED'
-  const heading = row.blockedBeforeModel ? '這一步未送至模型' : partial ? '回答未完成'
+  const heading = row.goalReplyMissing ? row.title
+    : row.blockedBeforeModel ? '這一步未送至模型'
+    : partial ? '回答未完成'
     : row.automaticGoal ? '目標未能繼續' : '回合未完成'
   const message = failureExplanation(row.code)
   return (
@@ -17,9 +19,10 @@ export function TurnIssue({ row }) {
         <strong>{heading}</strong>
       </header>
       {!row.automaticGoal && row.inputLabel && <span className="neo-issue-input">原訊息 · {row.inputLabel}</span>}
-      <p>{message ?? row.title}</p>
+      {!row.goalReplyMissing && <p>{message ?? row.title}</p>}
       <details>
         <summary>查看錯誤詳情</summary>
+        {row.goalReplyMissing && message && <span>{message}</span>}
         {row.code && <code>{row.code}</code>}
         {row.httpStatus && <code>HTTP {row.httpStatus}</code>}
         <span>

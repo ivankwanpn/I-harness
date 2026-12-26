@@ -4,6 +4,10 @@
 
 主機可透過 `openTextSession(journal, model, { queueSignal })` 指定停止領取新回合的訊號。關閉主機時先中止此訊號，再等正在處理的取消與寫入請求完成，最後呼叫 `session.close()`。訊號不會中止現有回合，也不會取消尚未開始的排隊訊息。若訊號在 `turn/start` 寫入期間抵達，而寫入者仍可確認沒有派送，會補記 `turn/stopped`。已開始且沒有可信終態的歷史不會自動重播。
 
+啟用 `yieldToSteering.sampling` 後，模型的 `signal` 屬於當次取樣，`turnSignal` 在同一回合維持不變。轉接器應使用前者取消目前的傳輸，後者識別續接資料和專案指示。轉接器取得完整回應、即將更新續接資料時通知 `onResponseComplete`。主機可在 `cancel(inputId, source)` 傳入停止原因。未帶 `stopSource` 的舊收據只證明已停止。
+
+主機可用 `closingReply` 指定當前回合已提交的終態結果。它只可用既有資料回答指定的無參數唯讀查詢或說明操作未派送。新工具不會藉此執行，發送最後回答前仍要重新核實 `authorizeEffect`。
+
 桌面透過 `authorizeEffect` 在派送前核對執行權。它可以撤銷尚未派送的操作，不能取代原有核准。`effectRecovery` 可登記待核對的效果，讓原回合讀取既有紀錄，先暫緩相依操作。未提供此介面的主機仍會在結果未知時保留原回合，等待主機處理。`yieldToSteering` 只允許已經登記的唯讀等候提前返回，新的使用者指示不會因此終止背景程序。
 
 以 `deferRestoredQueue` 開啟執行端可保留舊佇列。另送的新問題須有人類來源。同一目標由使用者明確接續時，也可在核實先前輪次及較新版次後優先進行。被動重播不能擁有派工權。詳見[前景工具恢復](../../docs/foreground-tool-deadlines.md)。

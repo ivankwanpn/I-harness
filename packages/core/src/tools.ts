@@ -82,11 +82,20 @@ export interface SessionOptions {
   }
   /** A host may revoke previously granted execution between approval and dispatch. */
   readonly authorizeEffect?: (inputId: string, kind: 'model' | 'tool', name?: string) => boolean | Promise<boolean>
+  /** An already committed result can finish the work before the reply.
+   * Only its argument-free, read-only snapshot can be returned locally.
+   * No further handler or approval is issued on behalf of this turn. */
+  readonly closingReply?: (inputId: string, start: number) => {
+    readonly request: number
+    readonly read: string
+    readonly content: string
+    readonly notice: string
+  } | undefined
   /** A fresh foreground question must not resume restored, unsent work. */
   readonly deferRestoredQueue?: boolean
   /** Prioritize a committed human direction over unissued calls. Only
    * named read-only observations may be interrupted after they start. */
-  readonly yieldToSteering?: { readonly waits: readonly string[] }
+  readonly yieldToSteering?: { readonly waits: readonly string[]; readonly sampling?: boolean }
   /** Retire the pending wake of a verified, already handled or report-only
    * host input, leaving its original admission on record. */
   readonly handledHostInput?: (input: import('./ports.ts').InputState) => boolean

@@ -3,6 +3,7 @@ import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { isPageableToolOutput } from '@ih-neo/history-context'
 import { makeCompletionMessageId } from '@ih-neo/teammates'
 import { programReceipts } from './ptc-receipts.mjs'
+import { programResultText } from './ptc-registry.mjs'
 import { explicitStopRequested } from './operator-stop.mjs'
 
 // A completion has a unique host ID per child turn. The same answer or file
@@ -36,20 +37,27 @@ function selected(value, match, depth = 0) {
 }
 
 function* readByModel(call, result, root, teamId) {
-  if (!call || result.errorCode || isPageableToolOutput(result.content)) return
+  if (!call || result.errorCode || result.outcomeUnknown) return
   const observer = (name) => name === 'wait_agent' || name === 'list_agents'
-  if (observer(call.name)) yield* reports(JSON.parse(result.content), root, teamId)
+  if (observer(call.name) && !isPageableToolOutput(result.content))
+    yield* reports(JSON.parse(result.content), root, teamId)
   if (call.name !== 'run_code') return
-  const run = JSON.parse(result.content)
-  if (run.status !== 'completed' || run.partial !== false || run.registry !== true || run.recording) return
+  const observations = programReceipts(call, result)?.filter(entry =>
+    observer(entry.call.name) && entry.effect === 'read' && !entry.result.errorCode)
+  if (!observations?.length) return
+  // Only this registry projection goes to the model. Even a large private
+  // roster can contribute one complete, individually inspected report.
+  const projected = programResultText(call, result)
+  if (!projected || isPageableToolOutput(projected)) return
+  const run = JSON.parse(projected)
+  if (run.status !== 'completed' || run.partial !== false || run.recording) return
   let value = run.value
   if (typeof value === 'string') {
     try { value = JSON.parse(value) } catch { return }
   }
   // Only a matching real observation AND its fully inspected value count.
   // An uninspected intermediate receipt stays private.
-  for (const entry of programReceipts(call, result) ?? []) {
-    if (!observer(entry.call.name) || entry.effect !== 'read' || entry.result.errorCode) continue
+  for (const entry of observations) {
     for (const item of reports(JSON.parse(entry.result.content), root, teamId)) {
       if (selected(value, candidate => {
         const view = report(candidate, root, teamId)

@@ -439,6 +439,12 @@ export interface ModelRequest extends ModelBody, Partial<typeof modelFormat> {
   /** Revalidate live authority after backoff, just before issuing the next one-based attempt. */
   readonly beforeRetry?: (nextAttempt: number) => void | false | Promise<void | false>
   readonly signal: AbortSignal
+  /** Stable owner for per-turn continuations when a model step can yield to new input.
+   * Cancel network and other work on signal, never on this identity alone. */
+  readonly turnSignal?: AbortSignal
+  /** The provider has finished this exchange. Its continuation must now
+   * settle, even if usage or presentation persistence is still pending. */
+  readonly onResponseComplete?: () => void
   /** Live, payload-free progress for this invocation. It cannot authorize a follow-up. */
   readonly onActivity?: (phase: ModelActivityPhase) => void
   /** Display-only text explicitly emitted by the provider. Never included in prompt history. */

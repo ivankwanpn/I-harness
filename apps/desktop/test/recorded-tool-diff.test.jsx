@@ -669,6 +669,21 @@ it('displays the recorded inner outcome instead of inferring execution from brok
   expect(data.rows.map(r => r.state)).toEqual(['disabled','failed','unknown','running'])
 })
 
+it('keeps a cancelled goal read undispatched even when its PTC handler had already started', async () => {
+  const program = programActivity(JSON.stringify({
+    registry: true, type: 'ptc/run', version: 1, status: 'cancelled', reason: 'cancelled',
+    calls: [
+      { tool: 'update_goal', started: true, outcome: { kind: 'success', value: { status: 'complete' } } },
+      { tool: 'get_goal', dispatched: true, handlerInvoked: true, started: true, notStarted: true,
+        outcome: { kind: 'abandoned' }, errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' },
+    ],
+  }))
+  const main = await render({ name: 'run_code', waitState: 'cancelled', envelope: { program } })
+  expect(main.querySelector('.neo-recorded-status').textContent).toContain('已取消')
+  const states = [...main.querySelectorAll('.neo-program-state')].map(node => node.textContent)
+  expect(states).toEqual(['已完成', '未派送'])
+})
+
 it('bounds long activity lists, preserving both ends and all failure counts', () => {
   const program = programActivity(JSON.stringify({
     registry: true, type: 'ptc/run', version: 1, status: 'failed', error: { message: 'stopped' },

@@ -384,6 +384,28 @@ function valueResult(value, errorCode) {
   }
 }
 
+// Only the host's own successful update can finish this automatic round.
+// A subsequent read uses the confirmed result, even if another goal has
+// since replaced it. The coordinator still authorizes each model request.
+export function goalClosingReply(input, ctx, action, output) {
+  const origin = input?.origin
+  if (origin?.kind !== 'goal' || input.start !== ctx.start || output.errorCode ||
+      (action !== 'complete' && action !== 'blocked')) return
+  let value
+  try { value = JSON.parse(output.content) } catch { return }
+  const { goal, activation } = value ?? {}
+  if (activation !== 'disarmed' || goal?.id !== origin.goalId || goal.revision !== origin.revision + 1 ||
+      goal.phase !== action || goal.roundsStarted !== origin.round) return
+  return {
+    inputId: ctx.inputId, start: ctx.start, request: ctx.request, read: 'get_goal', content: output.content,
+    notice: 'The current goal is already ' + action + '. No more operations will run in this turn. ' +
+      (action === 'complete'
+        ? 'Give the user the final result now, including what was verified and any limitations.'
+        : 'Tell the user the recorded blocker and what remains unfinished.') +
+      ' Use the confirmed result. Do not start another tool call.',
+  }
+}
+
 function parseCreateArgs(args) {
   if (!isRecord(args))
     return { error: toolError('GOAL_TOOL_INVALID_CREATE', 'create_goal requires an objective.') }

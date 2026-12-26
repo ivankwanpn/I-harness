@@ -80,13 +80,15 @@ export function createTeammatesTools(service, options = {}) {
   // Keep ordinary tool frames small even for a host with a large check catalog.
   // Only the caller asking for capabilities gets every ID. Never include argv.
   function preflight() {
-    if (!roles) return ''
-    const edit = roles.implementer.edit ? 'Only implementer can edit files.' : 'No child can edit files.'
+    if (!roles) return 'Confirm the available tools before assigning edits or checks. '
+    const edit = roles.implementer.edit ? 'Use implementer for focused file and test edits.' : 'No child can edit files.'
     const limits = edit + ' No child has general shell access. '
-    if (!offered.length) return limits + 'No checks configured. Report unrun and configure or reassign verification. '
+    if (!offered.length) return limits + 'No child checks are available. Even test_engineer can only assess the evidence. As lead, run needed verification yourself within your own permissions and approvals. Identify what you ran and mark remaining checks unrun. '
     const byRole = offered.map(([role, caps]) => role + ' ' + JSON.stringify(caps.checks)).join(', ')
-    return limits + 'Configured checks require approval. Snapshots exclude uncommitted changes. ' +
-      (byRole.length <= 800 ? byRole : 'Use list_agents({includeCapabilities:true}) for IDs and eligible roles.') + ' '
+    const snapshots = offered.some(([, caps]) => caps.checks.snapshot || caps.checks.snapshotCommands)
+    return limits + 'Assign execution only to roles listed for that ID. Each run requires approval. ' +
+      (snapshots ? 'Snapshot runs exclude uncommitted changes. ' : '') +
+      (byRole.length <= 800 ? byRole + '. ' : 'Use list_agents({includeCapabilities:true}) for IDs and eligible roles. ')
   }
 
   const subagent = {
@@ -95,8 +97,12 @@ export function createTeammatesTools(service, options = {}) {
     confirmEachCall: true,
     definition: {
       name: 'subagent',
-      description:
-        preflight() + 'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests)—reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables, and must flag truncated or inconclusive evidence as inconclusive/failed. implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits; implementers keep edits focused and test them. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification, and testers use those checks. Interim findings can arrive while the teammate is still working. Check its matching terminal receipt. MODEL_TRUNCATED is a truthful terminal failure. Verify the evidence and avoid duplicate reviewers. Supply a short/ description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
+      description: preflight() +
+        'Start a fresh teammate with a short description and an initial prompt. ' +
+        'A reviewer cannot run commands or tests. Ask for a bounded static review, a direct verdict and any missing evidence. ' +
+        'Static review and writing tests do not prove that tests ran. ' +
+        'This returns durable acceptance only, not completion. Interim findings can arrive before the matching terminal receipt. ' +
+        'Check wait_agent or list_agents. MODEL_TRUNCATED is a truthful terminal failure. Verify the evidence and avoid duplicate reviewers.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -104,7 +110,7 @@ export function createTeammatesTools(service, options = {}) {
             type: 'string',
             enum: [...CHILD_TEAMMATE_ROLES],
             description:
-              'architect/reviewer: read-only analysis or static review (no commands/tests); implementer: read/search plus workspace edits when edit is granted; test_engineer/diagnostician: read/search plus operator-configured checks only when the host offers that tool, otherwise read/search only.',
+              'Choose architect for design, reviewer for static review, implementer for implementation, test_engineer for independent verification or diagnostician for diagnosis. Only assign edits or check IDs offered to that role.',
           },
           description: { type: 'string', description: 'Short description of the teammate task.' },
           prompt: { type: 'string', description: 'Initial task prompt delivered to the fresh teammate.' },

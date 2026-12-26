@@ -23,7 +23,7 @@ const script = [
 
 // Real QuickJS, broker, core and evidence projection. Both journals and all
 // target operations stay in memory, so a fixture can count actual dispatches.
-async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult, attestTodo } = {}) {
+async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult, attestTodo, authorizeEffect } = {}) {
   const sessionId = 'test', birth = 'b'.repeat(64)
   const mutate = tool('mutate', 'write', mutation), observe = tool('observe', 'read')
   const independent = tool('independent', 'write')
@@ -47,7 +47,7 @@ async function run({ code = script, ask, effectRecovery, mutation, cancel, extra
       return requests.length === 1 ? { type: 'tools', calls: [outer] } : { type: 'end' }
     },
   }, {
-    tools: [mutate, observe, independent, ...extraTools], nestedToolCalls: true, effectRecovery, completedContext,
+    tools: [mutate, observe, independent, ...extraTools], nestedToolCalls: true, effectRecovery, completedContext, authorizeEffect,
     yieldToSteering: { waits: [] }, separateApprovalSignal: true,
     requestApproval: async call => {
       if (call.name !== 'mutate') return 'allow'
@@ -91,7 +91,7 @@ async function run({ code = script, ask, effectRecovery, mutation, cancel, extra
     sessionId, birth, fact, { calls: snapshot.calls, entries }, canonicalPtcRunRecord).calls
   const model = requests[1]?.messages.find(m => m.role === 'tool')
   return {
-    status, fact, partial, recorded: () => partial(snapshot.entries), committed,
+    status, fact, partial, recorded: () => partial(snapshot.entries), committed, requests: requests.length,
     targets: [mutate, observe, independent].map(t => t.execute.mock.calls.length),
     record: JSON.parse(fact.content), model: model && JSON.parse(model.content), saved: recovered.calls,
     projected: programReceipts(outer, fact).map(item => item.result),
@@ -108,9 +108,36 @@ it.each([
   expect(result.fact.errorCode).toBeUndefined()
   expect(result.model.value).toEqual([[errorCode === 'TOOL_APPROVAL_DENIED' ? 'denied' : 'tool-error', errorCode]])
   expect(result.saved[0]).toMatchObject({ status: 'not-started', change: 'none', outcome: 'denied', errorCode })
+  expect(result.record.calls[0]).toMatchObject({ dispatched: true, handlerInvoked: true, started: false, notStarted: true })
   for (const row of [result.model.calls[0], result.projected[0]]) {
     expect(row).toMatchObject({ errorCode, notStarted: true })
     expect(row.outcomeUnknown).toBeUndefined()
+  }
+})
+
+it('keeps the first receipt when ownership is lost before the second target dispatch', async () => {
+  const checked = []
+  const result = await run({
+    code: 'await tools.mutate({}); await tools.observe({})',
+    authorizeEffect(_id, kind, name) {
+      checked.push(name ?? kind)
+      return name !== 'observe'
+    },
+  })
+  expect(checked).toEqual(['model', 'run_code', 'mutate', 'observe'])
+  expect(result.requests).toBe(1)
+  expect(result.targets).toEqual([1, 0, 0])
+  expect(result.status).toBe('stopped')
+  expect(result.record).toMatchObject({ status: 'cancelled', partial: true, calls: [
+    { tool: 'mutate', handlerInvoked: true, started: true, outcome: { kind: 'success' } },
+    { tool: 'observe', dispatched: true, handlerInvoked: true, started: false, notStarted: true,
+      errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', outcome: { kind: 'abandoned', reason: 'cancelled' } },
+  ] })
+  expect(result.projected[1]).toMatchObject({ errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', notStarted: true })
+  for (const calls of [result.saved, result.recorded(), result.committed().calls]) {
+    expect(calls.map(step => step.status)).toEqual(['settled', 'not-started'])
+    expect(calls[0].outcome).toBe('success')
+    expect(calls[1].errorCode).toBe('TOOL_CANCELLED_BEFORE_DISPATCH')
   }
 })
 
@@ -118,6 +145,7 @@ it.each(['stop', 'withdraw'])('does not dispatch a late grant after %s during ne
   const result = await run({ cancel })
   expect(result.targets).toEqual([0, 0, 0])
   expect(result.status).toBe(cancel === 'stop' ? 'stopped' : 'completed')
+  expect(result.record.calls[0]).toMatchObject({ handlerInvoked: true, started: false, notStarted: true })
   expect(result.saved[0]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' })
   expect(result.projected[0]).toMatchObject({ errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', notStarted: true })
 })
@@ -146,6 +174,8 @@ it('checks overlapping effects while allowing inspection and unrelated work in t
   expect(result.targets).toEqual([1, 1, 1])
   expect(result.fact.errorCode).toBe('TOOL_EXECUTION_OUTCOME_UNKNOWN')
   expect(result.projected[0]).toMatchObject({ errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN', outcomeUnknown: true })
+  expect(result.record.calls[0]).toMatchObject({ handlerInvoked: true, started: true, outcomeUnknown: true })
+  expect(result.record.calls[0]).not.toHaveProperty('notStarted')
   expect(result.model.value).toEqual([['tool-error', 'TOOL_EXECUTION_OUTCOME_UNKNOWN'], ['tool-error', 'TOOL_EFFECT_UNRESOLVED']])
   expect(result.model.calls[3]).toMatchObject({ status: 'error', errorCode: 'TOOL_EFFECT_UNRESOLVED', notStarted: true })
   expect(result.saved[3]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_EFFECT_UNRESOLVED' })
@@ -171,7 +201,14 @@ it('keeps a legacy invoker rejection uncertain and records a guarded write witho
   })
   expect(calls).toEqual(['mutate', 'observe'])
   expect(result.outcomeUnknown).toBe(true)
-  expect(JSON.parse(result.content).value[0]).toEqual(['tool-error', 'TOOL_EXECUTION_OUTCOME_UNKNOWN'])
+  const record = JSON.parse(result.content)
+  expect(record.value[0]).toEqual(['tool-error', 'TOOL_EXECUTION_OUTCOME_UNKNOWN'])
+  expect(record.calls[0]).toMatchObject({ handlerInvoked: true, started: null, outcomeUnknown: true })
+  expect(record.calls[0]).not.toHaveProperty('notStarted')
+  expect(record.calls[1]).toMatchObject({ handlerInvoked: true, started: true })
+  expect(record.calls[2]).toMatchObject({ handlerInvoked: true, started: false, notStarted: true })
+  const { registry, ...journal } = record
+  expect(canonicalPtcRunRecord(journal)).toEqual(journal)
   expect(receipts[0].status).toBe('unknown')
   expect(receipts[2]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_EFFECT_UNRESOLVED' })
 })
@@ -181,6 +218,43 @@ it('does not let a denial-shaped diagnostic override an explicit unknown effect'
   const output = { errorCode: 'COMMAND_SPAWN_FAILED', content: '{"status":"spawn-failed"}' }
   expect(callReceipt(request, output).status).toBe('not-started')
   expect(callReceipt(request, { ...output, outcomeUnknown: true }).status).toBe('unknown')
+})
+
+it('never projects an unconfirmed legacy read as a known non-start from its error code', async () => {
+  const { tool: program } = createPtcRunCodeTool({
+    config, createRuntime: await loadPtcQuickJsRuntime(), tools: [], hasDeferred: false,
+    bindings: [tool('observe', 'read')],
+  })
+  const code = 'await tools.observe({})'
+  const output = await program.execute({ code }, {
+    signal: new AbortController().signal,
+    async invokeNestedTool() {
+      return { content: 'No receipt', errorCode: 'TOOL_UNAVAILABLE', outcomeUnknown: true }
+    },
+  })
+  const [step] = JSON.parse(output.content).calls
+  expect(step).toMatchObject({ handlerInvoked: true, started: null })
+  expect(step).not.toHaveProperty('notStarted')
+  const call = { id: 'outer', name: 'run_code', argumentsJson: JSON.stringify({ code }) }
+  const [{ result }] = programReceipts(call, { ...output, callId: call.id })
+  expect(result).toMatchObject({ errorCode: 'TOOL_UNAVAILABLE', outcomeUnknown: true })
+  expect(result).not.toHaveProperty('notStarted')
+})
+
+it('retains a confirmed spawn failure even after dispatch to the command wrapper and lets the model respond', async () => {
+  const command = tool('run_command', 'execute', async () => ({
+    errorCode: 'COMMAND_SPAWN_FAILED', content: '{"status":"spawn-failed"}',
+  }))
+  const result = await run({ code: 'await tools.run_command({})', extraTools: [command] })
+  expect(command.execute).toHaveBeenCalledOnce()
+  expect(result.status).toBe('completed')
+  expect(result.requests).toBe(2)
+  expect(result.fact.errorCode).toBe('PTC_RUN_FAILED')
+  expect(result.record.calls[0]).toMatchObject({
+    handlerInvoked: true, dispatched: true, started: false, notStarted: true, errorCode: 'COMMAND_SPAWN_FAILED',
+  })
+  expect(result.model.calls[0]).toMatchObject({ status: 'error', notStarted: true, errorCode: 'COMMAND_SPAWN_FAILED' })
+  expect(result.committed().calls[0]).toMatchObject({ status: 'not-started', change: 'none' })
 })
 
 it.each(['todo_write', 'update_todos'])('trusts only the issuing host for the historical %s scope', async name => {

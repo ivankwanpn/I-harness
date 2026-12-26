@@ -17,10 +17,11 @@ import {
   recordToolFact,
   scanProviderControlMarkup,
   summarizeRequestBody,
+  teamToolCallCaps,
 } from './live-deepseek-workflows.mjs'
 
 describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
-  it('bounds samples and keeps the turn tool-call cap default at 24', () => {
+  it('bounds samples and keeps the root tool-call cap default at 24', () => {
     const options = parseArgs([])
     expect(options).toMatchObject({
       flow: 'all',
@@ -50,6 +51,16 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       maxOutputTokens: 16384,
     })
     expect(() => parseArgs(['--flow', 'invalid'])).toThrow(/expects all, todo, tool-loop, goal, ptc, team, or check/)
+  })
+
+  it('records the root tool-call cap separately from the output token limit shared with children', () => {
+    const options = parseArgs(['--flow', 'team', '--max-tool-calls', '2', '--max-output-tokens', '16384'])
+    expect(teamToolCallCaps(options)).toMatchObject({
+      rootMaxToolCalls: 2,
+      childMaxToolCalls: null,
+      rootMaxOutputTokens: 16384,
+      childMaxOutputTokens: 16384,
+    })
   })
 
   it('records only sanitized request metadata and never header values', () => {

@@ -11,6 +11,7 @@ import type {
   TurnFact,
 } from './ports.ts'
 import { allowsMissingToolApproval, copyCalls, isApprovalPolicy, validCode, type SessionOptions, type ToolCall } from './tools.ts'
+import { turnStopSources } from './ports.ts'
 import { inputImages, sameImages, toolOutputImages } from './images.ts'
 import { inputReferences, referencedMessage, sameReferences } from './references.ts'
 import {
@@ -368,6 +369,11 @@ export function copyFact(value: unknown): TurnFact {
           ...('outcomeUnknown' in value && { outcomeUnknown: true as const }),
           ...(images && { images }),
         })
+      }
+      if (type === 'turn/stopped' && 'stopSource' in value) {
+        const stopSource = turnStopSources.find(v => v === value.stopSource)
+        if (!stopSource) return bad()
+        return owned(value, { type, inputId, start, stopSource })
       }
       if (type === 'turn/stopped' || type === 'turn/interrupted')
         return owned(value, { type, inputId, start })

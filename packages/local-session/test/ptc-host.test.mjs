@@ -330,6 +330,8 @@ it('bounds an infinite guest loop with a structured timeout result and keeps the
       calls: [],
       scriptDigest: 'sha256:' + createHash('sha256').update('while (true) {}').digest('hex'),
     })
+    expect(requests).toHaveLength(2)
+    expect(toolMessages(requests[1]).at(-1).content).toBe(resultFact.content)
     const followRequests = []
     const follow = followupModel(followRequests)
     await run.submit('loop-followup', 'Still usable?', follow, true)
@@ -541,6 +543,8 @@ it('returns syntax, runtime, stack and memory failures as structured model resul
       expect((await run.session.settled(`error-${name}-input`)).status).toBe('completed')
       const resultFact = toolFacts(run).find((fact) => fact.type === 'tool/result')
       expect(resultFact.errorCode, name).toBe('PTC_RUN_FAILED')
+      expect(requests, name).toHaveLength(2)
+      expect(toolMessages(requests[1]).at(-1).content, name).toBe(resultFact.content)
       const record = readRecordedPtcRun(resultFact.content)
       expect(record).toMatchObject({ status: 'failed', error: { code: expectedCode }, partial: false })
       expect(record.error.message.length).toBeGreaterThan(0)
@@ -1624,7 +1628,7 @@ it('cancels a write awaiting per-call approval, keeps partial truth, and ignores
       })
       expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.handlerInvoked, entry.started, entry.outcome.kind, entry.outcome.dispatched, entry.outcome.reason])).toEqual([
         ['read_file', 'settled', true, true, true, 'success', undefined, undefined],
-        ['edit_workspace_file', 'abandoned', true, true, true, 'abandoned', true, 'cancelled'],
+        ['edit_workspace_file', 'abandoned', true, true, false, 'abandoned', true, 'cancelled'],
       ])
       expect(record.calls[0].outcome.kind).toBe('success')
       const beforeLate = run.session.eventsAfter(0).length
@@ -2111,6 +2115,41 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
   expect(cancelRecord).toBeTruthy()
 }, 30000)
 
+it('replays pre-dispatch cancellations from older journals without changing their bytes or accepting new contradictions', async () => {
+  const { root, folder, home } = await setup('old-dispatch')
+  const ws = await localWorkspace(folder, { home })
+  onTestFinished(() => ws.close())
+  const sessionId = 'historical', birth = 'a'.repeat(64)
+  const journalRoot = path.join(root, 'evidence')
+  const metadata = { sessionId, inputId: 'input', start: 1, request: 2, callId: 'outer',
+    descriptorDigest: 'sha256:' + '2'.repeat(64), tools: ['get_goal'] }
+  const legacy = {
+    type: 'ptc/run', version: 1, runId: 'old', scriptDigest: 'sha256:' + '1'.repeat(64), scriptBytes: 42,
+    status: 'cancelled', reason: 'cancelled', partial: true, calls: [{
+      callId: 'c2', tool: 'get_goal', args: {}, effect: 'read', concurrencySafe: true,
+      status: 'abandoned', dispatched: true, handlerInvoked: true, started: true, ignoredSettlement: false,
+      outcome: { kind: 'abandoned', dispatched: true, reason: 'cancelled' },
+      notStarted: true, errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
+    }],
+  }
+  const binding = { ...metadata, birth, runId: legacy.runId, scriptDigest: legacy.scriptDigest, scriptBytes: 42 }
+  const raw = featureJournal(ws.storage, journalRoot, birth, { kind: PTC_RUN_JOURNAL_KIND, schema: 1, sessionId, birth })
+  await raw.append(0, { version: 1, kind: 'ih-neo/ptc-run', result: legacy, binding })
+  const file = (await filesUnder(journalRoot)).find(name => name.endsWith('.jsonl'))
+  const bytes = await readFile(file, 'utf8')
+  const reopen = () => createPtcRunJournal(ws.storage, journalRoot, sessionId, birth, ws.assertWorkspace)
+  expect(await reopen().replay('old')).toEqual(legacy)
+  await reopen().append(legacy, metadata)
+  const fresh = { ...legacy, runId: 'new' }
+  await expect(reopen().append(fresh, metadata)).rejects.toMatchObject({ code: 'PTC_RUN_JOURNAL_INVALID' })
+  expect(await readFile(file, 'utf8')).toBe(bytes)
+  const corrected = { ...fresh, calls: [{ ...legacy.calls[0], started: false }] }
+  await reopen().append(corrected, { ...metadata, request: 3 })
+  expect(await reopen().replay('new')).toEqual(corrected)
+  expect(await reopen().replay('old')).toEqual(legacy)
+  expect((await readFile(file, 'utf8')).startsWith(bytes)).toBe(true)
+})
+
 it('enforces idempotent exact append, conflict rejection and fail-closed tamper/identity checks in the run journal', async () => {
   const { root, folder, home } = await setup('f3-journal')
   const ws = await localWorkspace(folder, { home })
@@ -2183,6 +2222,8 @@ it('enforces idempotent exact append, conflict rejection and fail-closed tamper/
     [record({ runId: 'run-invalid' }), { ...metadata, sessionId: 'other-session' }],
     [{ ...record({ runId: 'run-invalid' }), extra: true }, metadata],
     [{ ...record({ runId: 'run-invalid' }), calls: [{ ...record().calls[0], handlerInvoked: false, started: true }] }, metadata],
+    [{ ...record({ runId: 'run-invalid' }), calls: [{ ...record().calls[0], started: false }] }, metadata],
+    [{ ...record({ runId: 'run-invalid' }), calls: [{ ...record().calls[0], started: null }] }, metadata],
     [{ ...record({ runId: 'run-invalid' }), calls: [{ ...record().calls[0], outcome: { kind: 'denied', extra: true } }] }, metadata],
     [{ ...record({ runId: 'run-invalid' }), status: 'failed', error: { code: 'bad', message: 'x' } }, metadata],
     [record({ runId: 'run-invalid', calls: [{ ...record().calls[0], outcome: { kind: 'success', value: { n: Infinity } } }] }), metadata],

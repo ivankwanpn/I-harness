@@ -2,7 +2,6 @@ import { occupiesTeammateSlot, pendingMessages, planTeammates } from '@ih-neo/te
 import {
   createTeammateActorHost,
   normalizeTeammateMaxOutputTokens,
-  normalizeTeammateMaxToolCalls,
   summarizeTeammateTurn,
 } from './teammates-actor-host.mjs'
 import { isTeamCompletion } from './teammates-delivery.mjs'
@@ -28,8 +27,9 @@ export const TEAMMATES_POLICY_PROMPT = [
   'When the host mounts the shared task board, every live member can create, read and manage assigned tasks through team_task_create, team_task_list, team_task_get and team_task_update. Only the Lead can reassign. Task changes never wake an idle teammate.',
   'For multi-step teamwork, check team_task_list first and reuse existing work. Track each assignment on the shared board with a short title, dependencies and affected paths. Give the teammate its task ID and ask it to claim the task, then complete it after verification. Use the current task revision for updates. If blocked or rejected, inspect the current task before retrying. Do not create duplicate tasks or repeat an unchanged rejected call.',
   'Choose independent assignments only when useful. Check list_agents first. State the goal, allowed files and acceptance criteria. Reuse a worker via send_message for a follow-up or retest. Continue independent work while waiting. Have a separate reviewer check major changes.',
-  'Role guidance: architect and reviewer are read-only (read/search); reviewer does static review and cannot run commands or tests. implementer has read/search and can edit workspace files when edit is granted; prefer an implementer for actual workspace edits. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks, and only when the host offers that check tool; if no check tool is offered they have read/search only. When executable checks are available, use test_engineer for executable verification. Never ask a teammate to bypass approvals or grants.',
-  'Keep work concise and finish when required edits and available verification/review evidence are reasonably gathered. Multiple teammates may share a role. list_agents shows the active child limit. Use send_message to continue existing work. Reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables; if a report was truncated or evidence is incomplete, say the report is inconclusive or failed. Implementers write product code and tests. Check the subagent tool for live permissions. Only check receipts count as execution evidence. If none are offered or execution is denied, mark verification unrun and configure or reassign it. Task completion alone is not a pass.',
+  'Check subagent or list_agents({includeCapabilities:true}) for current role permissions. Architect and reviewer are read-only. A reviewer does static review and cannot run commands or tests. When editing is granted, prefer an implementer for actual workspace edits and writing tests. Assign execution only to a role offering the required check ID. Prefer test_engineer for independent verification when eligible. Never ask a teammate to bypass approvals or grants.',
+  'If no teammate offers a needed check, run it as lead only within your own permissions and approvals. Respect any denial. Distinguish checks you ran from teammate checks. Report the actual execution receipts and mark any unrun checks with the reason. Static review, writing a test or completing a task never proves that a test passed.',
+  'Keep work concise and finish when required edits and available verification and review evidence are reasonably gathered. Multiple teammates may share a role. list_agents shows the active child limit. Use send_message to continue existing work. Reviewers do bounded static review and return a direct verdict. If a report was truncated or evidence is incomplete, say the report is inconclusive or failed.',
   'Check the matching turn receipt in wait_agent, list_agents or a completion message before treating work as finished. A failed turn such as MODEL_TRUNCATED is a truthful terminal result, not a missing result or a hang. Do not assume an idle teammate means its result was lost: inspect list_agents (status, lastReceipt, failureCode) and delivered messages. Avoid duplicate reviewers and do not retry a deterministic failed reviewer indefinitely; at most one targeted retry only for a concrete fixable cause or capacity issue, otherwise preserve the failure as a limitation and finalize with the verified evidence.',
 ].join(' ')
 
@@ -213,7 +213,6 @@ function rejectedError(result) {
  */
 export async function createTeammatesService(options) {
   if (!isRecord(options)) throw new TypeError('createTeammatesService requires an options object.')
-  const toolCallLimit = normalizeTeammateMaxToolCalls(options.maxToolCalls)
   const outputTokenLimit = normalizeTeammateMaxOutputTokens(options.maxOutputTokens)
   const {
     workspace,
@@ -533,7 +532,6 @@ export async function createTeammatesService(options) {
     workspace,
     root: { sessionId: root.sessionId, birth: root.birth },
     config,
-    maxToolCalls: toolCallLimit,
     maxOutputTokens: outputTokenLimit,
     modelFactory,
     reportFact,
@@ -1059,7 +1057,6 @@ export async function createTeammatesService(options) {
     waitAgent,
     inspect,
     operatorResolveQuarantine,
-    maxToolCalls: toolCallLimit,
     maxOutputTokens: outputTokenLimit,
     taskBoard: taskBoard ?? null,
     boardTools,

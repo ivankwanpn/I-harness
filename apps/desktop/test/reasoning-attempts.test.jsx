@@ -38,6 +38,15 @@ const completedRow = {
   title: expect.not.stringMatching(/未完成|已停止/),
 }
 
+it('distinguishes a redirected model step from stopping the entire turn', () => {
+  const status = stream => reasoningRows(timeline(true), new Map([
+    ['old', { ...failed, status: 'stopped', stream }],
+  ])).find(r => r.id === firstId)?.title
+  expect(status({ redirected: true })).toBe('思考過程（已轉入新引導）')
+  expect(status({ stopSource: 'operator' })).toBe('思考過程（已停止）')
+  expect(status()).toBe('思考過程（已停止）')
+})
+
 it('keeps distinct, stable disclosure IDs in request order between the tool and the answer', () => {
   const streaming = { ...retry, status: 'streaming', text: 'After' }
   const live = reasoningRows(

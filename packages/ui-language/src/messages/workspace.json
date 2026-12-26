@@ -95,6 +95,7 @@
   "沒有符合的模型。": ["没有匹配的模型。", "No matching models."],
   "尚未設定可用模型。請到 IH 的供應商設定新增。": ["尚未配置可用模型。请在 IH 的提供商设置中添加模型。", "No models are configured yet. Add one in IH’s provider settings."],
   "思考過程（已停止）": ["思考过程（已停止）", "Reasoning (stopped)"],
+  "思考過程（已轉入新引導）": ["思考过程（已转入新引导）", "Reasoning (redirected)"],
   "思考過程（未完成）": ["思考过程（未完成）", "Reasoning (incomplete)"],
   "思考過程（縮短上下文後）": ["思考过程（压缩上下文后）", "Reasoning (after context compaction)"],
   "思考過程": ["思考过程", "Reasoning"],

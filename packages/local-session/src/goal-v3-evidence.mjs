@@ -49,8 +49,8 @@ async function separateCompletion(history, source, ctx) {
   const batch = history.entryAt(ctx.request)?.record.fact
   if (batch?.type !== 'tool/request' || batch.inputId !== ctx.inputId || batch.start !== ctx.start) return false
   if (!ctx.nestedCall) {
-    const last = batch.calls.at(-1)
-    return last.name === 'update_goal' && last.id === ctx.callId
+    const index = batch.calls.findIndex(c => c.name === 'update_goal' && c.id === ctx.callId)
+    return index >= 0 && batch.calls.slice(index + 1).every(c => c.name === 'get_goal')
   }
   // During a program its outer result has not committed. Do not overlook
   // a check, an assignment or a write already attempted in that program.

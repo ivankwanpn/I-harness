@@ -187,7 +187,10 @@ export function projectGuidance({
     }
   }
   function stateFor(req) {
-    let state = turns.get(req.signal)
+    // A redirected sample changes transport, never the owner of the
+    // instruction prefix or its per-file guidance.
+    const owner = req.turnSignal ?? req.signal
+    let state = turns.get(owner)
     if (state && state.id === req.inputId && state.start === req.start) return state
     const allowed = limit > 0 && req.approval !== 'ask-all' && req.purpose !== 'aside'
     state = {
@@ -200,14 +203,14 @@ export function projectGuidance({
       sent: new WeakMap(),
       pinned: false,
     }
-    turns.set(req.signal, state)
+    turns.set(owner, state)
     if (allowed || (withUserInstructions && limit > 0 && req.purpose !== 'aside')) {
       // Only the initial projection reads user settings. File tool results,
       // history, and child payloads must never acquire a copy of them.
       state.root = (async () => {
         req.signal.throwIfAborted()
         state.userLocation = await withUserInstructions?.location?.()
-        const project = allowed ? await discover([], req.signal, true) : { kind, files: [] }
+        const project = allowed ? await discover([], req.signal, true, undefined, owner) : { kind, files: [] }
         const chain = withUserInstructions
           ? await withUserInstructions(project, limit, req.signal, state.userLocation)
           : project

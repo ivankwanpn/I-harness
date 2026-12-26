@@ -27,7 +27,7 @@ import {
 } from './prepare-step.ts'
 import { BatchObserver, composeResultContext, type StagedPolicy } from './tool-batch.ts'
 import { mayOverlapTool, OrderedSettlements } from './tool-parallel.ts'
-import { modelActivityPhases, TurnError, type ModelActivityPhase } from './ports.ts'
+import { modelActivityPhases, turnStopSources, TurnError, type TurnStopSource, type ModelActivityPhase } from './ports.ts'
 import {
   copyCalls,
   isApprovalPolicy,
@@ -118,6 +118,10 @@ type Flight = {
   done: Promise<void>
   liveAdmission: boolean
   stopping?: boolean
+  stopSource?: TurnStopSource
+  interruptSample?: (steerId: string) => void
+  redirectingTo?: string
+  toolsBound?: boolean
   pendingApproval?: AbortController
   pendingNestedApprovals?: Set<AbortController>
   authorizing: number
@@ -158,6 +162,14 @@ type Flight = {
   }[]
 }
 
+function abortTurn(flight: Flight, source?: TurnStopSource) {
+  if (flight.controller.signal.aborted) return
+  flight.stopSource ??= source
+  flight.controller.abort(flight.stopSource
+    ? Object.assign(new DOMException('Turn stopped', 'AbortError'), { stopSource: flight.stopSource })
+    : undefined)
+}
+
 export interface TextSession {
   readonly unconfirmedTurn: string | undefined
   readonly queueDormant: boolean
@@ -185,7 +197,7 @@ export interface TextSession {
   subscribe(listener: Listener): () => void
   submit(inputId: string, text: string, options?: AdmissionOptions): Promise<InputState>
   settled(inputId: string): Promise<InputState>
-  cancel(inputId: string): Promise<InputState>
+  cancel(inputId: string, source?: TurnStopSource): Promise<InputState>
   /** Explicitly close an orphaned claim locally, preserving its unknown provider outcome. */
   acknowledgeInterruption(
     inputId: string,
@@ -260,6 +272,7 @@ class Session implements TextSession {
   private readonly claimApproval: SessionOptions['claimApproval']
   private readonly effectRecovery: SessionOptions['effectRecovery']
   private readonly authorizeEffect: SessionOptions['authorizeEffect']
+  private readonly closingReply: SessionOptions['closingReply']
   private readonly handledHostInput: SessionOptions['handledHostInput']
   private readonly inlineHostInputs: SessionOptions['inlineHostInputs']
   private readonly requestApproval: SessionOptions['requestApproval']
@@ -289,6 +302,7 @@ class Session implements TextSession {
   private readonly deferRestoredQueue: boolean
   private deferredThrough?: number
   private readonly steeringWaits?: ReadonlySet<string>
+  private readonly yieldSampling: boolean
   private readonly queueSignal?: AbortSignal
   private readonly freshAdmissions = new Map<string, { model?: TextModel; allowLiveTools: boolean }>()
   private claiming?: string
@@ -297,6 +311,7 @@ class Session implements TextSession {
   constructor(journal: TurnJournal, model: TextModel | undefined, options: SessionOptions) {
     this.queueSignal = options.queueSignal
     this.deferRestoredQueue = options.deferRestoredQueue === true
+    this.yieldSampling = options.yieldToSteering?.sampling === true
     if (options.yieldToSteering) this.steeringWaits = new Set(options.yieldToSteering.waits)
     this.history = new TextHistory(
       options.selectHistory !== undefined,
@@ -312,6 +327,7 @@ class Session implements TextSession {
     this.claimApproval = options.claimApproval
     this.effectRecovery = options.effectRecovery
     this.authorizeEffect = options.authorizeEffect
+    this.closingReply = options.closingReply
     this.handledHostInput = options.handledHostInput
     this.inlineHostInputs = options.inlineHostInputs
     if (this.handledHostInput !== undefined && typeof this.handledHostInput !== 'function')
@@ -742,6 +758,7 @@ class Session implements TextSession {
         ...(origin && { origin }),
       })
       if (origin?.kind === 'human' && this.steeringWaits) {
+        target.interruptSample?.(steerId)
         for (const waiter of target.waiting ?? []) waiter.abort()
         if (target.pendingApproval || target.pendingNestedApprovals?.size || target.authorizing)
           target.redirectedBatch = this.history.nextTool()?.request
@@ -759,7 +776,8 @@ class Session implements TextSession {
       if (!known) throw this.problem('UNKNOWN_STEER')
       const { inputId, start } = known
       if (known.status === 'cancelled' || known.status === 'unapplied') return known
-      if (known.status === 'applied') throw this.problem('STEER_ALREADY_APPLIED', inputId)
+      if (known.status === 'applied' || this.flight?.redirectingTo === steerId)
+        throw this.problem('STEER_ALREADY_APPLIED', inputId)
       if (this.flight?.id !== inputId || this.flight.start !== start || this.flight.controller.signal.aborted)
         throw this.problem('STEER_TARGET_CLOSED', inputId)
       await this.commit({ type: 'steer/cancelled', inputId, start, steerId })
@@ -930,9 +948,13 @@ class Session implements TextSession {
     })
   }
 
-  async cancel(inputId: string): Promise<InputState> {
+  async cancel(inputId: string, source?: TurnStopSource): Promise<InputState> {
+    if (source !== undefined && !turnStopSources.includes(source)) throw this.problem('INVALID_STOP_SOURCE', inputId)
     // A synchronous decision-receipt listener may stop the turn before the handler is issued.
-    if (this.flight && this.flight.id === inputId) this.flight.stopping = true
+    if (this.flight && this.flight.id === inputId) {
+      this.flight.stopping = true
+      if (!this.flight.controller.signal.aborted) this.flight.stopSource ??= source
+    }
     const flight = await this.serial(async () => {
       this.assertAvailable()
       const input = this.history.input(inputId)
@@ -941,7 +963,7 @@ class Session implements TextSession {
       if (input.status !== 'started') return undefined
       const current = this.flight
       if (current?.id !== inputId) throw this.problem('TURN_OUTCOME_UNKNOWN', inputId)
-      current.controller.abort()
+      abortTurn(current, source)
       return current
     })
     // The terminal commit goes through the same mailbox. Join outside it.
@@ -1286,10 +1308,16 @@ class Session implements TextSession {
     const step = flight.effectRevision
     const limit = flight.tools.limit
     const toolBudgetExhausted = limit !== undefined && flight.toolCount >= limit
+    const closing = this.closingReply?.(id, start)
+    // A model can still request a readback after the closing receipt. Once
+    // answered, ask for text only. A rejected tool must not loop forever.
+    const textOnly = closing !== undefined && (flight.sampledThrough ?? 0) >= closing.request
+    const sample = this.yieldSampling ? new AbortController() : undefined
+    const signal = sample ? AbortSignal.any([controller.signal, sample.signal]) : controller.signal
     const chunks: string[] = []
     let accepting = true
     const live = () =>
-      accepting && !this.closed && !this.fault && !controller.signal.aborted && this.flight === flight
+      accepting && !this.closed && !this.fault && !signal.aborted && this.flight === flight
     let lastPhase: ModelActivityPhase | undefined
     let produced = false
     const onActivity = (phase: ModelActivityPhase) => {
@@ -1302,7 +1330,10 @@ class Session implements TextSession {
     let failure: TurnError | undefined
     try {
       const first = !flight.historyPlanned
-      if (first) {
+      // An instruction can replace a prepared request before its first
+      // dispatch. Bind tools once even if history selection must be redone.
+      if (!flight.toolsBound) {
+        flight.toolsBound = true
         const policy = this.openToolBatchPolicy?.({
           sessionId: this.journal.sessionId,
           inputId: id,
@@ -1361,7 +1392,7 @@ class Session implements TextSession {
         } else flight.model = this.model!
       }
       const selectedCapability = this.modelExtension?.capability
-      if (!this.toolEntry && first && selectedCapability !== undefined && flight.discovery && typeof flight.discovery.nativeCandidates === 'function') {
+      if (!this.toolEntry && first && !flight.extension && selectedCapability !== undefined && flight.discovery && typeof flight.discovery.nativeCandidates === 'function') {
         const port = flight.model?.extensions?.find((candidate) => candidate.capability === selectedCapability)
         if (!port) {
           // Host opt-in without a matching adapter-published port is inert; the
@@ -1454,7 +1485,7 @@ class Session implements TextSession {
         const epoch = view?.wireEpoch ?? flight.firstRetryEpoch
         const continuation = override?.reading.mode === 'detached' ? undefined : flight.continuation
         const approval = this.history.approval
-        let tools = toolBudgetExhausted
+        let tools = toolBudgetExhausted || textOnly
           ? []
           : h.tools.offered(flight.liveAdmission, approval?.policy, flight.restrictConfirmedTools)
         const discovery = flight.discovery
@@ -1487,7 +1518,15 @@ class Session implements TextSession {
           inputId: id,
           start,
           step,
-          signal: controller.signal,
+          signal,
+          ...(sample && {
+            turnSignal: controller.signal,
+            onResponseComplete: () => {
+              // The adapter now owns a complete response. A later steer
+              // can skip unissued tools, but must retain its continuation.
+              if (live()) flight.interruptSample = undefined
+            },
+          }),
           onActivity,
           onReasoningText: (text) => {
             if (live() && typeof text === 'string' && text.length) produced = true
@@ -1688,6 +1727,13 @@ class Session implements TextSession {
         controller.signal.throwIfAborted()
         flight.providerStarted = true
         flight.issuedApprovalRevision = this.history.approval!.revision
+        // A partial model request has not dispatched any local tool. Drain
+        // its transport and usage first. Keep the turn and prior receipts.
+        if (sample && !flight.extension) flight.interruptSample = steerId => {
+          if (!live() || chunks.length || flight.stopping || lastPhase === 'retry-wait') return
+          flight.redirectingTo = steerId
+          sample.abort()
+        }
         return c.generate((text) => {
           if (!live()) return
           if (typeof text !== 'string')
@@ -1753,6 +1799,8 @@ class Session implements TextSession {
         if (ready && this.authorizeEffect) await this.authorized(flight, 'model')
         const dispatch = await this.serial(() => {
           this.checkDispatch(flight)
+          if (sample && this.humanSteerPending())
+            return { redirected: true as const }
           if (retry && produced) throw retry.cause
           if (approval !== this.history.approval || restricted !== flight.restrictConfirmedTools) return
           if (blocked) throw blocked
@@ -1764,9 +1812,13 @@ class Session implements TextSession {
           discarded += ready?.preparations ?? blocked?.preparations ?? 0
           continue
         }
+        if ('redirected' in dispatch) return this.beforeModel(flight)
         issued = dispatch.candidate
         try {
           result = await dispatch.reply
+          // A provider may resolve normally while draining an aborted stream.
+          // Its stale tools, limits and continuation do not own this step.
+          signal.throwIfAborted()
           break
         } catch (cause) {
           if (
@@ -1792,23 +1844,18 @@ class Session implements TextSession {
             code: 'MODEL_INVALID_TOOL_CALL',
           })
         }
-        if (limit !== undefined && calls.length > limit - flight.toolCount) {
-          failure = this.problem('TOOL_CALL_LIMIT', id)
-        } else {
-          if (limit !== undefined) flight.toolCount += calls.length
-          flight.sampledThrough = step
-          flight.continuation = result.continuation
-          const providerContinuation = result.providerContinuation !== undefined
-            ? canonicalContinuation(result.providerContinuation)
-            : undefined
-          fact = {
-            type: 'tool/request',
-            inputId: id,
-            start,
-            text: chunks.join(''),
-            calls,
-            ...(providerContinuation !== undefined && { providerContinuation }),
-          }
+        flight.sampledThrough = step
+        flight.continuation = result.continuation
+        const providerContinuation = result.providerContinuation !== undefined
+          ? canonicalContinuation(result.providerContinuation)
+          : undefined
+        fact = {
+          type: 'tool/request',
+          inputId: id,
+          start,
+          text: chunks.join(''),
+          calls,
+          ...(providerContinuation !== undefined && { providerContinuation }),
         }
       } else if (result?.type === 'end') {
         const providerContinuation = result.providerContinuation !== undefined
@@ -1823,6 +1870,8 @@ class Session implements TextSession {
         }
       } else throw Object.assign(new Error('No model terminal receipt'), { code: 'MODEL_END_MISSING' })
     } catch (cause) {
+      if (sample?.signal.aborted && !controller.signal.aborted && !flight.stopping && this.flight === flight)
+        return this.beforeModel(flight)
       if (toolBudgetExhausted && failureCode(cause, '') === 'TOOL_CALL_LIMIT') {
         failure = this.problem('TOOL_CALL_LIMIT', id)
       } else if (cause instanceof RequestBudgetError) {
@@ -1866,13 +1915,17 @@ class Session implements TextSession {
         )
     } finally {
       accepting = false
+      flight.interruptSample = undefined
     }
     return this.recordEffect(flight, fact, failure)
   }
 
+  private humanSteerPending(): boolean {
+    return this.history.pendingSteerIds().some(id => this.history.steerState(id)?.origin?.kind === 'human')
+  }
+
   private userRedirected(flight: Flight, request: number): boolean {
-    return flight.redirectedBatch === request || !!this.steeringWaits && this.history.pendingSteerIds().some(
-      id => this.history.steerState(id)?.origin?.kind === 'human')
+    return flight.redirectedBatch === request || !!this.steeringWaits && this.humanSteerPending()
   }
 
   private redirectedResult(): ToolOutput {
@@ -1930,6 +1983,17 @@ class Session implements TextSession {
 
   private withheld(flight: Flight, request: number, name: string,
     tool: ReturnType<SessionTools['prepare']>, nested = false): ToolOutput | undefined {
+    const closing = this.closingReply?.(flight.id, flight.start)
+    if (closing) {
+      if (name === closing.read && tool?.effect === 'read' && !Object.keys(tool.args).length) {
+        // Return the existing receipt. Never record a new native read as
+        // approved when this policy requires a separate approval fact.
+        const policy = this.history.approval
+        const unissued = !nested && (policy?.revision !== flight.start || policy.policy === 'ask-all')
+        return { content: closing.content, ...(unissued && { errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' }) }
+      }
+      return { errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', content: closing.notice }
+    }
     if (!tool || !this.effectRecovery) return
     // The native batch was selected before the uncertainty. A nested program
     // can inspect its error and choose a read or an independent operation.
@@ -1950,7 +2014,7 @@ class Session implements TextSession {
           !this.closed && !this.fault && !flight.controller.signal.aborted) return true
     } catch { /* No unverifiable authority may launch an effect. */ }
     flight.stopping = true
-    flight.controller.abort()
+    abortTurn(flight, 'authority')
     return false
   }
 
@@ -1989,7 +2053,7 @@ class Session implements TextSession {
       this.flight = undefined
       controller.abort()
     }
-    if (flight.stopping) controller.abort()
+    if (flight.stopping) abortTurn(flight)
   }
 
   private checkDispatch(flight: Flight): void {
@@ -3029,6 +3093,15 @@ class Session implements TextSession {
       this.notify({ type: 'fault', error: issue })
       return
     }
+    // Count only issued batches. A complete response overtaken by a
+    // committed human instruction still needs its paired result records.
+    const skipBatch = fact?.type === 'tool/request' && this.yieldSampling && this.humanSteerPending()
+    if (fact?.type === 'tool/request' && !skipBatch && !flight.controller.signal.aborted) {
+      const limit = flight.tools.limit
+      if (limit !== undefined && fact.calls.length > limit - flight.toolCount)
+        failure = this.problem('TOOL_CALL_LIMIT', flight.id)
+      else if (limit !== undefined) flight.toolCount += fact.calls.length
+    }
     if (failure) {
       this.notify({ type: 'fault', error: failure })
       fact = {
@@ -3042,7 +3115,7 @@ class Session implements TextSession {
           : {}),
       }
     } else if (flight.controller.signal.aborted && fact?.type !== 'tool/result')
-      fact = { type: 'turn/stopped', inputId, start }
+      fact = { type: 'turn/stopped', inputId, start, ...(flight.stopSource && { stopSource: flight.stopSource }) }
     else if (fact?.type === 'turn/end') {
       const steerIds = this.history.pendingSteerIds()
       if (steerIds.length) {
@@ -3062,6 +3135,7 @@ class Session implements TextSession {
     let continues = false
     try {
       const receipt = await this.commit(fact, this.closed ? flight : undefined)
+      if (skipBatch && fact.type === 'tool/request') flight.redirectedBatch = receipt.revision
       continues =
         !this.closed &&
         (fact.type === 'tool/request' || fact.type === 'tool/result' || fact.type === 'steer/applied')
@@ -3119,7 +3193,7 @@ class Session implements TextSession {
       this.listeners.clear()
       this.freshAdmissions.clear()
       this.rejectWaiters(this.problem('SESSION_CLOSED'))
-      active?.controller.abort()
+      if (active) abortTurn(active, 'shutdown')
       for (const side of sides) side.controller.abort()
     }
     return this.closing

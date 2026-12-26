@@ -1,14 +1,13 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   createTeammateActorHost as publicCreateTeammateActorHost,
   createTeamBoardService,
+  createTeammatesService,
   createTeammatesSupervisor,
-  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   localWorkspace,
-  normalizeTeammateMaxToolCalls,
   withResource,
 } from '@ih-neo/local-session'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
@@ -585,115 +584,94 @@ describe('C4 real child actor host', () => {
     await impSession.close()
   })
 
-  it('enforces a host-owned maxToolCalls budget on a real child turn and fails truthfully with TOOL_CALL_LIMIT', async () => {
-    expect(TEAMMATE_DEFAULT_MAX_TOOL_CALLS).toBe(40)
-    expect(normalizeTeammateMaxToolCalls(undefined)).toBe(40)
-    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
-      expect(() => normalizeTeammateMaxToolCalls(invalid)).toThrow(/maxToolCalls/)
-      expect(() => createTeammateActorHost({ maxToolCalls: invalid })).toThrow(/maxToolCalls/)
-    }
-    const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-budget-'))
+  it.each(['completed', 'interrupted', 'failed'])('keeps tools available across 81 child reads, then handles %s and reopens without replay', async (status) => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-reads-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
     const workspaceDir = path.join(directory, 'workspace')
     await mkdir(workspaceDir)
-    await writeFile(path.join(workspaceDir, 'task.txt'), 'hello\n')
+    await writeFile(path.join(workspaceDir, 'task.txt'), 'data'.repeat(81))
     const ws = await localWorkspace(workspaceDir, { home: path.join(directory, 'home') })
     onTestFinished(() => ws.close())
-    const requests = []
-    const modelFactory = () => ({
-      binding,
-      async generate(request) {
-        const tools = (request.tools ?? []).map((tool) => tool.name)
-        requests.push({ tools })
-        request.onUsage?.({
-          attempt: 1,
-          usage: { inputTokens: 4, outputTokens: 1, inputTokenSemantics: 'includes-cache' },
-        })
-        return {
-          type: 'tools',
-          calls: [
-            {
-              id: `loop-read-${requests.length}`,
-              name: 'read_file',
-              argumentsJson: JSON.stringify({ path: 'task.txt' }),
-            },
-          ],
-        }
-      },
-    })
-    const sink = rootSink()
-    let supervisor
-    let actorHost
-    const reportFact = async (fact) => {
-      const revision = (await supervisor.replay()).revision
-      return supervisor.report({ ...fact, expectedRevision: revision })
-    }
-    actorHost = createTeammateActorHost({
+
+    // After 39 successful reads the next batch crosses the former 40-call boundary.
+    const batches = [13, 13, 13, 3, 13, 13, 13]
+    const offered = []
+    let reads = 0
+    let followUp = false
+    let waiting = false
+    const open = () => createTeammatesService({
       workspace: ws,
       root: { sessionId: SESSION, birth: BIRTH },
       config: actorConfig,
-      modelFactory,
-      reportFact,
-      maxToolCalls: 2,
-    })
-    expect(actorHost.maxToolCalls).toBe(2)
-    onTestFinished(() => actorHost.close())
-    const host = {
-      launchMember: (effect) => actorHost.ports.launchMember(effect),
-      deliverMessage: (effect) =>
-        effect.sessionId === SESSION ? sink.deliverMessage(effect) : actorHost.ports.deliverMessage(effect),
-      startTurn: (effect) => (effect.sessionId === SESSION ? sink.startTurn(effect) : actorHost.ports.startTurn(effect)),
-      interruptTurn: (effect) => actorHost.ports.interruptTurn(effect),
-    }
-    supervisor = createTeammatesSupervisor({
-      storage: ws.storage,
-      root: path.join(directory, 'ledger'),
-      sessionId: SESSION,
-      birth: BIRTH,
-      config: actorConfig,
-      host,
-    })
-    const spawned = await supervisor.dispatch(
-      ROOT_ACTOR,
-      spawnCommand({
-        expectedRevision: 0,
-        operationId: 'spawn-looper-1',
-        name: 'looper',
-        role: 'implementer',
-        description: 'Loop reads until the host budget stops it',
-        brief: 'Keep calling read_file forever.',
+      ledgerRoot: path.join(directory, 'ledger'),
+      rootSink: {
+        async deliverMessage(effect) { return { inputId: effect.messageId, reportOnly: true } },
+        async startTurn() { throw Error('No root turn for report-only mail.') },
+      },
+      modelFactory: () => ({
+        binding,
+        async generate(request, emit) {
+          offered.push((request.tools ?? []).map(tool => tool.name))
+          const length = batches.shift()
+          if (length) return {
+            type: 'tools',
+            calls: Array.from({ length }, () => ({
+              id: 'page-' + reads,
+              name: 'read_file',
+              argumentsJson: JSON.stringify({ path: 'task.txt', offset: 4 * reads++, maxBytes: 4 }),
+            })),
+          }
+          if (!followUp && status === 'failed')
+            throw Object.assign(Error('Output truncated'), { code: 'MODEL_TRUNCATED' })
+          if (!followUp && status === 'interrupted') {
+            waiting = true
+            return new Promise((_, reject) => {
+              request.signal.throwIfAborted()
+              request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+            })
+          }
+          emit(followUp ? 'Follow-up complete.' : 'Checked all pages.')
+          return { type: 'end' }
+        },
       }),
-    )
-    expect(spawned.status).toBe('applied')
-    const alpha = spawned.state.members.find((member) => member.name === 'looper')
-    await actorHost.waitForTurns(alpha.id)
-    await waitFor(async () => (await supervisor.inspect()).state.receipts.length === 1)
-    const inspected = await supervisor.inspect()
-    expect(inspected.state.receipts[0]).toMatchObject({
-      memberId: alpha.id,
-      turnId: alpha.activeTurnId ?? expect.anything(),
-      status: 'failed',
     })
-    expect(JSON.parse(inspected.state.receipts[0].summary)).toMatchObject({
-      status: 'failed',
-      answer: null,
-      code: 'TOOL_CALL_LIMIT',
+    let service = await open()
+    onTestFinished(() => service.close())
+    const { member } = await service.spawn({
+      role: 'reviewer', name: 'reader', description: 'Read pages', prompt: 'Review task.txt.', operationId: 'spawn-reader',
     })
-    expect(inspected.state.members.find((member) => member.id === SESSION)).toMatchObject({
-      status: 'running',
-      activeTurnId: 'root-turn-1',
-    })
-    expect(inspected.state.receipts.filter((receipt) => receipt.memberId === SESSION)).toEqual([])
-    expect(requests.length).toBe(3)
-    expect(requests[0].tools).toContain('read_file')
-    expect(requests[1].tools).toContain('read_file')
-    expect(requests[2].tools).toEqual([])
-    const reader = await ws.location(actorHost.sessionIdFor(alpha.id)).read()
-    const history = await withResource(reader, (log) => openTextEventHistory(log))
-    expect(history.inputs).toHaveLength(1)
-    expect(history.inputs[0]).toMatchObject({ status: 'failed', code: 'TOOL_CALL_LIMIT' })
-    expect(actorHost.errors()).toEqual([])
-  })
+    if (status === 'interrupted') {
+      await vi.waitFor(() => expect(waiting).toBe(true), { timeout: 24000 })
+      await service.interrupt({ target: 'reader', requestId: 'stop-reader' })
+    }
+    const wait = () => service.waitAgent({ targets: ['reader'], timeoutMs: 24000 })
+    const first = await wait()
+    expect(first.agents[0].lastReceipt).toMatchObject({ status })
+    if (status === 'failed') expect(first.agents[0].failureCode).toBe('MODEL_TRUNCATED')
+    await service.close()
+    service = await open()
+    expect(offered).toHaveLength(8)
+    for (const names of offered) {
+      expect(names).toContain('read_file')
+      expect(names).not.toContain('edit_workspace_file')
+    }
+    followUp = true
+    await service.send({ target: 'reader', message: 'Confirm your review.', messageId: 'follow-up' })
+    expect((await wait()).agents[0].lastReceipt.status).toBe('completed')
+    const { state } = await service.inspect()
+    expect(state.receipts.map(row => row.status)).toEqual([status, 'completed'])
+    expect(offered).toHaveLength(9)
+    const child = state.members.find(row => row.id === member.id)
+    const history = await withResource(await ws.location(child.sessionId).read(), log => openTextEventHistory(log))
+    expect(history.inputs).toHaveLength(2)
+    const facts = Array.from({ length: history.headRevision }, (_, i) => history.entryAt(i + 1).record.fact)
+    const results = facts.filter(fact => fact.type === 'tool/result')
+    expect(results.map(row => row.callId)).toEqual(Array.from({ length: 81 }, (_, i) => 'page-' + i))
+    for (const [index, row] of results.entries()) {
+      expect(row.errorCode).toBeUndefined()
+      expect(JSON.parse(row.content)).toMatchObject({ path: 'task.txt', offset: 4 * index, content: 'data' })
+    }
+  }, 30000)
 
   it('propagates optional host-owned maxOutputTokens to child model context/binding/request and preserves omission', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-output-limit-'))

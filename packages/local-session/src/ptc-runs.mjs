@@ -215,11 +215,20 @@ function canonicalCall(value, path, seenCallIds) {
   const dispatched = expectBoolean(value.dispatched, `${path}.dispatched`)
   const ignoredSettlement = expectBoolean(value.ignoredSettlement, `${path}.ignoredSettlement`)
   const handlerInvoked = expectBoolean(value.handlerInvoked, `${path}.handlerInvoked`)
-  const started = expectBoolean(value.started, `${path}.started`)
-  if (handlerInvoked !== started) throw invalid(`${path}.handlerInvoked and started disagree`)
+  const started = value.started === null ? null : expectBoolean(value.started, `${path}.started`)
   if (value.status === 'abandoned' && dispatched !== true)
     throw invalid(`${path}.abandoned calls must have been admitted`)
   const outcome = canonicalOutcome(value.outcome, `${path}.outcome`, value.status)
+  // Older rows mirrored handlerInvoked into started, even for a target
+  // explicitly marked notStarted. Preserve them exactly for replay and
+  // comparison with the committed tool/result. New rows can also distinguish
+  // a handler awaiting approval from an unconfirmed legacy invocation.
+  if (started === null) {
+    if (!handlerInvoked || !dispatched || value.notStarted || outcome.kind === 'success' ||
+        outcome.kind === 'denied' || (value.effect !== 'read' && !value.outcomeUnknown))
+      throw invalid(`${path} has inconsistent unconfirmed dispatch evidence`)
+  } else if (started !== handlerInvoked && !(dispatched && handlerInvoked && value.notStarted))
+    throw invalid(`${path} has inconsistent dispatch evidence`)
   if (own(value, 'errorCode') && (!isHostToolCode(value.errorCode) || outcome.kind === 'success') ||
       own(value, 'notStarted') && (value.notStarted !== true || !value.errorCode || value.outcomeUnknown) ||
       own(value, 'outcomeUnknown') && (value.outcomeUnknown !== true || !value.errorCode || outcome.kind === 'denied'))
@@ -562,6 +571,8 @@ export function createPtcRunJournal(storage, root, sessionId, birth, assertWorks
           saved = match
           return undefined
         }
+        if (entry.result.calls.some(call => call.started && call.notStarted))
+          throw invalid('a new call cannot be both started and notStarted')
         return entry
       },
     )

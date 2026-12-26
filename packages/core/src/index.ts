@@ -43,6 +43,7 @@ export type {
   SessionSnapshot,
   TextModel,
   TurnFact,
+  TurnStopSource,
   TurnOrigin,
   TurnJournal,
 } from './ports.ts'

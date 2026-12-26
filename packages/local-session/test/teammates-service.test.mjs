@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
+import { createWorkspaceCheckRunner } from '@ih-neo/workspace-checks'
 import {
   TEAMMATE_TOOL_NAMES as PUBLIC_TOOL_NAMES,
   TEAMMATES_POLICY_PROMPT,
-  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   normalizeTeammateMaxOutputTokens,
   createTeammatesService as publicCreateTeammatesService,
   createTeammatesTools,
@@ -89,7 +89,7 @@ function createRootSink() {
   }
 }
 
-async function setup() {
+async function setup({ config = actorConfig, workspaceChecks } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-c5-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const workspaceDir = path.join(directory, 'workspace')
@@ -196,7 +196,8 @@ async function setup() {
     createTeammatesService({
       workspace: ws,
       root: { sessionId: SESSION, birth: BIRTH, memberId: SESSION },
-      config: actorConfig,
+      config,
+      workspaceChecks: workspaceChecks?.(ws),
       ledgerRoot,
       modelFactory,
       rootSink,
@@ -666,32 +667,42 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(await rootMember()).toMatchObject({ status: 'idle', activeTurnId: null })
   })
 
-  it('validates host-owned child maxToolCalls before opening ledger/actors, defaults to 40, and states truthful role guidance', async () => {
-    expect(TEAMMATE_DEFAULT_MAX_TOOL_CALLS).toBe(40)
-    const f = await setup()
-    expect(f.service.maxToolCalls).toBe(40)
-    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
-      await expect(createTeammatesService({ maxToolCalls: invalid })).rejects.toThrow(/maxToolCalls/)
-    }
-    const absent = path.join(f.directory, 'invalid-limit-ledger')
-    await expect(
-      createTeammatesService({
-        workspace: f.ws,
-        root: { sessionId: SESSION, birth: BIRTH, memberId: SESSION },
-        config: actorConfig,
-        ledgerRoot: absent,
-        modelFactory: () => {
-          throw new Error('modelFactory must not be opened for an invalid maxToolCalls')
-        },
-        rootSink: f.rootSink,
-        maxToolCalls: 0,
+  it('advertises the actual intersection of check roles and grants without exposing commands', async () => {
+    const f = await setup({
+      config: { ...actorConfig, rootAuthorizedCapabilities: ['read', 'search', 'testExecute'] },
+      workspaceChecks: ws => ({
+        roles: ['implementer', 'diagnostician', 'reviewer'],
+        runner: createWorkspaceCheckRunner({
+          workspace: ws.workspace,
+          checks: [{
+            id: 'unit-tests', title: 'Unit tests', description: 'Run local tests.',
+            argv: ['node', 'private-test-script.mjs'], timeoutMs: 5000,
+          }],
+          approve: async () => false,
+        }),
       }),
-    ).rejects.toThrow(/maxToolCalls/)
-    await expect(stat(absent)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+    const { description } = f.byName.subagent.definition
+    expect(description).toContain('No child can edit files')
+    expect(description).toContain('Each run requires approval')
+    expect(description).toContain('implementer {"workspace":["unit-tests"]}')
+    expect(description).toContain('diagnostician {"workspace":["unit-tests"]}')
+    expect(description).not.toMatch(/test_engineer \{|reviewer \{|Snapshot runs|private-test-script|No child checks/)
+    const { value } = await f.run('list_agents', { includeCapabilities: true }, 'inspect-roles')
+    expect(value.roles.implementer).toMatchObject({ edit: false, checks: { workspace: ['unit-tests'] } })
+    expect(value.roles.diagnostician.checks).toEqual({ workspace: ['unit-tests'] })
+    for (const role of ['architect', 'reviewer', 'test_engineer']) expect(value.roles[role].checks).toEqual({})
+    expect(f.generateCalls).toEqual([])
+  })
+
+  it('separates static review from lead verification when no child checks are available', async () => {
+    const f = await setup()
 
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/reviewer does static review and cannot run commands or tests/)
-    expect(TEAMMATES_POLICY_PROMPT).toMatch(/if no check tool is offered they have read\/search only/)
-    expect(TEAMMATES_POLICY_PROMPT).toMatch(/use test_engineer for executable verification/)
+    expect(TEAMMATES_POLICY_PROMPT).toContain('only to a role offering the required check ID')
+    expect(TEAMMATES_POLICY_PROMPT).toContain('run it as lead only within your own permissions and approvals')
+    expect(TEAMMATES_POLICY_PROMPT).toContain('Respect any denial')
+    expect(TEAMMATES_POLICY_PROMPT).toContain('mark any unrun checks with the reason')
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/prefer an implementer for actual workspace edits/i)
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/Never ask a teammate to bypass approvals or grants/)
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/bounded static review and return a direct verdict/)
@@ -704,18 +715,42 @@ describe('C5a root-facing teammate service and model tools', () => {
     const subagent = createTeammatesTools(f.service).find((tool) => tool.definition.name === 'subagent')
     expect(subagent.definition.description).toMatch(/durable acceptance only, not completion/i)
     expect(subagent.definition.description).toMatch(/reviewer cannot run commands or tests/)
-    expect(subagent.definition.description).toMatch(/operator-configured workspace checks when the host offers that check tool/)
-    expect(subagent.definition.description).toMatch(/prefer an implementer for actual workspace edits/i)
-    expect(subagent.definition.description).toMatch(/otherwise they are read\/search only/)
-    expect(subagent.definition.description).toMatch(/use test_engineer for executable verification/i)
+    expect(subagent.definition.description).toContain('No child checks are available')
+    expect(subagent.definition.description).toContain('As lead, run needed verification yourself within your own permissions and approvals')
+    expect(subagent.definition.description).toContain('mark remaining checks unrun')
+    expect(subagent.definition.description).toContain('Use implementer for focused file and test edits')
+    expect(subagent.definition.description).not.toMatch(/test them|use test_engineer for executable verification/i)
     expect(subagent.definition.description).toMatch(/bounded static review/)
     expect(subagent.definition.description).toMatch(/MODEL_TRUNCATED is a truthful terminal failure/)
     expect(subagent.definition.description).toMatch(/avoid duplicate reviewers/)
-    expect(subagent.definition.inputSchema.properties.role.description).toMatch(/read-only analysis or static review/)
-    expect(subagent.definition.inputSchema.properties.role.description).toMatch(/no commands\/tests/)
-    expect(subagent.definition.inputSchema.properties.role.description).toMatch(/otherwise read\/search only/)
+    expect(subagent.definition.inputSchema.properties.role.description).toContain('reviewer for static review')
+    expect(subagent.definition.inputSchema.properties.role.description).toContain('Only assign edits or check IDs offered to that role')
     expect(subagent.definition.inputSchema.properties.role.description).not.toMatch(/full access|bypass/i)
+  })
 
+  it('distinguishes snapshot IDs from workspace checks and keeps large catalogs out of ordinary prompts', async () => {
+    const f = await setup()
+    const tools = checks => Object.fromEntries(createTeammatesTools({
+      ...f.service,
+      roleCapabilities(role) {
+        const caps = f.service.roleCapabilities(role)
+        return role === 'test_engineer' ? { ...caps, checks } : caps
+      },
+    }).map(tool => [tool.definition.name, tool]))
+    const small = tools({ snapshot: ['committed-tests'], snapshotCommands: ['committed-lint'] })
+    const { description } = small.subagent.definition
+    expect(description).toContain('Snapshot runs exclude uncommitted changes')
+    expect(description).toContain('test_engineer {"snapshot":["committed-tests"],"snapshotCommands":["committed-lint"]}')
+    const snapshot = Array.from({ length: 100 }, (_, i) => 'committed-' + i)
+    const large = tools({ snapshot })
+    expect(large.subagent.definition.description).toContain('list_agents({includeCapabilities:true})')
+    expect(large.subagent.definition.description).not.toContain('committed-0')
+    const { value } = await f.run('list_agents', { includeCapabilities: true }, 'snapshot-catalog', large)
+    expect(value.roles.test_engineer.checks).toEqual({ snapshot })
+  })
+
+  it('preserves the optional child output token limit and reports typed failure receipts', async () => {
+    const f = await setup()
     // Host-owned child output token option validates before effects, preserves
     // undefined when omitted, and carries into child model context/request.
     expect(f.service.maxOutputTokens).toBeUndefined()

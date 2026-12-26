@@ -87,7 +87,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 
 - Workspace check 係 **unconfined host-user code execution**；不是沙盒。explicit opt-in、fixed operator argv、shell:false、fresh consent、bounded output/timeout／cancel tree kill limitations、truthful receipts。不要對不受信任 repo 開啟。
 - PTC QuickJS 係 engine-level isolation；Desktop production 預設只讀，operator startup env 明選後才有 guarded write tools，每次巢狀寫入沿用正常 policy approval、非 outer blanket。PTC control 只顯示能力及切換人類 opt-in，沒有獨立寫入核准面板。沒有 OS sandbox／seccomp／VM guarantee。
-- Teammate children default host-owned `maxToolCalls=40` per turn；Desktop configured cap applies both root/children；model 不能設定／提高。Root absent cap behavior不變。超過 cap truthful failed／TOOL_CALL_LIMIT。
+- 目前 Team 子代理每輪不設工具呼叫次數上限。Desktop 若指定 `maxToolCalls`，只有主對話套用。子代理仍受同時執行數量、角色權限及個別核准約束。
 - 真 OS forced-kill recovery：started ambiguous → quarantine，不自動付費喚醒；verified completed terminal → 零 provider call 恢復一次。Stubborn provider 可能仍在遠端消耗未知費用；Neo 唔知 invoice。
 - 新 durable journals 用 featureJournal／commit-log integrity。無 relocation allowlists／retention policy／operator manual reconcile；搬 home 後未保證自動認可。
 

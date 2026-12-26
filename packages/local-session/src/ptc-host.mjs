@@ -909,8 +909,8 @@ export function createPtcRunCodeTool({
             : call.outcome
           if (interruptedWaits.has(call.callId) && outcome?.kind === 'error' && outcome.error.code === 'tool-error')
             outcome.error = { ...outcome.error, code: PTC_WAIT_INTERRUPTED }
-          // These are target receipts. The broker's dispatched and the
-          // adapter's started flags have different, historical meanings.
+          // Broker admission and entry into this adapter can both precede
+          // approval. Neither establishes that the target was invoked.
           const receipt = attempt?.receipt
           const evidence = {}
           if (outcome.kind !== 'success') {
@@ -926,7 +926,13 @@ export function createPtcRunCodeTool({
               unknownCode ??= evidence.errorCode
             }
           }
-          return { ...call, outcome, handlerInvoked, started: handlerInvoked, ...evidence }
+          // A target's explicit non-start (e.g. failure to spawn) takes
+          // precedence over entering its wrapper. A legacy invoker can omit
+          // onDispatch and fail without returning any conclusive receipt.
+          let started = null
+          if (evidence.notStarted) started = false
+          else if (attempt?.phase === 'started' || receipt?.status === 'settled' || receipt?.jobId) started = true
+          return { ...call, outcome, handlerInvoked, started, ...evidence }
         })
         const rest =
           result.status === 'completed'

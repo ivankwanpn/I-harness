@@ -1,6 +1,6 @@
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { goalV3RoundInputId } from './goal-v3-coordinator.mjs'
-import { GOAL_V3_TOOL_ERROR_CODES } from './goal-v3-tools.mjs'
+import { GOAL_V3_TOOL_ERROR_CODES, goalClosingReply } from './goal-v3-tools.mjs'
 import { programReceipts } from './ptc-receipts.mjs'
 
 const verification = GOAL_V3_TOOL_ERROR_CODES.verificationRequired
@@ -42,6 +42,29 @@ function diagnostic(message) {
 }
 
 const parse = value => { try { return JSON.parse(value) } catch { return undefined } }
+
+// An automatic round can commit the goal and then lose its final response.
+// Look across page boundaries at the native result or a verified inner call,
+// never at program output, a neighbouring turn, or the current goal alone.
+export function committedGoalOutcome(input, through, entryAt) {
+  if (!input?.start || input.origin?.kind !== 'goal') return
+  const { inputId, start, origin } = input
+  for (let i = through; i > start; --i) {
+    const result = entryAt(i)?.record.fact
+    if (result?.type !== 'tool/result' || result.inputId !== inputId || result.start !== start) continue
+    const batch = entryAt(result.request)?.record.fact
+    if (batch?.type !== 'tool/request' || batch.inputId !== inputId || batch.start !== start) continue
+    const call = batch.calls.find(c => c.id === result.callId)
+    if (!call) continue
+    const calls = call.name === 'run_code' ? programReceipts(call, result) : [{ call, result }]
+    for (const op of calls ?? []) {
+      if (op.call.name !== 'update_goal' || op.result.errorCode) continue
+      const args = parse(op.call.argumentsJson)
+      if (args?.goal_id !== origin.goalId || args.revision !== origin.revision) continue
+      if (goalClosingReply(input, op.result, args.action, op.result)) return args.action
+    }
+  }
+}
 const completing = (args, goalId, revision) =>
   args?.action === 'complete' && args.goal_id === goalId && args.revision === revision
 

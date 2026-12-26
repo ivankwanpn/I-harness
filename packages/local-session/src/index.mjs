@@ -97,11 +97,9 @@ export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 import { teammateChildSessionId } from './teammates-actor-host.mjs'
 export {
   TEAMMATE_ACTOR_CAPABILITIES,
-  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   createTeammateActorHost,
   createConfinedTeammateActorHost,
   normalizeTeammateMaxOutputTokens,
-  normalizeTeammateMaxToolCalls,
 } from './teammates-actor-host.mjs'
 export {
   TEAMMATES_POLICY_PROMPT,
@@ -121,7 +119,7 @@ export {
 export { TEAMMATES_MODE_JOURNAL_KIND, teammatesMode } from './teammates-mode.mjs'
 export { PTC_MODE_JOURNAL_KIND, ptcMode } from './ptc-mode.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
-export { goalVerificationDiagnostic } from './goal-verification-diagnostic.mjs'
+export { committedGoalOutcome, goalVerificationDiagnostic } from './goal-verification-diagnostic.mjs'
 export {
   requiresRecordedApproval, recoveryFileKey, toolNotStarted, recoveryArgsDigest, recoveryOperationKey, commandSucceeded,
 } from './tool-recovery.mjs'
@@ -254,7 +252,7 @@ export { explicitStopRequested } from './operator-stop.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
 import { allowGoalV3Retry, goalV3Meter, readGoalV3TurnUsage, withGoalV3Receipts } from './goal-v3-usage.mjs'
-import { GOAL_V3_TOOL_NAMES, goalV3Suggestion, goalV3Tools, goalV3TurnControl } from './goal-v3-tools.mjs'
+import { GOAL_V3_TOOL_NAMES, goalClosingReply, goalV3Suggestion, goalV3Tools, goalV3TurnControl } from './goal-v3-tools.mjs'
 import {
   createGoalV3Coordinator,
   goalV3RunJournal,
@@ -1465,6 +1463,8 @@ export async function localWorkspace(directory, options = {}) {
       const openedThrough = teamNoticeId || allowGoalSuggestion ? log.records().length - 1 : 0
       const teamPresentations = teamNoticeId ? createTeamPresentationIndex() : undefined
       let goalSuggestion
+      let goalReply
+      const closingReply = (id, start) => goalReply && goalReply.inputId === id && goalReply.start === start ? goalReply : undefined
       const systemPrompt = (available, inputId, request) => {
         const base = foregroundPrompt(
           { version: log.header().promptVersion, nativeVerificationName, proposal, preset },
@@ -1476,6 +1476,8 @@ export async function localWorkspace(directory, options = {}) {
         const prompt = typeof instructions === 'string' && instructions.length
           ? base + '\n\n' + instructions
           : base
+        const reply = closingReply(inputId, request.start)
+        if (reply) return prompt + '\n\n' + reply.notice
         if (!goalSuggestion || request.step !== request.start) return prompt
         const input = session?.input(inputId)
         if (!(input?.admitted > openedThrough)) return prompt
@@ -1766,6 +1768,10 @@ export async function localWorkspace(directory, options = {}) {
               async execute(args, ctx) {
                 const output = await tool.execute(args, ctx)
                 if (tool.effect === 'write' && !output?.errorCode) {
+                if (tool.definition.name === 'update_goal') {
+                  const reply = goalClosingReply(session.input(ctx.inputId), ctx, args.action, output)
+                  if (reply) goalReply = reply
+                }
                   try {
                     await goalV3Coordinator.wake()
                   } catch {
@@ -1918,9 +1924,10 @@ export async function localWorkspace(directory, options = {}) {
           separateApprovalSignal: true,
           claimApproval,
           authorizeEffect,
+          ...(goalV3Live && { closingReply }),
           effectRecovery,
           deferRestoredQueue,
-          yieldToSteering: { waits: ['wait_agent'] },
+          yieldToSteering: { waits: ['wait_agent'], sampling: true },
           ...(teamNoticeId && {
             handledHostInput: (input) => delivered.has(input.inputId) ||
               supersededTeamNotice(input, session?.snapshot().inputs) ||

@@ -124,6 +124,11 @@ export function programResultText(call, fact) {
   const calls = record.calls.map((c, index) => {
     const check = checks?.get(index)
     const outcome = c?.outcome
+    // A terminal goal receipt is needed for the closing answer even if
+    // the program failed after the update and never reached inspect().
+    const goal = c?.tool === 'update_goal' && c.effect === 'write' && c.status === 'settled' &&
+      outcome?.kind === 'success' && outcome.value?.activation === 'disarmed' &&
+      c.args?.action === outcome.value.goal?.phase && outcome.value.goal
     const command = outcome?.kind === 'success' && (c.tool === 'run_local_command' || c.tool === 'run_command')
     const running = command && runningJobId(c.tool, outcome.value)
     const cancelled = command && outcome.value?.status === 'cancelled' && outcome.value.cleanup === 'terminated'
@@ -134,6 +139,10 @@ export function programResultText(call, fact) {
       webResultRef(fact.request, record.runId, c)
     return {
       tool: c?.tool,
+      ...(goal && ['complete', 'blocked'].includes(goal.phase) && {
+        goal: { id: goal.id, revision: goal.revision, phase: goal.phase, roundsStarted: goal.roundsStarted,
+          ...(goal.blockedReason && { blockedReason: goal.blockedReason }) },
+      }),
       ...(c?.errorCode && { errorCode: c.errorCode }),
       ...(c?.notStarted && { notStarted: true }),
       ...(c?.outcomeUnknown && { outcomeUnknown: true }),

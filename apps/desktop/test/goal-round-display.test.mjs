@@ -1,7 +1,8 @@
-import { mkdir, mkdtempDisposable } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { JSDOM } from 'jsdom'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal, openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { goalV3RoundPrompt, localWorkspace, withResource } from '@ih-neo/local-session'
@@ -9,6 +10,7 @@ import { createDesktopHost } from '../src/host.mjs'
 import { desktopForkClient } from '../src/fork-client.mjs'
 import { conversationPage } from '../src/conversation-reference.mjs'
 import { displayRecord } from '../src/records.mjs'
+import { locale, setLanguage } from '../src/ui-language.mjs'
 import { applyNotice, earlierPage, initialView, timelineRows } from '../src/view.mjs'
 import { reasoningRows } from '../src/ModelPresentation.jsx'
 import { workStages } from '../../../baseline/packages/desktop/src/renderer/session/work-stages.ts'
@@ -54,6 +56,69 @@ it('keeps the same notice after paging and omits the prompt from an interrupted 
   const rows = timelineRows([...entries.slice(0, 2), failure])
   expect(JSON.stringify(rows)).not.toContain('Goal round')
   expect(rows.at(-1)).toMatchObject({ label: 'turn/failed', inputRevision: 1 })
+})
+
+it('styles only goal triggers as full-width notices, including the historical disclosure', async () => {
+  const dom = new JSDOM('<style></style><div class="timeline-row"><p class="timeline-other muted"></p></div>')
+  onTestFinished(() => dom.window.close())
+  const { document } = dom.window
+  document.querySelector('style').textContent = await readFile(new URL('../src/interaction-surfaces.css', import.meta.url), 'utf8')
+  const row = document.querySelector('.timeline-row')
+  row.dataset.rowId = timelineRows(entries)[0].id
+  const style = () => dom.window.getComputedStyle(row.firstChild)
+  expect(style().display).toBe('flex')
+  expect(style().overflowWrap).toBe('anywhere')
+  expect(style().borderTopStyle).toBe('solid')
+  row.innerHTML = '<details class="timeline-other muted"><summary><span>Goal</span></summary><pre>Details</pre></details>'
+  expect(style().borderTopStyle).toBe('solid')
+  expect(dom.window.getComputedStyle(row.querySelector('summary')).display).toBe('flex')
+  row.dataset.rowId = 'teammate-report:1'
+  expect(style().borderTopStyle).not.toBe('solid')
+})
+
+it('keeps one attested missing-reply outcome outside the work stage across live, reopened and paged views', () => {
+  const initial = locale()
+  vi.stubGlobal('localStorage', { setItem() {} })
+  try {
+    for (const [language, trigger, complete, blocked] of [
+      ['zh-Hant', title, '目標已完成，未送出最後回答', '目標已受阻，未送出最後回答'],
+      ['zh-Hans', '继续执行目标', '目标已完成，未发送最终回答', '目标已受阻，未发送最终回答'],
+      ['en', 'Continuing goal', 'Goal completed. No final reply was sent.', 'Goal blocked. No final reply was sent.'],
+    ]) {
+      setLanguage(language)
+      for (const [status, expected] of [['complete', complete], ['blocked', blocked]]) {
+        const record = { revision: 5, fact: { type: 'turn/interrupted', inputId, start: 2 }, goalReplyMissing: status }
+        const start = initialView({ sessionId, sequence: 4, headRevision: 4, events: entries.slice(0, 4), pending: [] })
+        const live = applyNotice(start, { sessionId, type: 'committed', sequence: 5, record })
+        const tail = initialView({ events: [record] })
+        expect(timelineRows(tail.records)).toMatchObject([{ id: 'outcome:5', seqs: [5], title: expected }])
+        const page = earlierPage(tail, { events: start.records })
+        for (const view of [live, page]) {
+          const rows = reasoningRows(timelineRows(view.records, [], view === page), new Map())
+          expect(workStages(rows, new Map())).toMatchObject([
+            { id: 'goal-input:1', title: trigger }, { kind: 'work-stage', count: 1 },
+            { id: 'outcome:5', kind: 'other', title: expected },
+          ])
+        }
+      }
+    }
+  } finally {
+    setLanguage(initial)
+    vi.unstubAllGlobals()
+  }
+})
+
+it('does not infer delivery from tool text, hide a real reply or relabel a user stop', () => {
+  const prefix = [...entries.slice(0, 3), { revision: 4, fact: { ...entries[3].fact, outputPreview: '{"status":"complete"}' } }]
+  const terminal = (type, fields = {}, metadata = {}) => timelineRows([...prefix,
+    { revision: 5, fact: { type, inputId, start: 2, ...fields }, ...metadata },
+  ]).at(-1)
+  const receipt = { goalReplyMissing: 'complete' }
+  expect(terminal('turn/stopped').title).toBe('已停止本回合')
+  expect(terminal('turn/interrupted').title).toBe('回合已中斷')
+  expect(terminal('turn/end', { answer: 'Done' }, receipt)).toMatchObject({ role: 'assistant', text: 'Done' })
+  expect(terminal('turn/end', { answer: '' }, receipt)).toMatchObject({ title: '目標已完成，未送出最後回答' })
+  expect(terminal('turn/stopped', {}, receipt)).toMatchObject({ title: '目標已完成，未送出最後回答' })
 })
 
 it('uses durable origin rather than text or reserved-looking IDs and keeps legacy verified goal details', () => {

@@ -239,17 +239,22 @@ Aborted queued entries are removed and never
 launch. Each runtime run gets a fresh scheduler, so a late abandoned handler
 from a timed-out run cannot block a later run.
 
-The broker's `dispatched` field means a call was admitted to host execution
-(including waiting behind the barrier). To keep abandoned queued calls
-unambiguous, the outer durable `ptc/run` record adds `handlerInvoked` and
-`started` (both booleans) to every call receipt: `true` only when the adapter
-handler for that call was actually entered. A write still queued behind a read
-when the deadline expires has `handlerInvoked: false`, `started: false` and
-`notStarted: true`. No target runs and no approval is requested. The scheduler
-can acknowledge this cancellation during cleanup with `status: 'settled'`
-and `outcome.kind: 'cancelled'`. An abandoned request can also have
-`handlerInvoked: true` while still awaiting approval. Check `notStarted`,
-`errorCode` and `outcomeUnknown` for target evidence. Cancellation cannot undo
+The broker sets `dispatched` when it admits a call to host execution, including
+time spent waiting behind a barrier. The durable `ptc/run` record distinguishes
+entry into the adapter (`handlerInvoked`) from the start of the target operation
+(`started`). A queued write cancelled before approval has both flags set to
+`false`. A call cancelled while awaiting approval has `handlerInvoked: true`
+and `started: false`. Both carry `notStarted: true` and an `errorCode`.
+The scheduler can acknowledge a queued cancellation during cleanup with
+`status: 'settled'` and `outcome.kind: 'cancelled'`.
+
+`started: true` records a confirmed dispatch or target receipt. An explicit
+non-start receipt, such as a failure to spawn a process, takes precedence.
+If an older invoker supplies neither dispatch information nor a conclusive
+receipt, `started` is `null`. An operation can start and still have an unknown
+outcome. Check `outcomeUnknown` before retrying an effect. Older records
+mirrored `handlerInvoked` into `started` and replay unchanged. For those
+records, an explicit `notStarted` is authoritative. Cancellation cannot undo
 earlier effects. A late reply cannot rewrite a settled program record.
 
 Write failures returned by the real workspace tool (for example stale

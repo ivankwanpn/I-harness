@@ -3,6 +3,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TurnIssue } from '../src/TimelineSources.jsx'
+import { timelineRows } from '../src/view.mjs'
 
 vi.mock('../build/retained.mjs', () => ({
   groupActivities: () => [],
@@ -46,6 +47,21 @@ it('does not label an internal continuation as a user message when quota is exha
   expect(issue.querySelector('strong').textContent).toBe('目標未能繼續')
   expect(issue.querySelector('.neo-issue-input')).toBeNull()
   expect(issue.querySelector('details').textContent).toContain('HTTP 402')
+})
+
+it('distinguishes a confirmed goal outcome from a missing final reply with the existing failure details', async () => {
+  const code = 'MODEL_CONTINUATION_MISMATCH'
+  for (const [status, heading] of [['complete', '目標已完成，未送出最後回答'], ['blocked', '目標已受阻，未送出最後回答']]) {
+    const [failure] = timelineRows([{
+      revision: 6, fact: { type: 'turn/failed', code, inputId: row.inputId, start: 2 }, goalReplyMissing: status,
+    }])
+    const issue = await render(failure)
+    expect(issue.querySelector('strong').textContent).toBe(heading)
+    expect(issue.textContent.split(heading)).toHaveLength(2)
+    expect(issue.querySelector('details code').textContent).toBe(code)
+    expect(issue.querySelector('details').textContent).toContain('紀錄 #6')
+    expect(issue.querySelector('button')).toBeNull()
+  }
 })
 
 it('shows what a provider failure means instead of only its code', async () => {

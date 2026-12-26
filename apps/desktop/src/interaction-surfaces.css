@@ -256,6 +256,28 @@ summary.neo-preview-path:hover {background:var(--ih-hover);}
 .neo-pending-receipt .neo-action {color:var(--ih-text);}
 .timeline-row:has(> .neo-operation-issue)>.timeline-other {display:none;}
 .timeline-row[data-row-id^="display-issue:"] .timeline-other {color:var(--ih-warning);font-size:12px;}
+/* The retained timeline renders a plain trigger, or a disclosure when the
+   recorded goal has a description. Both mark the start of an automatic turn. */
+.timeline-row[data-row-id^="goal-input:"] > .timeline-other {
+  min-width:0;padding:0;border:1px solid;border-color:var(--ih-divider);border-radius:var(--ih-radius-panel);
+  background:color-mix(in srgb,var(--ih-accent) 5%,var(--ih-bg));color:var(--ih-muted);
+  font-size:13px;font-weight:500;line-height:1.5;overflow-wrap:anywhere;
+}
+.timeline-row[data-row-id^="goal-input:"] :is(p.timeline-other,summary) {
+  display:flex;align-items:center;gap:9px;padding:8px 12px;
+}
+.timeline-row[data-row-id^="goal-input:"] :is(p.timeline-other,summary)::before {
+  content:"";flex:none;width:14px;height:14px;border-radius:50%;border:1.5px solid currentColor;
+  color:var(--ih-accent);
+  background:radial-gradient(circle,currentColor 1.3px,transparent 1.6px 2.6px,currentColor 3px 3.7px,transparent 4px);
+}
+.timeline-row[data-row-id^="goal-input:"] summary::after {
+  content:"";flex:none;width:6px;height:6px;margin-inline-start:auto;
+  border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);
+}
+.timeline-row[data-row-id^="goal-input:"] details[open] summary::after {transform:rotate(225deg)}
+.timeline-row[data-row-id^="goal-input:"] summary:hover {color:var(--ih-text)}
+.timeline-row[data-row-id^="goal-input:"] pre {margin:0 12px 9px;white-space:pre-wrap;overflow-wrap:anywhere;}
 /* All menu roots, including portals and native single-value pickers. */
 :root .ih-menu-surface:not(.neo-context-tip) {
   border:1px solid var(--ih-divider);border-radius:14px;background:var(--ih-panel);color:var(--ih-text);

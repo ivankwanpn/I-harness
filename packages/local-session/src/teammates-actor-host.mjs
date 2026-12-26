@@ -31,14 +31,6 @@ import {
 
 const ACTOR_BINDING_KIND = 'ih-neo/teammates-actor'
 const HOST_ORIGIN = Object.freeze({ kind: 'host', purpose: 'teammate' })
-/** Host-owned per-child-turn tool-call budget. Not a model argument or pure policy. */
-export const TEAMMATE_DEFAULT_MAX_TOOL_CALLS = 40
-export function normalizeTeammateMaxToolCalls(value) {
-  const limit = value === undefined ? TEAMMATE_DEFAULT_MAX_TOOL_CALLS : value
-  if (!Number.isSafeInteger(limit) || limit < 1)
-    throw new TypeError('teammates maxToolCalls must be a positive safe integer.')
-  return limit
-}
 export function normalizeTeammateMaxOutputTokens(value) {
   if (value === undefined) return undefined
   if (!Number.isSafeInteger(value) || value < 1)
@@ -47,13 +39,15 @@ export function normalizeTeammateMaxOutputTokens(value) {
 }
 const roleBriefs = Object.freeze({
   architect: 'Design across modules. Identify interfaces, dependencies, tradeoffs and acceptance checks. Do not edit.',
-  implementer: 'Implement only the assigned changes. Preserve concurrent edits. Reread on version conflicts and report what was actually verified.',
-  test_engineer: 'Independently verify acceptance and regression criteria. Do not write files or run arbitrary commands. Only run offered checks. Report check ID, tested revision or observed file versions, exit code, result and failure summary. Identify unknown or changing versions. If blocked or no checks are configured, mark them unrun and ask the lead to configure or reassign. Task completion alone never proves a pass.',
+  implementer: 'Use available edit tools only for the assigned changes. If editing is unavailable, report the limitation. Preserve concurrent edits. Reread on version conflicts and report what was actually verified.',
+  test_engineer: 'Independently verify acceptance and regression criteria. Do not write files or run arbitrary commands. Report check ID, tested revision or observed file versions, exit code, result and failure summary. Identify unknown or changing versions. Task completion alone never proves a pass.',
   reviewer: 'Independently review the changes and evidence. Report concrete findings with file locations and impact first. Static review only. Flag missing verification.',
   diagnostician: 'Reproduce and isolate the cause using available evidence and offered checks. Explain what was observed, what is inferred and how to verify a fix. Do not edit.',
 })
-function roleInstructions(role, canReport) {
+function roleInstructions(role, canReport, hasChecks) {
   return 'Your role is ' + role + '. ' + roleBriefs[role] +
+    (hasChecks ? ' Run only offered checks or snapshot commands with approval.' : ' No executable checks are offered to you.') +
+    ' Mark unavailable or denied checks unrun and give the reason. Respect denials. Ask the lead to take over or reassign missing verification within its permissions. Static review is not a test run.' +
     ' Work within this assignment. Do not delegate. Report the result, evidence and remaining risks to the lead. After two equivalent unexpected failures, diagnose before retrying. Never claim unrun checks passed.' +
     (canReport ? ' Use send_message with target "lead" for a specific finding that affects other work or a blocker needing help. Continue independent work. Your final answer is delivered automatically, so keep it self-contained and avoid sending it twice.' : '')
 }
@@ -407,7 +401,6 @@ export function summarizeTeammateTurn(settled, usage, limits, verification) {
  */
 export function createTeammateActorHost(options) {
   if (!isRecord(options)) throw new TypeError('createTeammateActorHost requires an options object.')
-  const toolCallLimit = normalizeTeammateMaxToolCalls(options.maxToolCalls)
   const outputTokenLimit = normalizeTeammateMaxOutputTokens(options.maxOutputTokens)
   const {
     workspace,
@@ -846,9 +839,8 @@ export function createTeammateActorHost(options) {
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
         queueSignal: queueController.signal,
-        maxToolCalls: toolCallLimit,
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
-        extraInstructions: roleInstructions(effect.role, !!progress),
+        extraInstructions: roleInstructions(effect.role, !!progress, workspaceCheckAllowed || confinedSnapshotCheckAllowed || confinedSnapshotCommandAllowed),
         // Never lend the child's private grant to a package tool with the same name.
         toolFilter: (tool) => tool === progress?.tool || allowedToolNames.has(tool.definition.name),
         operatorTools: () => [...roleTools, ...boardTools, ...(progress ? [progress.tool] : []),
@@ -1201,7 +1193,6 @@ export function createTeammateActorHost(options) {
     readBinding,
     roleCapabilities: describeRole,
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),
-    maxToolCalls: toolCallLimit,
     maxOutputTokens: outputTokenLimit,
     shutdown,
     close,

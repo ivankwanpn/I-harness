@@ -67,6 +67,15 @@ function goalOrigin(fact, verified) {
   return verified?.kind === 'goal' ? verified : fact.origin
 }
 
+// Only the host can match a goal receipt to this exact turn and distinguish
+// a missed handoff from a user stop, even when the tool is on an earlier page.
+function missingGoalReply(fact, status) {
+  if (!status || !['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type)) return
+  if (fact.type === 'turn/end' && fact.answer?.trim()) return
+  if (status === 'complete') return uiText('目標已完成，未送出最後回答')
+  if (status === 'blocked') return uiText('目標已受阻，未送出最後回答')
+}
+
 function inputLabel(record) {
   if (!record) return
   const goal = goalOrigin(record.fact, record.origin)
@@ -408,6 +417,7 @@ export function timelineRows(records, steering = [], historical = false, pending
     approvalOrigin,
     change: fileChange,
     program,
+    goalReplyMissing,
     durationMs,
     toolName,
     commandReceipt,
@@ -754,7 +764,8 @@ export function timelineRows(records, steering = [], historical = false, pending
       steps.set(f.inputId, revision)
     }
     const edits = changeRevision && { changes: { start: f.start, inputId: f.inputId, changeRevision } }
-    if (f.type === 'turn/end' && (f.answer || edits))
+    const missingReply = missingGoalReply(f, goalReplyMissing)
+    if (f.type === 'turn/end' && !missingReply && (f.answer || edits))
       rows.push({
         ...(f.answer
           ? message('assistant', f.answer)
@@ -785,12 +796,13 @@ export function timelineRows(records, steering = [], historical = false, pending
           MODEL_BINDING_UNVERIFIABLE: '重開後無法核對原模型設定，這筆訊息未送至模型',
         }[f.code] ?? '回合失敗',
     }
-    if (outcome[f.type])
+    if (missingReply || outcome[f.type])
       rows.push({
         id: 'outcome:' + revision,
         ...edits,
         kind: 'other',
         label: f.type,
+        ...(missingReply && { goalReplyMissing, seqs: [revision] }),
         ...(f.type === 'turn/failed' && {
           inputId: f.inputId,
           seqs: [revision],
@@ -814,11 +826,11 @@ export function timelineRows(records, steering = [], historical = false, pending
               'INPUT_ESTIMATE_EXCEEDED',
             ].includes(f.code),
         }),
-        title:
+        title: missingReply ?? (
           outcome[f.type] +
           (f.code && !(f.code === 'TOOL_REPEAT_NO_PROGRESS' && f.component === 'session')
             ? ' · ' + f.code
-            : ''),
+            : '')),
         ...(f.code === 'TOOL_REPEAT_NO_PROGRESS' &&
           f.component === 'session' && { detail: '識別碼 ' + f.code + '。已提交的工具操作和結果均保留。' }),
         ...(source && { source }),

@@ -1747,7 +1747,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const liveRetry = active && !offline && retry?.inputId === active.inputId &&
     retry.start === active.start && retry.step === active.step &&
     (retry.phase === 'waiting' || retry.phase === 'attempting')
-  const status = view?.unconfirmed || liveRetry
+  const status = view?.unconfirmed?.goalReplyMissing
+    ? uiText(view.unconfirmed.goalReplyMissing === 'complete'
+      ? '目標已完成，未送出最後回答' : '目標已受阻，未送出最後回答')
+    : view?.unconfirmed || liveRetry
     ? null
     : stopping ? uiText('正在停止派工…')
     : view?.question || view?.approval

@@ -1,10 +1,32 @@
 import { createHash } from 'node:crypto'
+import { modelActivityPhases } from '@ih-neo/contracts'
 import { featureJournal } from './feature-journal.mjs'
 import { mergeModelUsage, observedInputTokens } from '@ih-neo/model-usage'
 const sha = (t) => createHash('sha256').update(t).digest('hex')
 const same = (a, b) =>
   a.inputId === b.inputId && a.start === b.start && a.step === b.step && a.contextRetry === b.contextRetry
 const n = (v) => Number.isSafeInteger(v) && v >= 0
+const stopSources = new Set(['operator', 'compaction', 'shutdown', 'goal-control', 'authority'])
+function stopSource(signal) {
+  if (!signal?.aborted) return
+  try {
+    const value = Object.getOwnPropertyDescriptor(signal.reason, 'stopSource')?.value
+    if (stopSources.has(value)) return value
+  } catch { /* An opaque cancellation reason supplies no attribution. */ }
+}
+
+function unfinishedStream(request, activity, lastProgress) {
+  const redirected = request.signal.aborted && request.turnSignal?.aborted === false
+  const source = !redirected && (stopSource(request.turnSignal) ?? stopSource(request.signal))
+  if (!activity && !redirected && !source) return
+  return {
+    ...activity,
+    ...(lastProgress && { lastProgress }),
+    ...(redirected && { redirected: true }),
+    ...(source && { stopSource: source }),
+  }
+}
+
 const validSummaryKey = (key) => typeof key === 'string' && /^history-summary\/v1\/[a-f0-9]{64}$/.test(key)
 const coordinate = (v) => {
   if (
@@ -172,6 +194,13 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
       profile: binding?.profile ?? null,
     }
     const parts = []
+    let activity, lastProgress
+    // Times describe callbacks received here. A provider may coalesce many
+    // argument fragments into one phase notification. No payload is retained.
+    function observe(phase) {
+      activity = { phase, at: Date.now() }
+      if (phase === 'tool-arguments' || phase === 'reasoning' || phase === 'answering') lastProgress = activity
+    }
     let length = 0,
       accepting = false,
       attempt = 0,
@@ -179,8 +208,14 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
     const request = active
       ? {
           ...r,
+          onActivity: phase => {
+            if (!accepting || r.signal.aborted || !modelActivityPhases.includes(phase)) return
+            observe(phase)
+            return r.onActivity?.(phase)
+          },
           onReasoningText: (text) => {
             if (!accepting || r.signal.aborted || typeof text !== 'string' || !text) return
+            observe('reasoning')
             const offset = length
             parts.push(text)
             length += text.length
@@ -209,7 +244,10 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
         const capture = (text) => {
           if (!accepting || r.signal.aborted) return
           const result = emit(text)
-          if (typeof text === 'string' && text) answer.push(text)
+          if (typeof text === 'string' && text) {
+            observe('answering')
+            answer.push(text)
+          }
           return result
         }
         try {
@@ -227,6 +265,7 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
             const inputMeter = pendingMeter?.then ? await pendingMeter : pendingMeter
             const selectedHistory = historyBudget(r.historyWindow)
             if (r.signal.aborted) status = 'stopped'
+            const stream = status !== 'completed' && unfinishedStream(r, activity, lastProgress)
             const partialAnswer = status !== 'completed' && answer.length ? answer.join('') : undefined
             const reading = {
               ...(inputMeter && { inputMeter }),
@@ -237,6 +276,7 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
                 ...(n(measurement?.bodyBytes) && { bodyBytes: measurement.bodyBytes }),
               }),
               status,
+              ...(stream && { stream }),
               ...(partialAnswer && { partialAnswer }),
               ...(parts.length && { text: parts.join('') }),
               ...(n(ceiling) && ceiling > 0 && { capacity: ceiling, basis: measurement.ceilingBasis }),
@@ -248,6 +288,7 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
             }
             if (
               reading.activeContext ||
+              reading.stream ||
               reading.inputMeter ||
               reading.historyBudget ||
               reading.text ||

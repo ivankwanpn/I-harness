@@ -37,6 +37,9 @@ export type {
 } from '@ih-neo/contracts'
 export { copyTurnOrigin, isTurnOrigin, modelActivityPhases, sameTurnOrigin } from '@ih-neo/contracts'
 
+export const turnStopSources = ['operator', 'compaction', 'shutdown', 'goal-control', 'authority'] as const
+export type TurnStopSource = (typeof turnStopSources)[number]
+
 /** A writer is scoped to one session. Revisions start at 1. */
 export type TurnFact =
   | {
@@ -132,7 +135,8 @@ export type TurnFact =
       readonly code: string
       readonly component?: 'tool' | 'session'
     }
-  | { readonly type: 'turn/stopped' | 'turn/interrupted'; readonly inputId: string; readonly start: number }
+  | { readonly type: 'turn/stopped'; readonly inputId: string; readonly start: number; readonly stopSource?: TurnStopSource }
+  | { readonly type: 'turn/interrupted'; readonly inputId: string; readonly start: number }
   | {
       readonly type: 'tool/request'
       readonly inputId: string

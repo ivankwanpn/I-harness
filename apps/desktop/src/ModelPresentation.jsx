@@ -39,7 +39,7 @@ export function reasoningRows(rows, blocks, previewStep) {
         transient: b.status === 'streaming',
         title:
           b.status === 'stopped'
-            ? '思考過程（已停止）'
+            ? b.stream?.redirected ? '思考過程（已轉入新引導）' : '思考過程（已停止）'
             : b.status === 'failed' || b.status === 'incomplete'
               ? '思考過程（未完成）'
               : b.contextRetry === 1

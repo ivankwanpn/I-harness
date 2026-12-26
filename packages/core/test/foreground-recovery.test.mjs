@@ -102,6 +102,92 @@ const tool = (name, overrides = {}) => ({
   ...overrides,
 })
 
+it.each(['first', 'after-tool'])('rechecks a human steer before sending a prepared %s request', async when => {
+  const ready = Promise.withResolvers(), release = Promise.withResolvers()
+  const read = tool('read')
+  const toolsForInput = vi.fn(() => [read])
+  const requests = []
+  let paused = false
+  const { session, facts, log } = await open([], {
+    yieldToSteering: { waits: [], sampling: true },
+    toolsForInput,
+    async authorizeEffect(_id, kind) {
+      if (kind === 'model' && !paused && (when === 'first' || requests.length === 1)) {
+        paused = true
+        ready.resolve()
+        await release.promise
+      }
+      return true
+    },
+  }, async (r, emit) => {
+    requests.push(r)
+    if (when === 'after-tool' && requests.length === 1) return { type: 'tools', calls: [call('read')] }
+    emit('done')
+    return end
+  })
+  await session.submit('run', 'check', { origin: human })
+  await ready.promise
+  try {
+    await session.steer('one', 'additional detail', { origin: human })
+  } finally { release.resolve() }
+  expect(await session.settled('run')).toMatchObject({ status: 'completed', answer: 'done' })
+  expect(toolsForInput).toHaveBeenCalledOnce()
+  expect(requests).toHaveLength(when === 'first' ? 1 : 2)
+  expect(requests.at(-1).messages.at(-1)).toMatchObject({ role: 'user', content: 'additional detail' })
+  expect(requests.at(-1).messages.filter(m => m.role === 'tool')).toHaveLength(when === 'first' ? 0 : 1)
+  expect(read.execute).toHaveBeenCalledTimes(when === 'first' ? 0 : 1)
+  expect(facts('steer/applied')).toHaveLength(1)
+  expect(replayTextHistory(log)).toEqual(session.snapshot())
+})
+
+it('discards a late successful provider result before checking the stale batch or charging the next step', async () => {
+  const begun = Promise.withResolvers(), drain = Promise.withResolvers()
+  const writer = tool('write', { effect: 'write' })
+  const calls = []
+  const { session, facts } = await open([], { maxToolCalls: 1, tools: [writer], yieldToSteering: { waits: [], sampling: true } },
+    async (request, emit) => {
+      calls.push(request)
+      if (calls.length === 1) {
+        request.onActivity('tool-arguments')
+        begun.resolve()
+        await drain.promise
+        return { type: 'tools', calls: [call('write'), { ...call('write'), id: 'other' }], continuation: {} }
+      }
+      emit('used new input')
+      return end
+    })
+  await session.submit('run', 'write', { origin: human })
+  await begun.promise
+  try {
+    await session.steer('detail', 'review only', { origin: human })
+    expect(calls[0].signal.aborted).toBe(true)
+    expect(calls[0].turnSignal.aborted).toBe(false)
+  } finally { drain.resolve() }
+  expect(await session.settled('run')).toMatchObject({ status: 'completed', answer: 'used new input' })
+  expect(calls).toHaveLength(2)
+  expect(calls[1].continuation).toBeUndefined()
+  expect(calls[1].messages.map(m => m.content)).toEqual(['write', 'review only'])
+  expect(facts('tool/request')).toEqual([])
+  expect(writer.execute).not.toHaveBeenCalled()
+})
+
+it('keeps the earliest actual stop source on the turn and rejects arbitrary journal labels', async () => {
+  const started = Promise.withResolvers()
+  const { session, facts, log } = await open([], { yieldToSteering: { waits: [], sampling: true } },
+    request => new Promise((_, reject) => {
+      request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+      started.resolve()
+    }))
+  await session.submit('run', 'work', { origin: human })
+  await started.promise
+  await expect(session.cancel('run', 'other')).rejects.toMatchObject({ code: 'INVALID_STOP_SOURCE' })
+  await Promise.all([session.cancel('run', 'operator'), session.cancel('run', 'shutdown')])
+  expect(facts('turn/stopped')).toEqual([{ type: 'turn/stopped', inputId: 'run', start: 2, stopSource: 'operator' }])
+  expect(replayTextHistory(log)).toEqual(session.snapshot())
+  expect(() => replayTextHistory(records([admit('run', human), start('run'),
+    { ...facts('turn/stopped')[0], stopSource: 'other' }]))).toThrow('Invalid text-session history')
+})
+
 it('fails closed before the first model call if the host cannot verify ownership', async () => {
   const authorizeEffect = vi.fn(async () => { throw Error('owner unavailable') })
   const { session, generate, facts } = await open([], { authorizeEffect })
@@ -109,7 +195,7 @@ it('fails closed before the first model call if the host cannot verify ownership
   expect(await session.settled('run')).toMatchObject({ status: 'stopped' })
   expect(authorizeEffect.mock.calls).toEqual([['run', 'model', undefined]])
   expect(generate).not.toHaveBeenCalled()
-  expect(facts('turn/stopped')).toHaveLength(1)
+  expect(facts('turn/stopped')).toMatchObject([{ stopSource: 'authority' }])
   expect(session.unconfirmedTurn).toBeUndefined()
 })
 

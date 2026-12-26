@@ -68,6 +68,7 @@ import {
   localFailure,
   createOperatorQuestions,
   createGoalRunner,
+  committedGoalOutcome,
   goalVerificationDiagnostic,
   createTeammatesService,
   readTeammatesOperatorState,
@@ -78,7 +79,6 @@ import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
   TEAM_BOARD_READ_TOOL_NAMES,
   TEAMMATE_ACTOR_CAPABILITIES,
-  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
   CONFINED_SNAPSHOT_COMMAND_TOOL_NAME,
   createConfinedSnapshotCheckRuntimeFromEnv,
@@ -1267,7 +1267,6 @@ async function hostForWorkspace(
         const parent = choiceOf(active?.binding ?? teamServices.get(id)?.leadBinding)
         return ws.teams.models.openMember(role, parent, (choice) => selectedClient(choice, false))
       },
-      maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
       ...(config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}),
       rootSink,
       taskBoard: createTeamBoardService(
@@ -1612,7 +1611,7 @@ async function hostForWorkspace(
         await serial(id, async () => {
           const actor = actors.get(id)
           const input = actor?.session.input(inputId)
-          if (input && unfinished(input)) await actor.session.cancel(inputId)
+          if (input && unfinished(input)) await actor.session.cancel(inputId, 'goal-control')
         })
       },
       async turn(inputId, originRequest) {
@@ -2247,6 +2246,8 @@ async function hostForWorkspace(
           : undefined,
         actor.log.records()[0].digest,
       )
+      if (isGoalV3RoundInput(fact.inputId))
+        attachGoalOutcome(displayed, actor.session.input(fact.inputId), actor.entryAt)
       if (fact.type === 'input/cancelled' && fact.inputId.startsWith('teammate:'))
         attachRetiredReport(displayed, actor.execution.retiredTeamReports(openTextEventHistory(actor.log)))
       if (fact.type === 'input/admitted' && !['goal', 'host'].includes(fact.origin?.kind))
@@ -2449,8 +2450,12 @@ async function hostForWorkspace(
         const reports = await location.retiredTeamReports(log, snapshot, teammateConfig(id).teamId)
         for (let r = priorHead + 1; r <= snapshot.headRevision; r++) {
           const { record } = snapshot.entryAt(r)
-          if (record.fact.type === 'turn/interrupted' || record.fact.type === 'input/cancelled')
-            post(id, { type: 'committed', record: attachRetiredReport(displayRecord(record), reports) })
+          if (record.fact.type === 'turn/interrupted' || record.fact.type === 'input/cancelled') {
+            const row = attachRetiredReport(displayRecord(record), reports)
+            if (isGoalV3RoundInput(record.fact.inputId))
+              attachGoalOutcome(row, snapshot.inputs.find(i => i.inputId === record.fact.inputId), snapshot.entryAt)
+            post(id, { type: 'committed', record: row })
+          }
         }
       }
       if (receipt) {
@@ -3296,6 +3301,14 @@ async function hostForWorkspace(
     }
     return row
   }
+  function attachGoalOutcome(row, input, lookup) {
+    const f = row.fact
+    if (!['turn/failed', 'turn/stopped', 'turn/end', 'turn/interrupted'].includes(f.type) ||
+        f.answer?.trim() || f.stopSource === 'operator' || f.stopSource === 'goal-control' ||
+        f.stopSource === 'compaction' || f.inputId !== input?.inputId || f.start !== input.start) return
+    const phase = committedGoalOutcome(input, row.revision - 1, lookup)
+    if (phase) row.goalReplyMissing = phase
+  }
   async function goalSnapshot(id, log) {
     const snapshot = Object.freeze({ ...openTextEventHistory(log), sessionId: id })
     if (snapshot.inputs.some(i => i.status === 'cancelled' && i.origin?.purpose === 'teammate'))
@@ -3323,6 +3336,8 @@ async function hostForWorkspace(
     const row = displayRecord(record),
       reference = sourceLink(record, lookup, knownTurn)
     if (snapshot) attachRetiredReport(row, reportsBySnapshot.get(snapshot))
+    if (snapshot && isGoalV3RoundInput(record.fact.inputId) && record.fact.type.startsWith('turn/'))
+      attachGoalOutcome(row, snapshot.inputs.find(i => i.inputId === record.fact.inputId), lookup)
     const write = changeRevision(record, lookup, hasWorkspaceProgramEdits)
     const approvalOrigin = approvalIndex?.take(record.fact, false, approvalRevision)
     if (approvalOrigin) row.approvalOrigin = approvalOrigin
@@ -3665,8 +3680,10 @@ async function hostForWorkspace(
     if (active && (!actor || actor.session.unconfirmedTurn === active.inputId)) {
       const at = actor?.entryAt ?? opened?.snapshot.entryAt
       const detail = unconfirmedTool(active, page.headRevision, at)
+      const missing = isGoalV3RoundInput(active.inputId) && committedGoalOutcome(active, page.headRevision, at)
       unconfirmed = {
         ...summary(active),
+        ...(missing && { goalReplyMissing: missing }),
         ...(detail && {
           tool: {
             ...detail,
@@ -4697,7 +4714,7 @@ async function hostForWorkspace(
             if (goalDriver.ownsInput(id, active)) await goalDriver.stop(id)
             await serial(id, async () => {
               const running = actors.get(id)
-              if (running?.live?.inputId) await running.session.cancel(running.live.inputId)
+              if (running?.live?.inputId) await running.session.cancel(running.live.inputId, 'compaction')
             })
           }
           return ws.modelWork.compact(id, p.request, jobs, current.fileReads.signal, {
@@ -5474,13 +5491,13 @@ async function hostForWorkspace(
         } catch {
           // A storage failure cannot turn the user's stop into permission
           // for another effect. Cancel local work and report uncertainty.
-          await actors.get(id)?.session.cancel(p.inputId).catch(() => {})
+          await actors.get(id)?.session.cancel(p.inputId, 'operator').catch(() => {})
           reject('GOAL_STOP_UNCONFIRMED', '無法確認停止已儲存。已要求本機停止，目前沒有重送工作。')
         }
         if (goalDriver.ownsInput(id, p.inputId)) await goalDriver.stop(id)
         return serial(id, async () => {
           const actor = actors.get(id)
-          if (actor) return summary(await actor.session.cancel(p.inputId))
+          if (actor) return summary(await actor.session.cancel(p.inputId, 'operator'))
           const loc = ws.location(id)
           const input = await withResource(await loc.read(), (log) =>
             openTextEventHistory(log).inputs.find((i) => i.inputId === p.inputId),
@@ -5779,7 +5796,7 @@ async function hostForWorkspace(
                     input.origin.purpose === 'teammate')
                   for (const input of queued) {
                     try {
-                      await actor.session.cancel(input.inputId)
+                      await actor.session.cancel(input.inputId, 'shutdown')
                     } catch (error) {
                       cancelError ??= error
                     }
@@ -5790,7 +5807,7 @@ async function hostForWorkspace(
                     if (actor.session.unconfirmedTurn === input.inputId) continue
                     attempted = true
                     try {
-                      await actor.session.cancel(input.inputId)
+                      await actor.session.cancel(input.inputId, 'shutdown')
                     } catch (error) {
                       cancelError ??= error
                     }
@@ -5805,7 +5822,7 @@ async function hostForWorkspace(
                   .snapshot()
                   .inputs.find((input) => input.status === 'started' && input.inputId.startsWith('video:'))
                 if (active && actor.session.unconfirmedTurn !== active.inputId)
-                  await actor.session.cancel(active.inputId)
+                  await actor.session.cancel(active.inputId, 'shutdown')
               }
             } finally {
               await release(id, actor)
@@ -5959,7 +5976,7 @@ async function hostForWorkspace(
       return serial(id, async () => {
         const a = actors.get(id),
           input = a?.session.input(inputId)
-        if (input && unfinished(input)) await a.session.cancel(inputId)
+        if (input && unfinished(input)) await a.session.cancel(inputId, 'goal-control')
       })
     },
     notice: (sessionId, run) => post(sessionId, { type: 'goal-run/changed', run }),

@@ -444,6 +444,19 @@ export function parseArgs(argv) {
   return options
 }
 
+export function teamToolCallCaps({ maxToolCalls, maxOutputTokens }) {
+  return {
+    rootMaxToolCalls: maxToolCalls,
+    childMaxToolCalls: null,
+    rootSource: 'Desktop passes config.maxToolCalls only to the root workspace turn.',
+    childSource: 'Team child turns have no per-turn tool-call limit.',
+    rootMaxOutputTokens: maxOutputTokens,
+    childMaxOutputTokens: maxOutputTokens,
+    rootMaxOutputTokensSource: 'Desktop passes config.maxOutputTokens to the root workspace turn.',
+    childMaxOutputTokensSource: 'Desktop forwards an explicit maxOutputTokens through the Team service and actor host to child model requests.',
+  }
+}
+
 export function helpText() {
   return [
     'Opt-in live DeepSeek validation for the real Neo Desktop production stack.',
@@ -462,7 +475,7 @@ export function helpText() {
     '  --goal-wall-ms N           Whole goal-flow wall deadline (default: 120000)',
     '  --team-wall-ms N           Whole Team/Check flow wall deadline (default: 90000)',
     '  --max-output-tokens N      Per-request output cap (default: 8192)',
-    '  --max-tool-calls N         Per-turn tool-call cap (default: 24)',
+    '  --max-tool-calls N         Root turns only (default: 24). Team children have no tool-call cap.',
     '  --timeout-ms N             Per-turn deadline (default: 180000)',
     '  --out PATH                 Also write the sanitized JSON evidence',
     '  --keep-temp                Keep the temporary run directory for inspection',
@@ -2874,21 +2887,7 @@ export async function run(options) {
         taskVerification: undefined,
         assessment: undefined,
       }
-      if (item.flow === 'team' || item.flow === 'check') {
-        record.toolCallCaps = {
-          rootMaxToolCalls: options.maxToolCalls,
-          childMaxToolCalls: options.maxToolCalls,
-          rootSource: 'host.mjs localWorkspace root execute receives config.maxToolCalls',
-          childSource:
-            'host.mjs teammateServiceFor passes maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS into createTeammatesService; service forwards it to createTeammateActorHost and child loc.execute maxToolCalls, so the Desktop configured cap applies to both root and child turns',
-          rootMaxOutputTokens: options.maxOutputTokens,
-          childMaxOutputTokens: options.maxOutputTokens,
-          rootMaxOutputTokensSource:
-            'host.mjs localWorkspace root execute receives config.maxOutputTokens',
-          childMaxOutputTokensSource:
-            'host.mjs teammateServiceFor passes maxOutputTokens into createTeammatesService only when config.maxOutputTokens is defined; service forwards it to createTeammateActorHost, which wraps the child model so every generate request carries maxOutputTokens and loc.execute receives the same host-owned value. With --max-output-tokens 16384 both root and child provider requests should send max_output_tokens 16384; when omitted, children retain model/provider default',
-        }
-      }
+      if (item.flow === 'team' || item.flow === 'check') record.toolCallCaps = teamToolCallCaps(options)
       evidence.runs.push(record)
       let host
       let checkBoundary

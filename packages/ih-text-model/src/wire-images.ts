@@ -64,10 +64,11 @@ export function imageProjection(vision: boolean, load?: LoadImage) {
       }
       selected.set(msg, flags)
     }
-    let cache = flights.get(request.signal)
+    const owner = request.turnSignal ?? request.signal
+    let cache = flights.get(owner)
     if (!cache) {
       cache = new Map()
-      flights.set(request.signal, cache)
+      flights.set(owner, cache)
     }
     for (const msg of rows) {
       const refs = msg.images!,

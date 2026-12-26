@@ -37,7 +37,8 @@ export function activeContextRouting(
     })
 
   return (request: ModelRequest) => {
-    const { activeContext, activeContextEpoch: epoch, signal, sessionId, inputId, start } = request
+    const { activeContext, activeContextEpoch: epoch, sessionId, inputId, start } = request
+    const signal = request.turnSignal ?? request.signal
     if (epoch !== undefined) {
       if (!Number.isSafeInteger(epoch) || epoch < 1) throw protocolError('MODEL_ACTIVE_CONTEXT_EPOCH_INVALID')
       if (reset !== 'stateless' && reset !== 'request-scope')

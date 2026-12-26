@@ -85,8 +85,9 @@ const coordinator = createGoalV3Coordinator({
 
 - 生命週期以 `store` 為準。`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear` 都會推進修訂號。主機在等待核准後及實際派送前重查執行權。清除或更換目標時，協調器只要求取消自己持有的舊目標輸入，已獲外部接收的工作仍須追蹤原結果。
 - 使用者停止建立目標的前景回合或正在執行的目標輪次時，`stop(inputId)` 會核對身分並嘗試保存主機 `pause`。未能確認停止時以 `hold` 暫停本機派工並顯示 `GOAL_STOP_UNCONFIRMED`。外部暫停或使執行中回合過期的編輯會觸發 `host.cancel`。
-- 主機核實自動輪次身分後，使用[重複工具保護](../packages/local-session/src/tool-repetition.mjs)。同一批唯讀工具連續三次取得完全相同的結果時提醒模型，連續五次時停止此輪並解除自動接續，保留讀取紀錄和用量。普通對話只提醒。工具結果改變，或人類插話生效後，重新計數。參見[桌面回歸](../apps/desktop/test/repeated-tool-results.test.mjs)。
-- 目前自動輪次內的模型只能回報 `complete` 或 `blocked`，仍須符合[工具驗收條件](goal-v3-tools.md)。成功後停止開新輪，原輪可完成最後的模型回覆，不能藉此再執行工具。已排隊但尚未開始的終止目標回合會被取消。
+- 主機核實自動輪次身分後，使用[重複工具保護](../packages/local-session/src/tool-repetition.mjs)。原生唯讀工具連續三次取得完全相同的結果時提醒模型，連續五次時停止此輪並解除自動接續。正常等候仍在執行的隊友會重設計數，零等待輪詢不適用。經核實的純唯讀 PTC 重複執行時只提醒，比對時忽略執行編號。普通對話只提醒。參見[等候與重複呼叫測試](../packages/local-session/test/tool-repetition.test.mjs)。
+- 自動輪次回報 `complete` 或 `blocked` 仍須符合[工具驗收條件](goal-v3-tools.md)。成功後不再開新輪。原回合的最後答覆仍經原執行者與授權檢查。取得終態後，`get_goal` 可以直接取回當次確認的結果，其他操作不會執行。若模型繼續提出工具請求，主機交回收據或未派送的原因，下一步只要求文字回答。已排隊但尚未開始的終止目標回合會被取消。
+- 目標收據和回答分開核對。時間線的「繼續執行目標」橫條標記自動回合。若終態已保存但沒有最後回答，可從同一回合的正式收據還原提示，重開不會補送模型請求。明確按下停止時保留停止狀態。參見[桌面交付與程序中斷測試](../apps/desktop/test/goal-v3-delivery.desktop.test.mjs)。
 - 聊天建立或恢復時，帳本記下 `originInputId` 和工具請求的 `originRequest`。促成該請求的插話已經生效，不會再次攔截首輪。原回合正常結束後，Desktop 核對請求之後才套用的人類引導及較晚排入的暫緩或繼續指示。新的停止或改向優先。進度查詢可獲答覆，原計畫暫緩。Team 通知、旁問和一般檢視不授予接續權。
 - `paused` 目標只能由使用者透過控制列明確恢復。聊天中的明確接續指示只適用於仍相符的 `active` 或 `blocked` 目標。
 

@@ -35,7 +35,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
   let rootSawReview = false
   let rootSawAlphaCompletion = false
   let idleWakeSeen = false
-  let budgetChildRequests = 0
+  let childReads = 0
   const childGate = Promise.withResolvers()
   const peer = await startLocalModels({
     usage: () => usage,
@@ -67,6 +67,10 @@ async function fixture(scenario = 'full', hostConfig = {}) {
           },
         }
       }
+      if (scenario === 'child-reads' && user.includes('Check the root tool limit.')) {
+        if (result?.id === 'root-read-2') return { text: 'Root checks finished.' }
+        return { tool: 'read_file', args: { path: 'task.txt' }, id: result ? 'root-read-2' : 'root-read-1' }
+      }
       const isRoot = names.has('subagent') || names.has('get_goal')
       if (isRoot) {
         if (!names.has('subagent')) return { text: 'Plain root response.' }
@@ -87,22 +91,20 @@ async function fixture(scenario = 'full', hostConfig = {}) {
             id: 'call-spawn-boardchecker',
           }
         }
-        if (scenario === 'budget') {
-          if (result?.id === 'call-spawn-looper') return { text: 'Budget child started.' }
-          if (result) return { text: 'Budget acknowledged.' }
-          if (user.includes('Start a looping child to verify the tool budget.')) {
+        if (scenario === 'child-reads') {
+          if (!result && user.includes('Delegate three reads.')) {
             return {
               tool: 'subagent',
               args: {
                 role: 'implementer',
-                name: 'looper',
-                description: 'Loop reads until the child tool-call budget stops it',
-                prompt: 'Keep calling read_file forever.',
+                name: 'reader',
+                description: 'Check task.txt',
+                prompt: 'Read task.txt three times.',
               },
-              id: 'call-spawn-looper',
+              id: 'call-spawn-reader',
             }
           }
-          return { text: 'Budget acknowledged.' }
+          return { text: 'Acknowledged.' }
         }
         if (scenario === 'idle-wake') {
           if (result?.id === 'call-spawn-gamma') return { text: 'Delegated; ending root turn.' }
@@ -181,13 +183,9 @@ async function fixture(scenario = 'full', hostConfig = {}) {
         }
         return { text: 'BOARD_REVIEW_OK' }
       }
-      if (scenario === 'budget') {
-        budgetChildRequests++
-        return {
-          tool: 'read_file',
-          args: { path: 'task.txt' },
-          id: `looper-read-${budgetChildRequests}`,
-        }
+      if (scenario === 'child-reads') {
+        if (childReads === 3) return { text: 'Checked three reads.' }
+        return { tool: 'read_file', args: { path: 'task.txt' }, id: `child-read-${++childReads}` }
       }
       if (names.has('edit_workspace_file')) {
         if (scenario === 'idle-wake') await childGate.promise
@@ -263,7 +261,6 @@ async function fixture(scenario = 'full', hostConfig = {}) {
     },
     rootFlags: () => ({ rootSpawnsBeta, rootSawReview, rootSawAlphaCompletion }),
     idleWakeSeen: () => idleWakeSeen,
-    budgetChildRequests: () => budgetChildRequests,
     boardResults,
     releaseChild: () => childGate.resolve(),
   }
@@ -665,8 +662,8 @@ it('defaults Team mode off, mounts the five tools only while human-enabled, and 
   expect(afterOff.state.receipts).toEqual(humanOnly.state.receipts)
 }, 30000)
 
-it('applies a configured Desktop maxToolCalls to the child turn (root cap unchanged) and stops with TOOL_CALL_LIMIT', async () => {
-  const f = await fixture('budget', { maxToolCalls: 2 })
+it.each([2, undefined])('keeps Desktop maxToolCalls=%s specific to root turns', async (maxToolCalls) => {
+  const f = await fixture('child-reads', maxToolCalls ? { maxToolCalls } : {})
   const { sessionId } = await f.host.request('create', { mode: 'workspace' })
   const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
   const opened = await rpc('open')
@@ -676,67 +673,34 @@ it('applies a configured Desktop maxToolCalls to the child turn (root cap unchan
     policy: 'full-access',
   })
   await rpc('teammates/mode', { enabled: true })
-  await rpc('submit', {
-    inputId: 'human-budget-2',
-    text: 'Start a looping child to verify the tool budget.',
-    mode: 'workspace',
-    approval: 'full-access',
-  })
+  const submit = (inputId, text) => rpc('submit', { inputId, text, mode: 'workspace', approval: 'full-access' })
+  await submit('human-root-limit', 'Check the root tool limit.')
   await vi.waitFor(async () => {
-    const ledger = await rootTeamLedger(f, sessionId, opened.birth)
-    const child = ledger.state.members.find((member) => member.role === 'implementer')
-    const receipt = ledger.state.receipts.find((item) => item.memberId === child?.id)
-    expect(receipt).toMatchObject({ status: 'failed' })
-    expect(JSON.parse(receipt.summary)).toMatchObject({ status: 'failed', answer: null })
-    expect(f.budgetChildRequests()).toBe(3)
-    const rootMember = ledger.state.members.find((member) => member.id === sessionId)
-    expect(rootMember).toMatchObject({ status: 'idle', activeTurnId: null })
-    expect(ledger.state.receipts.filter((item) => item.memberId === sessionId).every((item) => item.status === 'completed')).toBe(true)
+    const history = await rootSession(f, sessionId)
+    expect(history.inputs[0].status).toBe('completed')
   }, { timeout: 12000 })
-  const ledger = await rootTeamLedger(f, sessionId, opened.birth)
-  const child = ledger.state.members.find((member) => member.role === 'implementer')
-  expect(child.sessionId).toMatch(/^teammates-/)
-  const history = await rootSession(f, child.sessionId)
-  expect(history.inputs).toHaveLength(1)
-  expect(history.inputs[0]).toMatchObject({ status: 'failed', code: 'TOOL_CALL_LIMIT' })
-  // Root tool cap stayed the existing config.maxToolCalls=2 path; its one-call
-  // delegation turn completed normally.
-  expect(ledger.state.receipts.find((item) => item.memberId === sessionId && item.turnId === 'human-budget-2')?.status).toBe('completed')
-  expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
-}, 30000)
+  const afterTwo = f.packets.find(packet => packet.result?.id === 'root-read-2')
+  if (maxToolCalls) expect(afterTwo.offered).toEqual([])
+  else expect(afterTwo.offered).toContain('read_file')
 
-it('defaults Desktop child turns to the bounded 40-call budget when no root maxToolCalls is configured', async () => {
-  const f = await fixture('budget')
-  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
-  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
-  const opened = await rpc('open')
-  await rpc('approval/native-full', {
-    birth: opened.birth,
-    selectionVersion: opened.selectionVersion,
-    policy: 'full-access',
-  })
-  await rpc('teammates/mode', { enabled: true })
-  await rpc('submit', {
-    inputId: 'human-budget-default',
-    text: 'Start a looping child to verify the tool budget.',
-    mode: 'workspace',
-    approval: 'full-access',
-  })
+  await submit('human-child-reads', 'Delegate three reads.')
   await vi.waitFor(async () => {
     const ledger = await rootTeamLedger(f, sessionId, opened.birth)
-    const child = ledger.state.members.find((member) => member.role === 'implementer')
-    const receipt = ledger.state.receipts.find((item) => item.memberId === child?.id)
-    expect(receipt).toMatchObject({ status: 'failed' })
-    expect(f.budgetChildRequests()).toBe(41)
-    const rootMember = ledger.state.members.find((member) => member.id === sessionId)
-    expect(rootMember).toMatchObject({ status: 'idle', activeTurnId: null })
-  }, { timeout: 20000 })
-  const ledger = await rootTeamLedger(f, sessionId, opened.birth)
-  const child = ledger.state.members.find((member) => member.role === 'implementer')
-  const history = await rootSession(f, child.sessionId)
-  expect(history.inputs[0]).toMatchObject({ status: 'failed', code: 'TOOL_CALL_LIMIT' })
-  expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
-}, 40000)
+    const child = ledger.state.members.find(member => member.name === 'reader')
+    const receipt = ledger.state.receipts.find(item => item.memberId === child?.id)
+    expect(receipt).toMatchObject({ status: 'completed' })
+    expect(JSON.parse(receipt.summary).answer).toBe('Checked three reads.')
+    expect(ledger.state.members.find(member => member.id === sessionId)).toMatchObject({ status: 'idle', activeTurnId: null })
+    expect(ledger.state.receipts.find(item => item.turnId === 'human-child-reads')?.status).toBe('completed')
+  }, { timeout: 12000 })
+  const reads = f.packets.filter(packet => packet.result?.id.startsWith('child-read-'))
+  expect(reads).toHaveLength(3)
+  for (const packet of reads) {
+    expect(packet.offered).toContain('read_file')
+    expect(JSON.parse(packet.result.content).content).toBe('hello\n')
+  }
+  expect(f.notices.filter(notice => notice.type === 'teammates/lifecycle-error')).toEqual([])
+}, 30000)
 
 // Use the service's normal wait deadline and verify that the model actually
 // received a completed wait, including when it inspected only the timeout flag.

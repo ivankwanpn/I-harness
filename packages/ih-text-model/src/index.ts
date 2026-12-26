@@ -749,6 +749,7 @@ export function ihTextModel(
         signal.throwIfAborted()
         if (!ended) throw protocolError('MODEL_END_MISSING')
         checkOwner()
+        request.onResponseComplete?.()
         if (!pendingCalls.length) {
           delete route.flight.recentCalls
           turn?.close()
@@ -763,7 +764,7 @@ export function ihTextModel(
             blocks.push({ index: messages.length, text: text.join(''), calls: [], data: native })
             const handle = Object.freeze({})
             if (scoped && continuation) turn?.handles.delete(continuation)
-            const target = scoped ? subscriptionHandles(route.flight, signal) : retained
+            const target = scoped ? subscriptionHandles(route.flight, request.turnSignal ?? signal) : retained
             target.set(handle, {
               sessionId: request.sessionId,
               inputId: request.inputId,
@@ -840,7 +841,7 @@ export function ihTextModel(
           })
         const handle = Object.freeze({})
         if (scoped && continuation) turn?.handles.delete(continuation)
-        const target = originalArguments || scoped ? subscriptionHandles(route.flight, signal) : retained
+        const target = originalArguments || scoped ? subscriptionHandles(route.flight, request.turnSignal ?? signal) : retained
         target.set(handle, {
           sessionId: request.sessionId,
           inputId: request.inputId,
@@ -857,7 +858,9 @@ export function ihTextModel(
         }
       } catch (cause) {
         failed = true
-        if (progress && (request.purpose !== 'aside' || retry)) {
+        // Yielding a partial sample is a new instruction, not a stopped retry.
+        const redirected = signal.aborted && request.turnSignal && !request.turnSignal.aborted
+        if (progress && !redirected && (request.purpose !== 'aside' || retry)) {
           // Neither a failed final observation nor a late cancellation can reissue a model request.
           const phase = signal.aborted || retryStop ? 'stopped' : 'failed'
           await progress(request, { phase, retriesUsed: carried + attempt - 1, retry, maxRetries, failure: cause })

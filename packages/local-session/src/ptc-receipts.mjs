@@ -19,7 +19,9 @@ export function runningJobId(tool, value) {
 export function programFailure(step, outer) {
   const kind = step.outcome.kind
   const code = isHostToolCode(step.errorCode) ? step.errorCode : undefined
-  if (step.outcomeUnknown || isUnconfirmedToolCode(code))
+  // An explicit unknown dispatch must survive the fallback for older
+  // error codes that would otherwise suggest a pre-dispatch refusal.
+  if (step.started === null || step.outcomeUnknown || isUnconfirmedToolCode(code))
     return { errorCode: code ?? 'TOOL_EXECUTION_OUTCOME_UNKNOWN', outcomeUnknown: true }
   if (kind === 'denied')
     return { errorCode: 'TOOL_APPROVAL_DENIED', notStarted: true }
