@@ -5,7 +5,9 @@ import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { programReceipts } from './ptc-receipts.mjs'
 import { teammateChildSessionId } from './teammates-actor-host.mjs'
 import { checkEvidence } from './teammate-verification.mjs'
-import { requiresRecordedApproval } from './tool-recovery.mjs'
+import {
+  commandSucceeded, recoveryArgsDigest, recoveryFileKey, recoveryOperationKey, requiresRecordedApproval, toolNotStarted,
+} from './tool-recovery.mjs'
 
 const writes = new Set(['create_workspace_file', 'edit_workspace_file', 'create_file', 'edit_file'])
 const background = new Map([
@@ -15,6 +17,7 @@ const background = new Map([
 ])
 const verificationTools = new Set([...background.keys(), ...background.values()])
 const shellTools = new Set(['run_command', 'run_local_command'])
+const progressTools = new Set(['todo_write', 'update_todos', 'team_task_create', 'team_task_update', 'create_goal', 'update_goal'])
 // These calls can invalidate prior acceptance, even when their results
 // cannot serve as a versioned file receipt (for example, a shell exit).
 const canChangeFiles = new Set([
@@ -31,6 +34,8 @@ const version = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]
 const digest = text => createHash('sha256').update(text).digest('hex')
 const json = text => { try { return JSON.parse(text) } catch { return null } }
 const missing = reason => ({ reason })
+const notStarted = row => !row.result.outcomeUnknown &&
+  (row.result.notStarted === true || toolNotStarted(row.name, row.result.errorCode, row.value))
 
 async function separateCompletion(history, source, ctx) {
   const batch = history.entryAt(ctx.request)?.record.fact
@@ -77,7 +82,7 @@ function operations(history, turn, owner = {}) {
     }
     if (fact.type === 'tool/request') {
       for (const [index, call] of fact.calls.entries()) {
-        if (!writes.has(call.name) && !verificationTools.has(call.name) && !checkEvidence(call.name) &&
+        if (call.name !== 'run_code' && !writes.has(call.name) && !verificationTools.has(call.name) && !checkEvidence(call.name) &&
             !(shellTools.has(call.name) && testRunner(json(call.argumentsJson)?.command))) continue
         pending.set(i + ':' + call.id, {
           name: call.name, args: json(call.argumentsJson), ref: { ...owner, anchor, callIndex: index },
@@ -118,6 +123,36 @@ function precedes(write, receipt) {
     return Date.parse(write.at) <= Date.parse(receipt.at)
   return write.sequence < receipt.sequence ||
     (write.sequence === receipt.sequence && write.ref.index < receipt.ref.index)
+}
+
+// An interrupted program has no committed outer result. Inspect its own
+// journal, never its script. Partial rows identify possible effects but
+// cannot prove that a required check passed or a requested file was saved.
+async function pendingProgram(source, ctx, outer) {
+  if (outer.ref.memberId) return
+  const key = outer.result
+  // separateCompletion already verified this live call and its siblings.
+  if (ctx.nestedCall && key.inputId === ctx.inputId && key.start === ctx.start &&
+      key.request === ctx.request && key.callId === ctx.outerCallId) return []
+  const saved = await source.readProgram?.(source.log, key)
+  if (!['partial', 'recorded'].includes(saved?.status) || !saved.runId || !Array.isArray(saved.calls) ||
+      (saved.status === 'partial' && !saved.calls.length)) return
+  return saved.calls.filter(call => {
+    if (call.status === 'not-started' && call.outcome === 'denied' && call.change === 'none') return false
+    // Completed bookkeeping has its own journal and cannot attest a deliverable.
+    if (progressTools.has(call.tool) && call.status === 'settled' && call.outcome === 'success') return false
+    return call.effect !== 'read' || canChangeFiles.has(call.tool)
+  })
+}
+
+function verifiedAfter(outer, call, row) {
+  if (row.ref.memberId || !precedes(outer, row)) return false
+  if (call.fileKey && writes.has(call.tool))
+    return recoveryFileKey(row.name, row.args) === call.fileKey
+  if (call.tool !== row.name) return false
+  return call.operationKey
+    ? recoveryOperationKey(row.name, row.args) === call.operationKey
+    : !!call.argsDigest && recoveryArgsDigest(row.args) === call.argsDigest
 }
 
 // Control revisions fence dispatch. Only an actual objective change starts
@@ -238,15 +273,19 @@ const discussion = /\b(?:explain|describe|discuss|compare|document|example|how|w
 const execute = /\b(?:run|rerun|invoke|execute|call|launch|start|use|pass)\b|執行|执行|運行|运行|呼叫|調用|调用|啟動|启动|使用|跑|通過|通过/iu
 const mustPass = /\b(?:must|should|needs? to|has to)\s+(?:run|pass|succeed|be executed)\b|(?:須|需|必须|必須)(?:要)?(?:通過|通过|執行|执行)/iu
 const userAcceptance = /\b(?:acceptance\s*[:=]\s*user|(?:wait for|await|get|obtain|require|need)\s+(?:the\s+)?(?:my|our|user(?:['’]s)?|operator(?:['’]s)?)\s+(?:final\s+)?(?:acceptance|sign[- ]?off|approval))\b|(?:由|等(?:待)?|待|交給|交给|需要?)\s*(?:我|本人|使用者|用戶|用户)\s*(?:親自|亲自)?(?:驗收|验收|確認|确认)/iu
-const acceptanceReply = /^(?:(?:這個目標|这个目标)?我已(?:經|经)?[驗验]收通[過过](?:[，,]\s*[請请][結结]案)?[。！!]?|I accept this goal as complete[.!]?)$/iu
 const waitForAcceptance = 'Stop here and ask the user to explicitly accept the current goal and results in a new message, ' +
   'for example “我已驗收通過” or “I accept this goal as complete.” Do not retry completion or continue automatically while waiting.'
 const testSuite = /\b(?:tests|test suite|(?:regression|unit|integration) tests?)\b|測試|测试/iu
 const packageTest = /\b(npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/iu
-const fileAction = /(?<write>\b(?:create|write|save|generate|produce|deliver|export|edit|modify|update)\b|建立|創建|创建|新建|新增|交付|產生|生成|撰寫|撰写|寫入|写入|儲存|保存|輸出|输出|編輯|编辑|修改|更新)|\b(?:re-?)?read(?:ing)?\b|讀取|读取|重讀|重读|讀回|读回|核對|核对/iu
+// Match a literal Node test invocation in an instruction. Only unquoted,
+// relative JS paths are arguments. Receipts must match the entire command.
+const nodeTest = /\bnode[ \t]+--test(?:[ \t]+(?:\.\/)?(?:\w[\w.-]*\/)*\w[\w.-]*\.[cm]?js)*(?=$|[\s"'`])/u
+const nodeFiles = command => command.split(/[ \t]+/u).slice(2).map(fileKey)
+const nodeKey = (files, tool) => JSON.stringify(['node', tool, files])
+const fileAction = /(?<write>\b(?:create|write|save|generate|produce|deliver|export|edit|modify|update|repair)\b|建立|[創创]建|新[建增]|交付|[產产]生|生成|撰[寫写]|[寫写]入|[儲储保]存[到至]?|存[到入至成]|[輸输]出|編輯|编辑|修改|更新|修[復复正]|[把將将](?=.{1,512}改[成為为]))|\b(?:re-?)?read(?:ing)?\b|[讀读]取|重[讀读]|[讀读]回|核[對对]/iu
 // Keep quoted paths intact. Bare names end at a list boundary, not at
 // the first dot of a compound extension or a directory component.
-const fileName = /[`"「']([^`"」'\n]{1,512}\.[\w-]+)[`"」']|([^\s"'「」`、，。；:：()（）]{1,512}?(?:\.[a-z][\w-]*)+)(?=$|[^\w.\\/-])/giu
+const fileName = /[`"「']([^`"」'\n]{1,512}\.[\w-]+)[`"」']|([^\s"'「」`、,，。；:：()（）]{1,512}?(?:\.[a-z][\w-]*)+)(?=$|[^\w.\\/-])/giu
 const fileKey = path => path.replaceAll('\\', '/').replace(/^\.\//, '')
 const stableVersion = /版本\s*(?:未(?:改)?[變变]|不[變变]|一致)|\bversions?\s+(?:(?:is|are|remains?)\s+)?unchanged\b/iu
 const crossTurn = /(?:跨|不同的?)\s*(?:回合|[輪轮]次?)|\b(?:across|between|different|separate)\s+(?:(?:two|different|separate)\s+)?(?:turns|rounds)\b/iu
@@ -256,6 +295,16 @@ function fileFailure(path, reason) {
   const safe = name.length <= 180 && name.split('/').every(part =>
     /^[\p{L}\p{N}\p{M}_. -]+$/u.test(part) && part !== '.' && part !== '..')
   return missing((safe ? 'File "' + name + '"' : 'The requested file') + ' ' + reason)
+}
+
+// Inside a list, "read.js" is a filename. A Chinese verb or negation can
+// instead introduce a new directive without a space before the next path.
+function startsWithFile(text) {
+  const first = text.matchAll(fileName).next().value
+  if (first?.index !== 0) return false
+  if (first[1] || !/^\p{Script=Han}/u.test(first[2])) return true
+  const action = fileAction.exec(text)
+  return !discussion.test(first[2]) && (!action || action.index >= first[0].length)
 }
 
 function fileRequirements(clause, targets, suffix) {
@@ -271,25 +320,30 @@ function fileRequirements(clause, targets, suffix) {
     // “Read and compare A and B” shares the read verb across the first
     // conjunction. A standalone discussion of a comparison is not a read.
     const comparison = pendingRead && /^\s*(?:比[對对較较]|確認|确认|驗證|验证|檢查|检查|(?:compare|verify|check|confirm)\b)/iu.exec(part)
-    const action = comparison || fileAction.exec(part)
+    const action = comparison || (previous.length && startsWithFile(part.trimStart()) ? null : fileAction.exec(part))
     const prefix = part.slice(0, action?.index)
     if ((action || !previous.length) && (discussion.test(prefix) || /不\s*$/u.test(prefix))) return
     if (!action && !previous.length) continue
     if (action) write = !!action.groups?.write
-    const rest = action ? part.slice(action.index + action[0].length) : part.trimStart()
+    // In "讀取檔案a.js" the noun belongs to the verb. Quoted names stay literal.
+    const rest = action ? part.slice(action.index + action[0].length)
+      .replace(/^(?:檔案|档案|文件)(?=[a-z0-9_])/iu, '') : part.trimStart()
     pendingRead = !!action && !write && !rest.trim()
     const group = []
     let end = 0
     for (const match of rest.matchAll(fileName)) {
       const gap = rest.slice(end, match.index).trim()
-      if ((!end && !action && gap) || (end && gap && !/^(?:、|和|及|與|与|以及)$/u.test(gap))) break
+      if ((!end && !action && gap) || (end && gap && !/^(?:、|&|和|及|與|与|以及)$/u.test(gap))) break
       let name = match[1] ?? match[2]
       if (end && !gap && match[2]) name = name.replace(/^(?:以及|和|及|與|与)/u, '')
       end = match.index + match[0].length
       const key = fileKey(name)
       const need = targets.get(key) ?? {}
-      if (write) need.write = true
-      else need.read = true
+      if (write) {
+        need.write = true
+        // The modifier belongs to this target, never the filename or another clause.
+        if (/^(?:(?:an\s+)?empty(?:\s+file)?|(?:一[個个])?空白?(?:檔案?|档案?|文件))$/iu.test(gap)) need.empty = true
+      } else need.read = true
       if (stable) {
         need.stable = true
         if (across || paired) need.crossTurn = true
@@ -309,6 +363,7 @@ function requirements(objectives) {
   const targets = new Map()
   let user = false, tests = false
   const clauses = objectives.join('\n').split(clauseBoundary)
+  const fileList = []
   for (let i = 0; i < clauses.length; i += 2) {
     const clause = clauses[i]
     const excluded = index => discussion.test(clause.slice(0, index))
@@ -319,6 +374,11 @@ function requirements(objectives) {
     if (requested(testSuite.exec(clause))) tests = true
     for (const command of clause.matchAll(new RegExp(packageTest, 'giu')))
       if (clause.trim() === command[0] || requested(command)) runners.add(command[1].toLowerCase())
+    for (const command of clause.matchAll(new RegExp(nodeTest, 'gu'))) {
+      if (excluded(command.index)) continue
+      const tool = clause.slice(0, command.index).match(/\brun_(?:local_)?command\b/u)?.[0]
+      runners.add(nodeKey(nodeFiles(command[0]), tool))
+    }
     for (const m of clause.matchAll(/\b(checkId|commandId)["']?\s*[:=]\s*["']?([A-Za-z0-9._-]{1,128})/g))
       if (!excluded(m.index)) ids.add(m[1] + '=' + m[2])
     for (const m of clause.matchAll(/\b[a-z]+_[a-z_]+\b/g)) {
@@ -329,7 +389,13 @@ function requirements(objectives) {
       if (clause.trim() === name || /^\s*\(/.test(after) || requested(m))
         tools.add(background.get(name) ?? name)
     }
-    fileRequirements(clause, targets, clauses[i + 1] && clauses[i + 2])
+    // A comma before another filename continues the current file list.
+    // Keep other directives scoped to their own clauses, including negations.
+    fileList.push(fileList.length ? clause.replace(/^\s*and\s+/iu, '') : clause)
+    const suffix = clauses[i + 1] && clauses[i + 2]
+    if (suffix && clause.includes('.') && startsWithFile(suffix.trimStart().replace(/^and\s+/iu, ''))) continue
+    fileRequirements(fileList.join('、'), targets, suffix)
+    fileList.length = 0
   }
   return { ids, tools, runners, tests, targets, user }
 }
@@ -337,10 +403,11 @@ function requirements(objectives) {
 // An exact command can identify the requested runner. A compound shell
 // expression does not tell us which command produced the exit code.
 function testRunner(command) {
-  if (typeof command !== 'string') return
+  if (typeof command !== 'string' || /[\r\n]/u.test(command)) return
   const name = command.trim()
   const match = packageTest.exec(name)
-  if (match?.[0] === name) return match[1].toLowerCase()
+  if (match?.[0] === name) return { runner: match[1].toLowerCase() }
+  if (nodeTest.exec(name)?.[0] === name) return { runner: 'node', project: nodeFiles(name) }
 }
 
 // A request for just the exit result is verifiable from the process
@@ -375,28 +442,28 @@ async function backgroundTest(row, items, source) {
   const proof = { jobId: id, terminal: records.at(-1)?.ref }
   if (results.every(value => value.status === 'failed' && Number.isSafeInteger(value.exitCode) && value.exitCode !== 0))
     return { ...proof, status: 'failed' }
-  if (results.every(value => value.status === 'completed' && value.exitCode === 0 && !value.errorCode))
+  if (results.every(value => value.status === 'completed' && commandSucceeded(value)))
     return proof
 }
 
 async function shellTest(row, observed, items, source, commandOnly) {
   const { name, args, result, value } = row
-  const runner = testRunner(args?.command)
-  if (!runner) return
+  const target = testRunner(args?.command)
+  if (!target) return
   const files = [...observed.values()]
   const status = files.length || commandOnly ? 'passed' : 'unversioned'
   if (name === 'run_local_command' && (row.pending || value?.jobId || value?.status === 'unconfirmed')) {
     const confirmation = await backgroundTest(row, items, source)
     if (confirmation?.unrun) return
     if (!confirmation) return { unresolved: true }
-    return { tool: name, runner, files, status, ...confirmation }
+    return { tool: name, ...target, files, status, ...confirmation }
   }
   const finished = name === 'run_local_command'
     ? !value?.jobId && !value?.status && value?.truncated === false
     : value?.status === 'completed' && value.stdoutTruncated === false && value.stderrTruncated === false &&
       !value.timedOut && !value.cancelled && !value.outputError
-  const passed = !result.errorCode && finished && !value.signal && value.exitCode === 0
-  return { tool: name, runner, files, status: passed ? status : 'unconfirmed' }
+  const passed = !result.errorCode && !result.outcomeUnknown && finished && commandSucceeded(value)
+  return { tool: name, ...target, files, status: passed ? status : 'unconfirmed' }
 }
 
 function proposalCheck(row, jobs, revision, root) {
@@ -441,17 +508,19 @@ function executableCheck(row, jobs, revision, root) {
     if (!Array.isArray(value.checkedFiles) || !value.checkedFiles.length)
       return { tool: name, id, status: 'unversioned' }
     const argv = value.argv
-    const runner = Array.isArray(argv) && typeof argv[0] === 'string' &&
-      ((argv.length === 2 && argv[1] === 'test') || (argv.length === 3 && argv[1] === 'run' && argv[2] === 'test'))
-      ? testRunner([argv[0].split(/[\\/]/).at(-1).replace(/\.(?:cmd|exe)$/i, ''), ...argv.slice(1)].join(' ')) : undefined
-    return { tool: name, id, status: 'passed', files: value.checkedFiles, runner }
+    const executable = Array.isArray(argv) && typeof argv[0] === 'string' &&
+      argv[0].split(/[\\/]/).at(-1).replace(/\.(?:cmd|exe)$/i, '')
+    const target = executable && !/\s/u.test(executable) &&
+      argv.slice(1).every(arg => typeof arg === 'string' && arg && !/\s/u.test(arg))
+      ? testRunner([executable, ...argv.slice(1)].join(' ')) : undefined
+    return { tool: name, id, status: 'passed', files: value.checkedFiles, ...target }
   }
   return { tool: name, id, revision: value.revision,
     status: version(revision) && value.revision === revision ? 'passed' : 'stale' }
 }
 
-// Require a complete, nonempty read of a requested deliverable, including
-// every page at the delivered version. Retain only a digest and references.
+// Verify every page at the delivered version. A zero-byte file still
+// requires a real read from offset zero, with the same version and EOF.
 function reportRead(items, write) {
   const { path, version, totalBytes, bytes } = write.value
   let offset = 0, hash
@@ -469,7 +538,7 @@ function reportRead(items, write) {
     if (!hash || file.offset !== offset) continue
     offset += Buffer.byteLength(file.content)
     hash.update(file.content)
-    if (offset && offset === file.totalBytes && file.nextOffset === undefined)
+    if (offset === file.totalBytes && file.nextOffset === undefined)
       return { read: row.ref, sha256: hash.digest('hex') }
   }
 }
@@ -513,19 +582,28 @@ async function deliveredDigest(pin, write) {
   return sha256
 }
 
+// Recognize a complete declaration, never a positive substring in a question,
+// quotation or conditional. Only a closing request and thanks may follow it.
+function acceptanceReply(text) {
+  const parts = text.trim().replace(/[。.!！]$/u, '').split(/[,，。!！]/u).map(part => part.trim())
+  if (['謝謝', '谢谢'].includes(parts.at(-1))) parts.pop()
+  if (/^[請请][結结]案$/u.test(parts.at(-1))) parts.pop()
+  return parts.length === 1 &&
+    /^(?:(?:這個目標|这个目标)?我已(?:經|经)?[驗验]收通[過过]|我[確确][認认](?:這個目標|这个目标)已(?:經|经)?完成|I accept this goal as complete)$/iu.test(parts[0])
+}
+
 // Only the current human admission can grant acceptance. Recheck the
 // journal after asynchronous verification so a new direction wins.
 function acceptedByUser(source, history, ctx, ref, items) {
   if (source.log.records().length !== history.headRevision + 1) history = openTextEventHistory(source.log)
   const turn = history.inputs.find(input => input.inputId === ctx.inputId && input.start === ctx.start)
-  if (turn?.origin?.kind !== 'human' || turn.status !== 'started' || !acceptanceReply.test(turn.text.trim())) return
+  if (turn?.origin?.kind !== 'human' || turn.status !== 'started' || !acceptanceReply(turn.text)) return
   const later = item => item.admitted > turn.admitted && item.origin?.kind === 'human' && item.status !== 'cancelled'
   if (history.inputs.some(later) || history.steering?.some(later)) return
   const admission = history.entryAt(turn.admitted)
   for (const row of items) {
     if (!canChangeFiles.has(row.name)) continue
-    if (!row.result.outcomeUnknown &&
-        ['TOOL_CANCELLED_BEFORE_DISPATCH', 'TOOL_APPROVAL_DENIED'].includes(row.result.errorCode)) continue
+    if (notStarted(row)) continue
     const before = row.ref.memberId ? Date.parse(row.at) < Date.parse(admission.at) : row.sequence < turn.admitted
     if (!before) return
   }
@@ -561,15 +639,27 @@ async function inspect(source, goal, ctx, events) {
   const files = new Map()
   const observed = new Map()
   const unresolvedWrites = new Set()
+  const interrupted = []
   const proof = []
   let testingAssigned = false
   for (const row of items) {
     if (row.name === 'subagent' && row.value?.accepted && row.value.member?.role === 'test_engineer')
       testingAssigned = true
+    if (row.pending && row.name === 'run_code') {
+      const effects = await pendingProgram(source, ctx, row)
+      if (!effects) return missing('An interrupted program has no confirmed result. Check its original receipts.')
+      for (const call of effects) interrupted.push({ outer: row, call })
+      continue
+    }
     if (row.pending && row.name !== 'run_local_command')
       return missing('A tool request has no confirmed result. Check its original receipt.')
     if (writes.has(row.name)) {
       if (row.result.errorCode) {
+        // Cancelling an extra edit before dispatch cannot undo the earlier
+        // delivery. Its receipt, readback and current version are still checked.
+        if (required.user && !row.ref.memberId && row.result.inputId === ctx.inputId &&
+            notStarted(row) && (!instructions.some(text => text.includes(row.args?.path)) ||
+              (row.result.errorCode === 'TOOL_CANCELLED_BEFORE_DISPATCH' && files.has(row.args?.path)))) continue
         if (row.args?.path) unresolvedWrites.add(row.args.path)
         continue
       }
@@ -636,7 +726,10 @@ async function inspect(source, goal, ctx, events) {
     const { ref } = row
     if (status !== 'passed') return missing(tool + ' is ' + status + '. Verify the required check on the delivered version.')
     required.tools.delete(tool)
-    if (runner) required.runners.delete(runner)
+    if (runner === 'node') {
+      required.runners.delete(nodeKey(project))
+      required.runners.delete(nodeKey(project, tool))
+    } else if (runner) required.runners.delete(runner)
     if (runner || ['verify_tests', 'verify_project_tests', 'run_workspace_check', 'run_confined_snapshot_check'].includes(tool))
       required.tests = false
     required.ids.delete((tool === 'run_confined_snapshot_command' ? 'commandId=' : 'checkId=') + id)
@@ -667,6 +760,10 @@ async function inspect(source, goal, ctx, events) {
     const covered = tested.has(path) || (revision && checks.size)
     const named = need || objectives.some(text => text.includes(path))
     const label = named ? path : ''
+    if (named && write.name !== 'read_file') {
+      const empty = (write.value.totalBytes ?? write.value.bytes) === 0
+      if (empty !== !!need?.empty) return fileFailure(label, empty ? 'is empty.' : 'was requested empty.')
+    }
     if (!report && (need?.read || (!covered && (tested.size || named))))
       return fileFailure(label, 'needs a complete read at one version. Read all pages starting at offset 0.')
     let sha256
@@ -681,6 +778,13 @@ async function inspect(source, goal, ctx, events) {
       return fileFailure(label, 'does not match the recorded contents at that version.')
     proof.push({ kind: 'file', ...write.ref, version, sha256, ...(report && { read: report.read }),
       ...(report?.baseline && { baseline: report.baseline }) })
+  }
+  if (interrupted.length) {
+    const verified = [...files.values(), ...requestedReads.values(), ...Array.from(checks.values(), check => check.row)]
+    for (const { outer, call } of interrupted) {
+      if (!verified.some(row => verifiedAfter(outer, call, row)))
+        return missing('An interrupted program may have changed the result. Check its original receipts and the current state.')
+    }
   }
   await source.assertWorkspace()
   ctx.signal.throwIfAborted()

@@ -63,21 +63,92 @@ afterEach(async () => {
 })
 
 const render = (element) => act(async () => root.render(element))
-it('explains the built-in session exception and per-call controls in the actual policy menu', async () => {
+async function openMenu(value, restorePending = false) {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   const choose = vi.fn()
-  await render(<ApprovalSelect value="ask-changes" fullAccess choose={choose} />)
+  await render(<ApprovalSelect compact value={value} fullAccess restorePending={restorePending} choose={choose} manage={vi.fn()} />)
   const trigger = document.querySelector('.composer-approval-trigger')
-  trigger.getBoundingClientRect = () => ({ width: 150, height: 30, left: 20, top: 40, bottom: 70 })
+  trigger.getBoundingClientRect = () => new window.DOMRect(20, 580, 150, 30)
   await act(async () => trigger.click())
-  const description = (name) => {
-    const option = document.querySelector(`[role="menuitemradio"][aria-label="${name}"]`)
-    return document.getElementById(option.getAttribute('aria-describedby')).textContent
-  }
-  expect(description('寫入或執行前詢問')).toMatch(/內建會話待辦.*todo_write.*免問/)
-  expect(description('完整存取權')).toMatch(/run_command.*cua_control.*逐次詢問/)
-  expect(description('要求核准')).toContain('每次工具操作')
+  const menu = document.getElementById(trigger.getAttribute('aria-controls'))
+  const options = [...menu.querySelectorAll('[role="menuitemradio"]')]
+  expect(options.map((option) => option.ariaLabel)).toEqual(['要求核准', '代我核准', '完整存取權'])
+  expect(menu.querySelector('[role="menuitem"]').textContent.trim()).toBe('會話權限')
+  return { trigger, menu, options, choose }
+}
+
+it('shows only the three public choices and explains where separate permission is still needed', async () => {
+  const { trigger, menu, options, choose } = await openMenu('ask-changes')
+  expect(options.map(o => o.querySelector('small').textContent)).toEqual([
+    '改檔或執行指令前先問我', '由 AI 代審，必要時再問我', '可直接改檔、連網及執行指令',
+  ])
+  const [ask, delegate, full] = options.map((option) =>
+    document.getElementById(option.getAttribute('aria-describedby')).textContent)
+  expect(ask).toMatch(/讀取專案.*更新進度免問.*改檔.*執行指令前會先問你/)
+  expect(delegate).toMatch(/AI 只審查需要額外核准的操作.*必要時會問你/)
+  expect(full).toMatch(/改檔.*執行指令.*控制電腦免逐次核准.*應用程式.*滑鼠和鍵盤仍須另行授權/)
+  expect(menu.textContent).not.toMatch(/ask-all|scoped|todo_write|run_command|cua_control/)
+  expect(trigger.ariaLabel).toBe('核準模式 · 要求核准')
+  expect(document.activeElement).toBe(options[0])
+  expect(options.map((option) => option.ariaChecked)).toEqual(['true', 'false', 'false'])
+  expect(options.map((option) => option.querySelectorAll('svg').length)).toEqual([2, 1, 1])
+  expect(choose).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['ask-all', '讀取專案時也會詢問'],
+  ['scoped', '只允許先前授權的操作'],
+])('preserves %s until an explicit replacement and leaves no false check mark', async (policy, note) => {
+  const { trigger, menu, options, choose } = await openMenu(policy)
+  expect(trigger.ariaLabel).toContain(note)
+  expect(menu.textContent).toContain(note)
+  expect(menu.querySelector('[aria-checked="true"]')).toBeNull()
+  expect(document.activeElement).toBe(options[0])
+  expect(choose).not.toHaveBeenCalled()
+  await act(async () => options[0].click())
+  expect(choose.mock.calls).toEqual([['ask-changes']])
+  expect(document.activeElement).toBe(trigger)
+  expect(trigger.ariaExpanded).toBe('false')
+})
+
+it('marks granted full access in both surfaces and clears it after revocation', async () => {
+  const { trigger, menu, options, choose } = await openMenu('full-access')
+  expect(trigger.dataset.fullAccess).toBe('true')
+  expect(document.activeElement).toBe(options[2])
+  expect(options[2].ariaChecked).toBe('true')
+  await render(<ApprovalSelect compact value={activeApprovalPolicy('full-access', false, true)} fullAccess choose={choose} />)
+  expect(trigger.dataset.fullAccess).toBeUndefined()
+  expect(menu.querySelector('[aria-checked="true"]')).toBe(options[0])
+  expect(document.activeElement).toBe(options[0])
+  expect(choose).not.toHaveBeenCalled()
+})
+
+it.each(['ask-changes', 'scoped'])('lets the user replace pending full access without selecting %s', async (fallback) => {
+  const { trigger, menu, options, choose } = await openMenu(fallback, true)
+  expect(trigger.textContent).toBe('完整存取權 · 待驗證')
+  expect(trigger.ariaLabel).toContain('完整存取權 · 待驗證')
+  expect(trigger.dataset.fullAccess).toBeUndefined()
+  expect(document.getElementById(menu.getAttribute('aria-describedby')).textContent).toBe('完整存取權 · 待驗證')
+  expect(menu.querySelector('[aria-checked="true"]')).toBeNull()
+  expect(document.activeElement).toBe(options[0])
+  expect(choose).not.toHaveBeenCalled()
+  await act(async () => options[0].click())
+  expect(choose.mock.calls).toEqual([['ask-changes']])
+  expect(document.activeElement).toBe(trigger)
+})
+
+it('keeps the compact menu in view when the anchor has no room above it', async () => {
+  const { trigger, menu, choose } = await openMenu('delegate')
+  Object.defineProperties(menu, { offsetWidth: { value: 330 }, scrollHeight: { value: 206 } })
+  window.innerWidth = 360
+  window.innerHeight = 430
+  trigger.getBoundingClientRect = () => new window.DOMRect(260, 42, 36, 32)
+  await act(async () => window.dispatchEvent(new window.Event('resize')))
+  expect(menu.style.left).toBe('18px')
+  expect(menu.style.top).toBe('82px')
+  expect(menu.style.maxHeight).toBe('336px')
+  expect(document.activeElement.ariaLabel).toBe('代我核准')
   expect(choose).not.toHaveBeenCalled()
 })
 

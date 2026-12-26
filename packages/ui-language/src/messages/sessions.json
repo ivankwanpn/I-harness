@@ -1,4 +1,8 @@
 {
+  "已啟動 {round} 輪": ["已开始 {round} 轮","Rounds started: {round}"],
+  "已復原預覽中的編輯，其他檔案保持原狀。": ["已恢复预览中的编辑，其他文件保持原状。","Reverted the edits shown in the preview. Other files are unchanged."],
+  "只會復原下方列出的檔案編輯。命令和外部程式造成的變更不在復原範圍內。": ["只会恢复下方列出的文件编辑。命令和外部程序造成的更改不在恢复范围内。","Only the file edits listed below will be reverted. This excludes changes made by commands and other programs."],
+  "這個檔案有未確認的寫入。請核對目前內容，暫不提供復原。": ["此文件有未确认的写入。请核对当前内容，暂不提供恢复。","An earlier write to this file is unconfirmed. Check the current content. Restore is unavailable."],
   "待繼續的目標": ["待继续的目标","Goal on hold"],
   "已暫停的目標": ["已暂停的目标","Paused goal"],
   "受阻的目標": ["受阻的目标","Blocked goal"],

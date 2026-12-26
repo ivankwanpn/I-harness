@@ -32,7 +32,7 @@ function mapFailure(error) {
 }
 
 // The only accepted input is a pointer into an existing session. Source,
-// replacement and versions all come from committed direct tool receipts.
+// replacement and versions all come from committed direct or nested tool receipts.
 export function workspaceRestores({ storage, root, location, assertWorkspace, workspace, identity }) {
   function ledger(sessionId, birth) {
     const header = { kind: 'ih-neo/workspace-restores', schema: 1, sessionId, birth }
@@ -44,7 +44,8 @@ export function workspaceRestores({ storage, root, location, assertWorkspace, wo
       const entry = payload(row)
       if (!entry || !id(entry.digest) || !id(entry.version) ||
           !['remove', 'restore'].includes(entry.action) || typeof entry.path !== 'string') throw unsupported()
-      if (entry.start === request.start && entry.inputId === request.inputId) files.add(entry.path)
+      if (entry.start === request.start && entry.inputId === request.inputId && entry.version === request.version)
+        files.add(entry.path)
     }
     return files
   }

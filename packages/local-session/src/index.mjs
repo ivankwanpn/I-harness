@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, opendir, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { openRuntime } from './runtime-modules.mjs'
 import { mountSessionTools } from './tool-profile.mjs'
 import { modelUsageStore } from './usage-store.mjs'
@@ -120,7 +121,9 @@ export { TEAMMATES_MODE_JOURNAL_KIND, teammatesMode } from './teammates-mode.mjs
 export { PTC_MODE_JOURNAL_KIND, ptcMode } from './ptc-mode.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
 export { goalVerificationDiagnostic } from './goal-verification-diagnostic.mjs'
-export { requiresRecordedApproval, recoveryFileKey } from './tool-recovery.mjs'
+export {
+  requiresRecordedApproval, recoveryFileKey, toolNotStarted, recoveryArgsDigest, recoveryOperationKey, commandSucceeded,
+} from './tool-recovery.mjs'
 export {
   GOAL_V3_COORDINATOR_CODES,
   GOAL_V3_ROUND_INPUT_PREFIX,
@@ -248,7 +251,7 @@ import { turnPresentations, presentModel } from './model-presentation.mjs'
 import { questionWaitPreferences } from './question-wait.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
-import { goalV3Meter, readGoalV3TurnUsage, withGoalV3Receipts } from './goal-v3-usage.mjs'
+import { allowGoalV3Retry, goalV3Meter, readGoalV3TurnUsage, withGoalV3Receipts } from './goal-v3-usage.mjs'
 import { goalV3Tools } from './goal-v3-tools.mjs'
 import {
   createGoalV3Coordinator,
@@ -357,6 +360,7 @@ export {
   PTC_RUN_JOURNAL_KIND,
   PTC_RUN_JOURNAL_SCHEMA,
   canonicalPtcRunRecord,
+  recoverCommittedProgram,
   createPtcRunJournal,
 } from './ptc-runs.mjs'
 
@@ -383,6 +387,50 @@ function commitLogGeneration(storage, workspace = false) {
   if (workspace && (typeof storage.openCommitLog !== 'function' || typeof storage.createCommitLog !== 'function'))
     throw new TypeError('Commit-log storage must implement openCommitLog and createCommitLog.')
   return generation
+}
+
+const privateLocation = () => localFailure('COMMAND_OUTPUT_LOCATION_INVALID',
+  'Choose a project directory separate from Neo storage and settings.')
+
+function containsPath(root, candidate) {
+  const relative = path.relative(root, candidate)
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
+}
+
+// Settings and output stores are created lazily. Bind both the configured
+// name and its physical location, including a not-yet-created path below a link.
+async function privateLocationPath(directory) {
+  for (let parent = directory; ; parent = path.dirname(parent)) {
+    try {
+      return path.join(await realpath(parent), path.relative(parent, directory))
+    } catch {
+      if (path.dirname(parent) === parent) return directory
+    }
+  }
+}
+
+async function workspaceFileScope(stateRoot) {
+  const settings = resolveSettingsPath()
+  const configured = [stateRoot, path.join(stateRoot, 'managed-command-output'), path.dirname(settings), settings]
+  const physical = await Promise.all(configured.map(privateLocationPath))
+  const privatePaths = new Set([...configured, ...physical])
+  return async (workspace, { dev, ino }) => {
+    const excludedRoots = []
+    for (const root of privatePaths) {
+      if (containsPath(root, workspace)) {
+        // Allow a linked checkout (or its subfolder), not the worktree store itself.
+        const trees = path.join(root, 'worktrees')
+        if ((root === stateRoot || root === physical[0]) && containsPath(trees, workspace)) {
+          const child = path.relative(trees, workspace).split(path.sep)[0]
+          if (child && (await lstat(path.join(trees, child, '.git')).catch(() => undefined))?.isFile()) continue
+        }
+        throw privateLocation()
+      }
+      if (containsPath(workspace, root) && !excludedRoots.some(dir => containsPath(dir, root)))
+        excludedRoots.push(root)
+    }
+    return Object.freeze({ dev, ino, ...(excludedRoots.length && { excludedRoots: Object.freeze(excludedRoots) }) })
+  }
 }
 
 function localState({ home = process.env.IH_NEO_HOME, storage = neoCommitLog } = {}) {
@@ -516,11 +564,17 @@ export async function localWorkspace(directory, options = {}) {
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const guideLimit = configuredInstructionBytes(instructionBytes)
-  const info = await stat(workspace, { bigint: true })
-  if (!info.isDirectory()) throw localFailure('INVALID_WORKSPACE', 'Workspace must be a directory.')
+  const directoryInfo = await stat(workspace, { bigint: true })
+  if (!directoryInfo.isDirectory()) throw localFailure('INVALID_WORKSPACE', 'Workspace must be a directory.')
+  const fileScope = await workspaceFileScope(stateRoot)
+  const info = await fileScope(workspace, directoryInfo)
+  const containsPrivateFiles = !!info.excludedRoots
+  function requireSeparateGitRoot() {
+    if (containsPrivateFiles) throw privateLocation()
+  }
   const directoryId = hash(info.dev + ':' + info.ino)
   const workKey = pathKey(workspace)
-  const withUserInstructions = userInstructions(stateRoot, workspace)
+  const withUserInstructions = userInstructions(stateRoot, workspace, info)
   const workspaceKey = hash(workKey)
   const pathRoot = path.join(sessionsRoot, workspaceKey)
   const usageRoot = path.join(stateRoot, 'usage', workspaceKey, directoryId)
@@ -541,16 +595,25 @@ export async function localWorkspace(directory, options = {}) {
     )
       throw localFailure('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新開啟。')
   }
-  let managedCommandsSnapshot
-  if (options.managedCommands === true) {
+  let managedCommandsSnapshot, managedCommandIssue
+  if (containsPrivateFiles) {
+    managedCommandIssue = 'COMMAND_OUTPUT_LOCATION_INVALID'
+  } else if (options.managedCommands === true) {
     const { managedCommandTool } = await import('@ih-neo/managed-command')
-    const tool = managedCommandTool({
-      workspace,
-      identity: { dev: info.dev, ino: info.ino },
-      assertWorkspace,
-      outputDir: path.join(stateRoot, 'managed-command-output'),
-    })
-    managedCommandsSnapshot = Object.freeze([tool])
+    try {
+      const tool = managedCommandTool({
+        workspace,
+        identity: { dev: info.dev, ino: info.ino },
+        assertWorkspace,
+        outputDir: path.join(stateRoot, 'managed-command-output'),
+      })
+      managedCommandsSnapshot = Object.freeze([tool])
+    } catch (error) {
+      // Never spill raw command output into a project or silently substitute a
+      // less restricted runner. Other project tools need no command directory.
+      if (error?.code !== 'COMMAND_OUTPUT_LOCATION_INVALID') throw error
+      managedCommandIssue = error.code
+    }
   }
   const settings = await openSettings()
   const sources = projectSources({
@@ -558,6 +621,7 @@ export async function localWorkspace(directory, options = {}) {
     directoryId,
     workspace,
     lookup: lookupProject,
+    fileScope,
     assertWorkspace,
   })
   let storage, generation
@@ -934,7 +998,7 @@ export async function localWorkspace(directory, options = {}) {
   const writers = new WeakMap()
   const activeToolImages = new Map()
   const search = (source, args, signal, progress) =>
-    runSourceSearch({ workspace, dev: info.dev, ino: info.ino, ...source }, args, signal, progress)
+    runSourceSearch({ workspace, ...info, ...source }, args, signal, progress)
   const images = (sessionId) =>
     sessionImageStore(
       path.join(pathRoot, '.images', directoryId, hash(sessionId)),
@@ -971,7 +1035,10 @@ export async function localWorkspace(directory, options = {}) {
           'SESSION_NOT_PROPOSAL',
           'Select a new session ID with --propose to work on an isolated Git ref.',
         )
-      if (header.proposal !== undefined) proposalBinding(header.proposal)
+      if (header.proposal !== undefined) {
+        requireSeparateGitRoot()
+        proposalBinding(header.proposal)
+      }
       if (verifyNode && !header.proposal)
         throw localFailure(
           'VERIFY_PROPOSAL_REQUIRED',
@@ -1046,6 +1113,7 @@ export async function localWorkspace(directory, options = {}) {
           'Create a new Git proposal with --propose before enabling its verifier.',
         )
       options = { ...options, root: await storageRoot(sessionId, true) }
+      if (propose) requireSeparateGitRoot()
       const binding = propose ? await newProposalBinding(workspace) : undefined
       const authorized =
         !initialPreset && lookupProject ? await sources.capture({ proposal: !!binding }) : undefined
@@ -1425,12 +1493,29 @@ export async function localWorkspace(directory, options = {}) {
         command: id => goalV3For(sessionId, goalBirth).lookup(id),
         legacy: () => goalRuns.local(sessionId, goalBirth),
       })
-      const reserveGoalAttempt = request => {
+      const permitGoalV3Retry = async request => {
+        const input = session?.input(request.inputId)
+        if (!goalV3Coordinator || input?.origin?.kind !== 'goal' || input.status !== 'started' ||
+            input.start !== request.start) return false
+        const view = await goalV3For(sessionId, goalBirth).state()
+        const { goal } = view
+        if (goal?.ref.id !== input.origin.goalId || goal.openRound !== input.origin.round ||
+            goal.status === 'paused') return false
+        // The host can still authorize a final answer after a model-reported completion.
+        if (goal.status === 'active') {
+          if (goal.ref.revision !== input.origin.revision || goalV3Coordinator.activation() !== 'armed') return false
+        } else if (!authorizeEffect) return false
+        return allowGoalV3Retry(goalMeterFor(sessionId, goalBirth), ledger, view, request)
+      }
+      const reserveGoalAttempt = async request => {
         if (request.purpose !== 'turn' || !isGoalV3RoundInput(request.inputId)) return
         const input = session?.input(request.inputId)
         if (input?.origin?.kind !== 'goal' || input.start !== request.start ||
             !log.open || writers.get(log) !== sessionId)
           throw localFailure('GOAL_AUTHORITY_REQUIRED', '無法核對原目標回合。')
+        // Context recovery issues a fresh physical request without a transport wait.
+        if (request.contextRetry === 1 && request.attempt === 1 && !await permitGoalV3Retry(request))
+          throw localFailure('MODEL_RETRY_DECLINED', '模型重試已停止。')
         return goalMeterFor(sessionId, goalBirth).reserve({ ...input.origin, inputId: input.inputId }, request)
       }
       const recordUsage = usageReporter({
@@ -1442,8 +1527,10 @@ export async function localWorkspace(directory, options = {}) {
         async permitRetry(pending) {
           if (!pending || pending.outcome !== 'retry-pending') return false
           if (pending.purpose === 'aside') return sameAside(pending)
-          if (pending.purpose === 'turn' && !await stillAuthorized(pending.inputId)) return false
-          if (pending.purpose !== 'turn' || !isGoalInput(pending.inputId)) return true
+          if (pending.purpose !== 'turn') return true
+          if (!await stillAuthorized(pending.inputId)) return false
+          if (isGoalV3RoundInput(pending.inputId)) return permitGoalV3Retry(pending)
+          if (!isGoalInput(pending.inputId)) return true
           const current = await goalDomain.state()
           return allowGoalRetry(goalRuns.local(sessionId, goalBirth), current, pending)
         },
@@ -1620,6 +1707,7 @@ export async function localWorkspace(directory, options = {}) {
                       workspace: root.workspace,
                       dev: root.identity.dev,
                       ino: root.identity.ino,
+                      excludedRoots: root.identity.excludedRoots,
                       binding: root.binding,
                     },
                     args,
@@ -1639,7 +1727,12 @@ export async function localWorkspace(directory, options = {}) {
           !retainReadOnly &&
           log.mode === 'write' &&
           writers.get(log) === sessionId
-        let activeProgramEvidence
+        // The PTC switch only controls new invocations. Evidence from older
+        // runs remains readable under the same session and journal birth.
+        const programEvidence = createPtcRunJournal(
+          storage, path.join(stateRoot, 'ptc-runs', workspaceKey, directoryId),
+          sessionId, goalBirth, assertWorkspace, { stateRoot },
+        )
         const goalV3Mounted = goalV3Live
           ? goalV3Tools({
               sessionId,
@@ -1650,7 +1743,7 @@ export async function localWorkspace(directory, options = {}) {
               activation: goalV3Coordinator,
               evidenceSource: { log, workspace, proposal, assertWorkspace, jobs: backgroundJobs, localReceipt, hasCurrentGoalRef,
                 info, activityGeneration, isTeammateTranscript,
-                readProgram: (log, key) => activeProgramEvidence?.recover(log, key) },
+                readProgram: (log, key) => programEvidence.recover(log, key) },
             }).map((tool) => ({
               ...tool,
               async execute(args, ctx) {
@@ -1705,15 +1798,7 @@ export async function localWorkspace(directory, options = {}) {
             // F3 independent evidence journal, bound to this session birth.
             // Construction is passive: the journal directory is created only
             // when a real run is appended, never on workspace open/read.
-            const ptcRunRecorder = createPtcRunJournal(
-              storage,
-              path.join(stateRoot, 'ptc-runs', workspaceKey, directoryId),
-              sessionId,
-              goalBirth,
-              assertWorkspace,
-              { stateRoot },
-            )
-            activeProgramEvidence = ptcRunRecorder
+            const ptcRunRecorder = programEvidence
             const makeProgram = (bindings) => createPtcRunCodeTool({
               config: ptcConfig,
               createRuntime: ptcRuntimeFactory,
@@ -2491,6 +2576,7 @@ export async function localWorkspace(directory, options = {}) {
     await assertWorkspace()
     const reader = !observed && (await location(sessionId).read(true))
     const header = observed || (reader && (await withResource(reader, (log) => log.header())))
+    if (header?.proposal || (!header && propose)) requireSeparateGitRoot()
     if (header || !propose) return { binding: header?.proposal }
     const current = await stat(workspace, { bigint: true })
     if (current.ino !== info.ino || current.dev !== info.dev)
@@ -2567,7 +2653,7 @@ export async function localWorkspace(directory, options = {}) {
   const related = relatedWork({
     storage,
     root: path.join(stateRoot, 'related-code', workspaceKey, directoryId),
-    identity: { workspace, dev: info.dev, ino: info.ino },
+    identity: { workspace, ...info },
     assertWorkspace,
     async owner(id, q, signal, initialProposal) {
       signal.throwIfAborted()
@@ -2580,8 +2666,10 @@ export async function localWorkspace(directory, options = {}) {
         const p = await openGitProposal(workspace, own.binding)
         return { ...own, revision: q.revision ?? (await p.status()).revision }
       }
-      if (!log && (q.revision || initialProposal))
+      if (!log && (q.revision || initialProposal)) {
+        requireSeparateGitRoot()
         return { ...own, initial: true, revision: q.revision ?? (await newProposalBinding(workspace)).base }
+      }
       return own
     },
   })
@@ -2619,12 +2707,13 @@ export async function localWorkspace(directory, options = {}) {
         { stateRoot },
       ),
     workspaceChatTools: (log, authorizeWrite) => [
-      gitChangesTool(workspace, assertWorkspace),
+      ...(!containsPrivateFiles ? [gitChangesTool(workspace, assertWorkspace)] : []),
       ...workspaceEditTools(workspace, info, log
         ? (file, version, ctx) => reviewedWorkspaceFile(log, file, version, ctx)
         : undefined, authorizeWrite),
     ],
     /** Separate command authority, enabled only by the explicit managedCommands host opt-in. */
+    ...(managedCommandIssue && { managedCommandIssue }),
     workspaceCommandTools: () => Object.freeze(managedCommandsSnapshot ? [...managedCommandsSnapshot] : []),
     webSearch: webSearch.settings,
     titles,
@@ -3202,6 +3291,7 @@ export async function localWorkspace(directory, options = {}) {
     diff,
     async review(binding, request, signal) {
       await assertWorkspace()
+      requireSeparateGitRoot()
       if (binding) return (await openGitProposal(workspace, binding)).review(request, signal)
       try {
         if (request?.gitView === 'status') return await readDirectoryStatus(workspace, assertWorkspace, signal)
@@ -3236,6 +3326,7 @@ export async function localWorkspace(directory, options = {}) {
       await assertWorkspace()
       signal.throwIfAborted()
       if (binding) {
+        requireSeparateGitRoot()
         const proposal = await openGitProposal(workspace, binding)
         return { source: 'proposal', ...(await proposal.readRecordedFilePage(args, signal)) }
       }
@@ -3261,6 +3352,7 @@ export async function localWorkspace(directory, options = {}) {
     rewind: proposalRewind(withProposal),
     async prepareWorktree(signal) {
       await assertWorkspace()
+      requireSeparateGitRoot()
       const plan = await prepareGitWorktree(workspace, path.join(stateRoot, 'worktrees'), signal)
       await assertWorkspace()
       return plan

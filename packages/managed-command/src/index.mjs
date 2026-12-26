@@ -15,7 +15,7 @@ export const OUTPUT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 export const MAX_RETAINED_RUNS = 32
 
 export const RUN_COMMAND_DESCRIPTION =
-  'Run one foreground, non-interactive command in the workspace using the platform shell (Windows PowerShell on Windows, /bin/sh on POSIX). Use this to run tests, builds, or other project commands. The command receives the exact text in command; standard input is closed and background jobs are not supported. A nonzero exit code is a normal command result, not a tool failure. Every call requires a fresh operator approval. The child runs with the host user authority: the working directory is only its starting directory, not a sandbox, and it may read or write other accessible files and use the network.'
+  'Run one foreground, non-interactive command in the workspace using the platform shell (Windows PowerShell on Windows, /bin/sh on POSIX). Use this to run tests, builds, or other project commands. The command receives the exact text in command; standard input is closed and background jobs are not supported. A nonzero exit code is a normal command result, not a tool failure. Each call is checked against the active approval policy. Full access permits automatic execution. The child runs with the host user authority: the working directory is only its starting directory, not a sandbox, and it may read or write other accessible files and use the network.'
 
 const WINDOWS_ENV = new Set([
   'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'PATH', 'OS',

@@ -27,6 +27,16 @@ function result(revision, callId, outputPreview, extra = {}) {
   }
 }
 
+it.each([['delegate','代審未核准'],['host','操作未獲授權'],[undefined,'已拒絕']])(
+  'retains the decision source %s when the corresponding tool result arrives', (approvalOrigin, label) => {
+    const rows = timelineRows([
+      ...opening,request('demo'),
+      {revision:4,approvalOrigin,fact:{type:'tool/approval', ...turn,request:3,callId:'demo',decision:'deny'}},
+      result(5,'demo','The operation was not approved.',{errorCode:'TOOL_APPROVAL_DENIED'}),
+    ])
+    expect(rows.find(r=>r.id==='tool:3:demo').title).toBe(label+' · operation')
+  })
+
 it('keeps full and truncated previews as text, linking each to its own result revision', () => {
   const fullRef = 'ro1.' + 'a'.repeat(64)
   const truncatedRef = 'ro1.' + 'b'.repeat(64)

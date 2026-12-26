@@ -127,6 +127,12 @@ export interface PtcErrorInfo {
 export interface PtcToolErrorInfo {
   readonly code: PtcToolErrorCode
   readonly message: string
+  /** Optional application code supplied by the host, separate from the wire category. */
+  readonly toolCode?: string
+}
+
+export function isHostToolCode(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,95}$/.test(value)
 }
 
 // Guest -> host
@@ -262,7 +268,8 @@ function parseError(
 ): PtcErrorInfo | PtcToolErrorInfo {
   const record = recordAt(value, path, 'error')
   for (const key of Object.keys(record)) {
-    if (key !== 'code' && key !== 'message') fail(`unknown error field: ${key}`, `${path}.${key}`)
+    if (key !== 'code' && key !== 'message' && !(toolOnly && key === 'toolCode'))
+      fail(`unknown error field: ${key}`, `${path}.${key}`)
   }
   const code = textField(record, 'code', path)
   if (!CODE.test(code) || (toolOnly && !TOOL_ERROR_CODE_SET.has(code))) {
@@ -272,6 +279,11 @@ function parseError(
   if (message.length === 0) fail('error message must not be empty', `${path}.message`)
   if (message.length > limits.maxStructuredStringLength) {
     fail('error message exceeds maxStructuredStringLength', `${path}.message`)
+  }
+  if (Object.hasOwn(record, 'toolCode')) {
+    if (!isHostToolCode(record.toolCode) || (code !== 'tool-error' && code !== 'denied'))
+      fail('invalid host tool code', `${path}.toolCode`)
+    return Object.freeze({ code, message, toolCode: record.toolCode }) as PtcToolErrorInfo
   }
   return Object.freeze({ code, message }) as PtcErrorInfo | PtcToolErrorInfo
 }

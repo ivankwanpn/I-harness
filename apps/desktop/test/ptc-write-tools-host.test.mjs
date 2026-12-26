@@ -537,6 +537,8 @@ it('desktop explicit env: human enable + normal ask-changes cards guard every ne
   ])
   expect(record.calls[0].outcome).toEqual({ kind: 'denied' })
   expect(record.calls[4].outcome).toEqual({ kind: 'denied' })
+  for (const index of [0, 4])
+    expect(record.calls[index]).toMatchObject({ notStarted: true, errorCode: 'TOOL_APPROVAL_DENIED' })
   expect(record.calls[0].args).toEqual({ path: 'created.txt', content: 'first attempt' })
   expect(record.calls[4].args).toMatchObject({ oldText: 'EDITED', newText: 'SHOULD_NOT_HAPPEN' })
   expect(await readFile(f.file('created.txt'), 'utf8')).toBe('EDITED content\n')
@@ -671,7 +673,7 @@ it('desktop ask-all: concurrent nested read approvals are presented one at a tim
     ],
   })
   expect(record.calls).toEqual([
-    { tool: 'read_file', status: 'denied' },
+    { tool: 'read_file', status: 'denied', errorCode: 'TOOL_APPROVAL_DENIED', notStarted: true },
     { tool: 'read_file', status: 'success' },
   ])
   // Arguments and intermediate results are private receipts. Check them at
@@ -786,6 +788,7 @@ it('desktop guarded writes: a human approval wait longer than the guest timeout 
     ['c1', 'create_workspace_file', 'settled', true, true, true, 'success'],
     ['c2', 'create_workspace_file', 'settled', true, true, true, 'denied'],
   ])
+  expect(record.calls[1]).toMatchObject({ notStarted: true, errorCode: 'TOOL_APPROVAL_DENIED' })
   await expect(readFile(f.file('approved.txt'), 'utf8')).resolves.toBe('approved by human\n')
   await expect(readFile(f.file('denied.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(readFile(f.file('target.txt'), 'utf8')).resolves.toBe('original\n')
@@ -1022,7 +1025,7 @@ it('regenerates program bindings for scoped permissions, Team and newly discover
   await f.next('turn/end')
 }, 45000)
 
-it('uses a live full-access grant once for a bound local runner and still confirms managed commands', async () => {
+it('uses the same live full-access grant for local and managed commands inside one program', async () => {
   const calls = []
   const f = await hostFixture('neo-ptc-authority-', {
     config: {
@@ -1045,22 +1048,19 @@ it('uses a live full-access grant once for a bound local runner and still confir
   expect(first.offered).toEqual(['run_code'])
   first.reply({ tool:'run_code', id:'nested-check', args:{ code:[
     "const result = await tools.run_local_command({command:'Write-Output 42'})",
-    "try { await tools.run_command({command:'node --version'}) }",
-    "catch (err) { inspect(result.stdout, err.code) }",
+    "const second = await tools.run_command({command:'node --version'})",
+    "inspect(result.stdout, second.exitCode)",
   ].join('\n') } })
-  const card = (await f.next('approval/pending')).item
-  expect(card).toMatchObject({ tool:'run_command', outerCallId:'nested-check', repeatable:false })
-  expect(calls).toEqual([['Write-Output 42', true]])
-  await f.request('approval/decide', { token:card.token,decision:'deny' })
   const reply = await f.next('model')
+  expect(calls).toEqual([['Write-Output 42', true]])
   expect(JSON.parse(reply.result.content)).toMatchObject({
-    status:'completed', value:['checked','denied'],
-    calls:[{tool:'run_local_command',status:'success'},{tool:'run_command',status:'denied'}],
+    status:'completed', value:['checked',0],
+    calls:[{tool:'run_local_command',status:'success'},{tool:'run_command',status:'success'}],
   })
   reply.reply({ text:'Done.' })
   await f.next('turn/end')
   expect(calls).toHaveLength(1)
-  expect(f.notices.filter(e=>e.type==='approval/pending' && e.item)).toHaveLength(1)
+  expect(f.notices.filter(e=>e.type==='approval/pending' && e.item)).toHaveLength(0)
 }, 45000)
 
 it('keeps instructions and distinct source pages for parallel program reads without sending the files', async () => {

@@ -45,6 +45,7 @@ import { conversationFinder } from './conversation-search.mjs'
 import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
 import { createApprovalReviewer } from './approval-reviewer.mjs'
+import { alreadyApproved, nextGoalPolicy, reviewInstructions } from './approval-routing.mjs'
 import { windowApprovals } from './window-approvals.mjs'
 import { commandReceipt, mergeCommandActivity } from './command-activity.mjs'
 import { createHash as createNodeHash } from 'node:crypto'
@@ -763,7 +764,8 @@ async function hostForWorkspace(
         post(id, { type: 'local-commands/changed', birth, commands })
     },
     lifetime: hostLifetime.signal,
-    runner: await config.openLocalRunner?.({ workspace: ws.workspace, directoryId: ws.directoryId }),
+    runner: ws.managedCommandIssue ? undefined
+      : await config.openLocalRunner?.({ workspace: ws.workspace, directoryId: ws.directoryId }),
   })
   const reviewer = createApprovalReviewer({
     scope: ws.sessionScope,
@@ -1169,7 +1171,8 @@ async function hostForWorkspace(
       async deliverMessage(effect) {
         const rootInputId = 'teammate:' + effect.messageId
         const grant = policies.current(id, birth)
-        const approval = grant?.policy === 'full-access' ? 'full-access' : undefined
+        const approval = grant?.policy ?? actors.get(id)?.session.snapshot().inputs
+          .findLast(i => i.origin?.kind === 'human')?.approval ?? 'scoped'
         const admitted = await submit(
           id,
           rootInputId,
@@ -1462,7 +1465,9 @@ async function hostForWorkspace(
         } finally {
           await verified?.dispose?.().catch(() => {})
         }
-        const approval = input.approval ?? 'scoped'
+        const originalPolicy = input.approval ?? 'scoped'
+        const approval = originalPolicy === 'scoped' ? originalPolicy :
+          nextGoalPolicy(originalPolicy, policies.current(id, birth)?.policy)
         if (!isApprovalPolicy(approval)) return null
         if (approval === 'full-access' && policies.current(id, birth)?.policy !== 'full-access') return null
         return {
@@ -1473,6 +1478,7 @@ async function hostForWorkspace(
             fingerprint: input.binding.fingerprint,
             mode: 'workspace',
             approval,
+            humanInputId: request.inputId,
           },
         }
       },
@@ -1544,8 +1550,24 @@ async function hostForWorkspace(
         }
         if (birth !== anchor.birth || !isWorkspaceSession(header))
           reject('GOAL_SOURCE_CHANGED', '原會話已變更。')
-        if (anchor.approval === 'full-access' && policies.current(id, birth)?.policy !== 'full-access')
+        const current = policies.current(id, birth)?.policy
+        // A scoped admission is narrowed at claim. Keeping its original
+        // label here lets Core exclude capabilities it never possessed.
+        const approval = anchor.approval === 'scoped' || current === 'scoped'
+          ? 'scoped' : nextGoalPolicy(anchor.approval, current)
+        if (approval === 'full-access' && current !== 'full-access')
           reject('GOAL_APPROVAL_CHANGED', '完整存取權已變更，請重新核對目標。')
+        // Only a creation bound to the user's Goal control can supply a
+        // literal objective. Never promote the model's own goal prompt.
+        let humanObjective
+        if (approval === 'delegate' && !anchor.humanInputId) {
+          const store = await ws.goalV3(id, birth)
+          const creation = await store.lookup(dispatch.goalId)
+          const active = await store.read()
+          if (creation?.type === 'create' && creation.actor === 'user' && creation.activationDigest &&
+              active?.ref.id === dispatch.goalId && active.ref.revision === dispatch.revision &&
+              active.objective === creation.objective) humanObjective = creation.objective
+        }
         return submit(
           id,
           dispatch.inputId,
@@ -1554,8 +1576,8 @@ async function hostForWorkspace(
           anchor.mode,
           undefined,
           undefined,
-          anchor.approval,
-          { birth, fingerprint: anchor.fingerprint, goalV3Ticket: dispatch },
+          approval,
+          { birth, fingerprint: anchor.fingerprint, goalV3Ticket: dispatch, humanObjective },
           undefined,
           undefined,
           origin,
@@ -1712,7 +1734,7 @@ async function hostForWorkspace(
         if (typeof raw.objective !== 'string' || !raw.objective.trim())
           reject('INVALID_GOAL_V3_CONTROL', '目標內容不能空白。')
         if (
-          raw.maxGoalRounds !== undefined &&
+          raw.maxGoalRounds != null &&
           (!Number.isSafeInteger(raw.maxGoalRounds) || raw.maxGoalRounds < 1)
         )
           reject('INVALID_GOAL_V3_CONTROL', '輪數上限必須是正整數。')
@@ -1738,7 +1760,7 @@ async function hostForWorkspace(
           fields.objective = raw.objective.trim()
         }
         if (raw.maxGoalRounds !== undefined) {
-          if (!Number.isSafeInteger(raw.maxGoalRounds) || raw.maxGoalRounds < 1)
+          if (raw.maxGoalRounds !== null && (!Number.isSafeInteger(raw.maxGoalRounds) || raw.maxGoalRounds < 1))
             reject('INVALID_GOAL_V3_CONTROL', '輪數上限必須是正整數。')
           fields.maxGoalRounds = raw.maxGoalRounds
         }
@@ -2031,8 +2053,12 @@ async function hostForWorkspace(
       const entry = goalV3Coordinators.get(id)
       if (entry?.birth === meta.birth) await entry.coordinator.wake().catch(() => {})
     }
+    // Pre-upgrade create commands normalized an omitted cap to 256. That
+    // receipt still answers a duplicate, but cannot authorize a new run.
+    const legacyReplay = result?.status === 'duplicate' && raw.type === 'create' &&
+      raw.maxGoalRounds === undefined && result.goal?.maxGoalRounds != null
     let activationFailed = false
-    if (raw.type === 'create' || raw.type === 'resume') {
+    if (!legacyReplay && (raw.type === 'create' || raw.type === 'resume')) {
       if (controlAnchor && result?.goal?.status === 'active') {
         const coordinator = await goalV3CoordinatorFor(id, meta.header, meta.birth)
         if (coordinator) {
@@ -2120,6 +2146,10 @@ async function hostForWorkspace(
         const birth = actor.log.records()[0].digest
         approvals.clearForPolicy(id, birth)
         reviewer.finish(id, fact.inputId)
+        // The round's route stays fixed, while authorization follows the
+        // same durable policy revision as nested and top-level requests.
+        const operation = actor.operatorInputs.get(fact.inputId)
+        if (operation?.goalV3 && operation.birth === birth) operation.approval = fact.policy
         if (
           change &&
           change.birth === birth &&
@@ -2439,19 +2469,16 @@ async function hostForWorkspace(
           // operator choice takes effect at claim, including later goal rounds.
           if (!input) return policy === 'full-access' ? 'ask-all' : undefined
           if (input.goalV3) {
-            // v3 goal rounds are pinned to the approval captured from the
-            // originating human foreground turn; full-access also needs the live window grant.
             if (!isApprovalPolicy(input.approval))
               return policy === 'full-access' ? 'ask-all' : undefined
-            if (input.approval === 'full-access') {
-              const grant = policies.current(id, actorBirth)
-              return grant?.policy === 'full-access' && grant.birth === input.birth
-                ? 'full-access'
-                : 'ask-all'
-            }
-            if (input.approval === 'delegate' && policies.current(id, actorBirth)?.policy === 'delegate')
+            const grant = policies.current(id, actorBirth)
+            const effective = nextGoalPolicy(input.goalPolicy ?? input.approval, grant?.policy)
+            if (effective === 'full-access' && (grant?.policy !== 'full-access' || grant.birth !== input.birth))
+              return 'ask-all'
+            if (effective === 'delegate')
               reviewer.admit(id, inputId, actorBirth)
-            return input.approval
+            input.approval = effective
+            return effective
           }
           const choice = policies.current(id, actorBirth)
           if (choice && (input.goal || input.selection !== choice)) {
@@ -2585,6 +2612,13 @@ async function hostForWorkspace(
             birth: log.records()[0].digest,
             policy: policyInfo?.policy ?? 'ask-all',
             ...(policyInfo?.confirmEachCall && { confirmEachCall: true }),
+            ...(call.name === 'run_command' && operatorInputs.get(context.inputId)?.workspaceEdits &&
+              workspaceCommands.some(t => t.definition.name === call.name) && { workspaceCommands: true }),
+            ...((call.name === 'cua_observe' || call.name === 'cua_control') &&
+              [computerUse, computerUseControl].some(runtime =>
+                runtime.toolPackage.tools.some(t => t.definition.name === call.name && t.effect === effect)) &&
+              !config.toolPackages?.some(p => p.tools?.some(t => t.definition.name === call.name)) &&
+              { computerUse: true }),
             ...(operatorInputs.get(context.inputId)?.workspaceEdits &&
               effect === 'write' &&
               (projectSource?.workspaceEdits === true ||
@@ -2612,7 +2646,7 @@ async function hostForWorkspace(
           // Reporting the terminal status of an already authorized automatic
           // round is session bookkeeping. Keep the existing approval gate for
           // creation, resume, edits, manual turns and every external effect.
-          if (source.policy === 'ask-changes' && !source.confirmEachCall && !source.reevaluated &&
+          if ((source.policy === 'ask-changes' || source.policy === 'delegate') && !source.confirmEachCall && !source.reevaluated &&
               !projectSource && !source.proposalRef && effect === 'write' && call.name === 'update_goal' &&
               operatorInputs.get(context.inputId)?.goalV3) {
             const origin = actors.get(id)?.session.input(context.inputId)?.origin
@@ -2627,13 +2661,13 @@ async function hostForWorkspace(
               return 'allow'
             }
           }
-          // Controlled computer-use actions always require explicit human
-          // confirmation, including under full-access. They never receive a
-          // host-attested automatic full-access allowance.
-          if (
-            source.policy === 'full-access' &&
-            !(source.confirmEachCall && (call.name === 'cua_control' || call.name === 'run_command'))
-          )
+          // Application and system-input consent are checked independently
+          // inside the computer-use runtime, even under full access.
+          // A new mode does not silently approve a pre-existing pending
+          // mutation. A fresh native grant can still satisfy a plain read.
+          if (source.reevaluated && (effect !== 'read' || source.confirmEachCall))
+            return approvals.ask(call, context, effect, source, audit, approvalOptions)
+          if (source.policy === 'full-access')
             return policies.decide({
               call,
               ctx: context,
@@ -2643,8 +2677,14 @@ async function hostForWorkspace(
               audit,
               grant: operatorInputs.has(context.inputId) ? policies.current(id, actorBirth) : undefined,
             })
-          if (source.reevaluated || source.confirmEachCall)
+          if (source.policy !== 'delegate' || source.reevaluated)
             return approvals.ask(call, context, effect, source, audit, approvalOptions)
+          if (alreadyApproved(call, effect, source, original)) {
+            await audit({ kind: 'session-operation', decision: 'allow', tool: call.name, birth: actorBirth,
+              inputId: context.inputId, start: context.start, request: context.request, callId: context.callId })
+            context.signal.throwIfAborted()
+            return 'allow'
+          }
           return reviewer.decide({
             call,
             ctx: context,
@@ -2652,6 +2692,17 @@ async function hostForWorkspace(
             source,
             audit,
             jobs,
+            roleCapabilities: team?.service.roleCapabilities,
+            policyRevision: policyInfo?.revision ?? context.start,
+            instructions: () => {
+              const active = actors.get(id)
+              const owner = operatorInputs.get(context.inputId)
+              const state = active?.session.approvalState()
+              if (!owner || !log.open || active?.log !== log || state?.policy !== 'delegate' ||
+                  state.inputId !== context.inputId || state.start !== context.start ||
+                  state.revision !== policyInfo?.revision) return []
+              return reviewInstructions(active.session.snapshot(), context, owner)
+            },
             human: (v) => approvals.ask(call, context, effect, v, audit, approvalOptions),
           })
         },
@@ -3058,10 +3109,12 @@ async function hostForWorkspace(
         if (controlled) {
           if (approval === 'full-access' && actor.log.records()[0].digest !== inputBirth)
             reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
-          const handoff = human || goalV3Ticket || goalTicket
+          const handoff = human || goalV3Ticket || goalTicket || origin?.purpose === 'teammate'
             ? await recoveryEvidence(ws, actor.loc, actor.log, {
                 approval, workspaceEdits,
+                automatic: !human,
                 goalId: goalV3Ticket?.goalId,
+                humanInputId: goalV3Ticket?.anchor?.humanInputId,
                 localReceipt: key => policies.localReceipt(id, actor.log.records()[0].digest, key),
                 continuing: human && continuationRequested(text),
                 ...(workspaceSession && { readTeam: () => teammateQuarantineStatus(id) }),
@@ -3073,7 +3126,7 @@ async function hostForWorkspace(
             ...(human && goalAtSend === undefined && attemptBirth === actor.log.records()[0].digest &&
               Number.isSafeInteger(emptyGoalSeq) && emptyGoalSeq > 0 && { emptyGoalSeq }),
             ...(handoff && { handoff }),
-            ...(human && (handoff || goalAtSend) && holdRequested(text) && { progressOnly: true }),
+            ...(human && holdRequested(text) && { progressOnly: true }),
             ...(human && attemptBirth === actor.log.records()[0].digest && continuationRequested(text) && {
               continueGoal: goalV3Ref(goalAtSend),
             }),
@@ -3081,7 +3134,9 @@ async function hostForWorkspace(
             goal: !!goalTicket,
             selection: currentPolicy,
             workspaceEdits,
-            ...(goalV3Ticket && { goalV3: true, approval, birth: scheduled.birth, authorize: goalV3Ticket.authorize }),
+            ...(goalV3Ticket && { goalV3: true, approval, birth: scheduled.birth, authorize: goalV3Ticket.authorize,
+              goalPolicy: goalV3Ticket.anchor.approval, humanInputId: goalV3Ticket.anchor.humanInputId,
+              humanObjective: scheduled.humanObjective }),
           })
         }
         if (approval === 'delegate') reviewer.admit(id, inputId, actor.log.records()[0].digest)
@@ -3568,6 +3623,7 @@ async function hostForWorkspace(
       selectionVersion: version,
       fullAccessEligible: policies.available && !pane.view.restrictedTools,
       fullAccessActive: policies.current(id, opened?.birth)?.policy === 'full-access',
+      ...(ws.managedCommandIssue && { managedCommandIssue: ws.managedCommandIssue }),
       ...(opened?.lastApproval && { lastApproval: opened.lastApproval }),
       ...(opened?.birth && { birth: opened.birth }),
       ...(opened?.hasProjectSources && { hasProjectSources: true }),

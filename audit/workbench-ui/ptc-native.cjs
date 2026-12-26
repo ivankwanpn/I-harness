@@ -90,10 +90,10 @@ async function scenario(win, proof, healthy) {
   await capture('ptc-settings.png')
   await tap('[aria-label="返回會話"]')
   await tap('.session-composer .composer-approval-trigger')
-  await tap('.composer-approval-menu [role="menuitemradio"][aria-label="寫入或執行前詢問"]')
+  await tap('.composer-approval-menu [role="menuitemradio"][aria-label="要求核准"]')
   await wait(() => ui((text) => {
     const field = document.querySelector('.session-composer .composer-input:enabled')
-    if (!field || !document.querySelector('.composer-approval-trigger[aria-label*="寫入或執行前詢問"]')) return false
+    if (!field || !document.querySelector('.composer-approval-trigger:enabled[aria-label="核準模式 · 要求核准"]')) return false
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, text)
     field.dispatchEvent(new Event('input', { bubbles: true }))
     return true

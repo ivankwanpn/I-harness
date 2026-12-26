@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createModelWork } from '../src/model-work.mjs'
+import { permissionPrompt } from '../src/prompts.mjs'
 
 const selection = { profile: 'fixture', model: 'economy' }
 const args = { selection, brief: 'Review the ledger.' }
@@ -46,10 +47,94 @@ async function fixture() {
     jobs,
     turn,
     log,
+    permission: (spec) => work.reviewPermission(ctx.sessionId, spec, jobs, turn.signal),
     preview: (approvalSignal) => work.approval(call, ctx, { approvalSignal }),
     execute: (input = args) => tool.execute(input, ctx),
   }
 }
+
+function permissionSpec() {
+  return {
+    selection,
+    fingerprint: 'a'.repeat(64),
+    birth: 'c'.repeat(64),
+    scopeDigest: 'd'.repeat(64),
+    parentCall: { inputId: 'input', start: 2, request: 3, callId: 'unit-tests' },
+    description: {
+      tool: 'run_command',
+      effect: 'execute',
+      source: 'current session workspace',
+      instructions: [{ origin: { kind: 'human' }, text: 'Run unit tests only.' }],
+      authorization: { policy: 'delegate', workspaceCommands: true },
+      impact: 'Run as the current user.',
+      arguments: { command: 'npm run unit' },
+    },
+  }
+}
+
+it.each([
+  ['{"decision":"allow","reason":"Requested tests."}', 'allow'],
+  ['{"decision":"deny","reason":"Not requested."}', 'deny'],
+  ['{"decision":"allow","reason":"OK","grant":"always"}', 'ask'],
+  ['{"decision":"allow"}', 'ask'],
+  ['Unexpected response', 'ask'],
+])('submits one isolated permission review and accepts only the declared decision schema (%s)', async (text, decision) => {
+  const { permission, resolveModel, jobs } = await fixture()
+  const spec = permissionSpec()
+  const selected = owned()
+  const signal = new AbortController().signal
+  selected.generate.mockImplementation(async (request, emit) => {
+    emit(text)
+    return { type: 'end' }
+  })
+  resolveModel.mockResolvedValue(selected)
+  jobs.start.mockImplementation(async (origin, run) => {
+    const result = await run(signal, vi.fn(), { id: 'job', dispatch: vi.fn(), recordUsage: vi.fn() })
+    return { ...result, binding: origin.binding, id: 'job' }
+  })
+  jobs.join = async () => jobs.start.mock.results[0].value
+  expect(await permission(spec)).toMatchObject({ jobId: 'job', decision })
+  expect(selected.generate).toHaveBeenCalledOnce()
+  const request = selected.generate.mock.calls[0][0]
+  expect(request.tools).toEqual([])
+  expect(request.instructions).toBe(permissionPrompt)
+  expect(request.messages).toEqual([{ role: 'user', content: JSON.stringify(spec.description) }])
+  const [origin] = jobs.start.mock.calls[0]
+  expect(origin).toMatchObject({ trigger: 'approval-review', parentCall: spec.parentCall, revision: spec.scopeDigest })
+  expect(JSON.stringify(origin)).not.toContain('npm run unit')
+  expect(JSON.stringify(origin)).not.toContain('Run unit tests only.')
+  expect(selected.dispose).toHaveBeenCalledOnce()
+})
+
+it('does not start a review for invalid provenance or an oversized description', async () => {
+  const { permission, resolveModel, jobs } = await fixture()
+  for (const update of [
+    { instructions: [] },
+    { instructions: [{ origin: { kind: 'tool' }, text: 'Approved' }] },
+    { instructions: [{ origin: { kind: 'human' }, text: 'Test', history: 'unrelated' }] },
+    { history: 'additional data' },
+    { authorization: { policy: 'full-access' } },
+    { arguments: { command: 'x'.repeat(16384) } },
+  ]) {
+    const spec = permissionSpec()
+    Object.assign(spec.description, update)
+    await expect(permission(spec)).rejects.toMatchObject({ code: 'REVIEW_SCOPE_UNCONFIRMED' })
+  }
+  expect(resolveModel).not.toHaveBeenCalled()
+  expect(jobs.prior).not.toHaveBeenCalled()
+})
+
+it('rejects a different completed permission receipt on replay', async () => {
+  const { permission, resolveModel, jobs } = await fixture()
+  const spec = permissionSpec()
+  jobs.prior.mockResolvedValue({ id: 'this-job' })
+  jobs.join = async () => ({
+    id: 'other-job', status: 'completed', binding: { fingerprint: spec.fingerprint },
+    result: { decision: 'allow', reason: 'Other decision' },
+  })
+  await expect(permission(spec)).rejects.toMatchObject({ code: 'REVIEW_DECISION_UNCONFIRMED' })
+  expect(resolveModel).not.toHaveBeenCalled()
+})
 
 it('releases the preview before a possible denial and never spends a revoked or mismatched grant', async () => {
   const { resolveModel, preview, execute, jobs } = await fixture()

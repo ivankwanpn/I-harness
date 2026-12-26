@@ -36,7 +36,7 @@ const wait = async (fn, name, ms = 14000) => {
         isGoal = user.includes('I-Harness generated goal round'),
         raw = p.result?.content ? JSON.parse(p.result.content) : null,
         n = raw?.modelContext?.toolNotice
-      if (/^Goal round \d+ of /.test(user)) {
+      if (/^Goal round \d+\b/.test(user)) {
         if (n) workspaceNotices.push(n.count)
         if (++workspaceRequests > 5) throw Error('Extra workspace Goal request after five identical reads')
         return { tool: 'read_file', id: 'workspace_read_' + workspaceRequests, args: { path: 'README.md' } }

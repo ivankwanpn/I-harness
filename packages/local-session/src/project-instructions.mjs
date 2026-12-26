@@ -45,6 +45,7 @@ export function guidanceSource(workspace, identity, proposal, budget = defaultIn
         } catch (e) {
           signal.throwIfAborted()
           if (['ENOENT', 'ENOTDIR', 'FILE_NOT_FOUND', 'NOT_A_FILE'].includes(e.code)) return
+          if (identity?.excludedRoots && e.code === 'WORKSPACE_PATH_DENIED') return
           throw e
         }
       },

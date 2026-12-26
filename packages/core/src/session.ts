@@ -119,6 +119,9 @@ type Flight = {
   stopping?: boolean
   pendingApproval?: AbortController
   pendingNestedApprovals?: Set<AbortController>
+  authorizing: number
+  /** Withdrawing the redirect cannot restore a revoked approval or its batch. */
+  redirectedBatch?: number
   waiting?: Set<AbortController>
   interruptedBatch?: number
   reconciled?: WeakSet<ToolOutput>
@@ -215,6 +218,17 @@ function failureCode(cause: unknown, fallback: string): string {
   return cause && typeof cause === 'object' && 'code' in cause && validCode(cause.code)
     ? cause.code
     : fallback
+}
+
+function approvalFailure(cause: unknown): ToolOutput {
+  // Only a closed question is an expected non-decision. Keep infrastructure
+  // errors (including failure to write the approval audit) visible to the owner.
+  if (failureCode(cause, '') !== 'APPROVAL_CLOSED') throw cause
+  return { errorCode: 'TOOL_APPROVAL_UNAVAILABLE', content: 'The approval request closed before dispatch.' }
+}
+
+function approvalDenied(): ToolOutput {
+  return { errorCode: 'TOOL_APPROVAL_DENIED', content: 'This tool call was not approved.' }
 }
 
 function waitForApproval(
@@ -725,6 +739,8 @@ class Session implements TextSession {
       })
       if (origin?.kind === 'human' && this.steeringWaits) {
         for (const waiter of target.waiting ?? []) waiter.abort()
+        if (target.pendingApproval || target.pendingNestedApprovals?.size || target.authorizing)
+          target.redirectedBatch = this.history.nextTool()?.request
         target.pendingApproval?.abort()
         for (const token of target.pendingNestedApprovals ?? []) token.abort()
       }
@@ -1064,6 +1080,7 @@ class Session implements TextSession {
           this.freshAdmissions.delete(id)
           const flight: Flight = {
             providerStarted: false,
+            authorizing: 0,
             id,
             model: fresh?.model,
             start: claim.revision,
@@ -1779,8 +1796,8 @@ class Session implements TextSession {
     return this.recordEffect(flight, fact, failure)
   }
 
-  private userRedirected(): boolean {
-    return !!this.steeringWaits && this.history.pendingSteerIds().some(
+  private userRedirected(flight: Flight, request: number): boolean {
+    return flight.redirectedBatch === request || !!this.steeringWaits && this.history.pendingSteerIds().some(
       id => this.history.steerState(id)?.origin?.kind === 'human')
   }
 
@@ -1836,9 +1853,11 @@ class Session implements TextSession {
   }
 
   private withheld(flight: Flight, request: number, name: string,
-    tool: ReturnType<SessionTools['prepare']>): ToolOutput | undefined {
+    tool: ReturnType<SessionTools['prepare']>, nested = false): ToolOutput | undefined {
     if (!tool || !this.effectRecovery) return
-    if (request === flight.interruptedBatch) return {
+    // The native batch was selected before the uncertainty. A nested program
+    // can inspect its error and choose a read or an independent operation.
+    if (!nested && request === flight.interruptedBatch) return {
       errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
       content: 'Skipped the remaining batch after an uncertain tool result. Verify the earlier operation first.',
     }
@@ -1864,16 +1883,18 @@ class Session implements TextSession {
   ): Promise<ToolOutput> {
     if (!this.authorizeEffect) return launch()
     const approvedAt = this.history.approval?.revision
+    flight.authorizing++
     return this.authorized(flight, 'tool', name).then(async ok => {
       // Keep the journal critical section short. The external operation and
       // the asynchronous owner lookup run outside it, only admission is serial.
       const admitted = await this.serial(() => {
+        flight.authorizing--
         if (!ok || context.signal.aborted) {
           this.refreshFlight(flight)
           return
         }
         this.checkDispatch(flight)
-        if (this.history.approval?.revision !== approvedAt || this.userRedirected()) return
+        if (this.history.approval?.revision !== approvedAt || this.userRedirected(flight, context.request)) return
         return { run: launch() }
       })
       return admitted?.run ?? {
@@ -1945,7 +1966,8 @@ class Session implements TextSession {
       | { ask: Ask; signal: AbortSignal; revoked: AbortSignal; info: Parameters<Ask>[3] }
     for (;;) {
       const action = await this.serial<Action>(async () => {
-        if (this.userRedirected()) {
+        if (reply) flight.pendingApproval = undefined
+        if (this.userRedirected(flight, request)) {
           checkPending(opts.ahead)
           return { result: this.redirectedResult() }
         }
@@ -2015,8 +2037,7 @@ class Session implements TextSession {
             info: Object.freeze({ policy, revision, confirmEachCall, reevaluated }),
           }
         }
-        flight.pendingApproval = undefined
-        if (current && 'cause' in current) throw current.cause
+        if (current && 'cause' in current) return { result: approvalFailure(current.cause) }
         if (current && current.decision !== 'allow' && current.decision !== 'deny')
           return {
             result: {
@@ -2034,10 +2055,7 @@ class Session implements TextSession {
             ...(switched && { policy, source: current ? 'responder' : 'policy' }),
           })
           checkPending(false)
-          if (current?.decision === 'deny')
-            return {
-              result: { errorCode: 'TOOL_APPROVAL_DENIED', content: 'The user declined this tool call.' },
-            }
+          if (current?.decision === 'deny') return { result: approvalDenied() }
         } else implicitDispatch = true
         current?.grant()
         const context = current ? current.context : { ...base, signal: controller.signal }
@@ -2539,7 +2557,12 @@ class Session implements TextSession {
     outerCallId: string,
   ): NonNullable<ToolContext['invokeNestedTool']> {
     const sessionId = this.journal.sessionId
+    let unreconciled = false
     return async (call, options = {}) => {
+      options.onDispatch?.('pending')
+      const cancelled = (): ToolOutput => ({
+        errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', content: 'The operation was stopped before dispatch.',
+      })
       const controller = flight.controller
       const inputId = flight.id
       const start = flight.start
@@ -2578,8 +2601,7 @@ class Session implements TextSession {
         !flight.stopping &&
         !controller.signal.aborted &&
         !combined.aborted
-      if (!usable())
-        return { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' }
+      if (!usable()) return cancelled()
       let prepared: ReturnType<SessionTools['prepare']>
       try {
         prepared = this.prepareTool(flight, normalized, flight.tools)
@@ -2587,13 +2609,19 @@ class Session implements TextSession {
         return { errorCode: 'TOOL_INVALID_ARGUMENTS', content: 'The nested tool arguments are invalid.' }
       }
       if (!prepared) return unavailable()
-      let reply: { revision: number; context: ToolContext; decision?: 'allow' | 'deny'; cause?: unknown } | undefined
+      let reply: { revision: number; token: AbortController; context: ToolContext; decision?: 'allow' | 'deny'; cause?: unknown } | undefined
+      // Only this nested question was revoked. Keep it on the human path
+      // through further switches without affecting a fresh sibling.
+      let reevaluated = false
       for (;;) {
         const action = await this.serial<NestedAction>(async () => {
-          if (!usable())
-            return { result: { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' } }
-          if (this.userRedirected()) return { result: this.redirectedResult() }
-          const blocked = this.withheld(flight, outerRequest, normalized.name, prepared)
+          if (reply) flight.pendingNestedApprovals?.delete(reply.token)
+          if (!usable()) return { result: cancelled() }
+          if (this.userRedirected(flight, outerRequest)) return { result: this.redirectedResult() }
+          if (unreconciled && prepared.effect !== 'read') return { result: {
+            errorCode: 'TOOL_EFFECT_UNRESOLVED', content: 'An earlier operation has no confirmed result. Verify it before retrying.',
+          } }
+          const blocked = this.withheld(flight, outerRequest, normalized.name, prepared, true)
           if (blocked) return { result: blocked }
           const approval = this.history.approval
           if (!approval) return { result: unavailable() }
@@ -2621,7 +2649,8 @@ class Session implements TextSession {
               },
             }
           const current = reply?.revision === revision ? reply : undefined
-          if (prepared.requiresApproval(policy) && !current) {
+          if (reply && !current) reevaluated = true
+          if ((reevaluated || prepared.requiresApproval(policy)) && !current) {
             if (!this.requestApproval)
               return {
                 result: {
@@ -2633,12 +2662,12 @@ class Session implements TextSession {
             ;(flight.pendingNestedApprovals ??= new Set()).add(token)
             return {
               ask: this.requestApproval,
-              info: Object.freeze({ policy, revision, confirmEachCall, reevaluated: false }),
+              info: Object.freeze({ policy, revision, confirmEachCall, reevaluated }),
               signal: AbortSignal.any([combined, token.signal]),
               token,
             }
           }
-          if (current?.cause !== undefined) throw current.cause
+          if (current && 'cause' in current) return { result: approvalFailure(current.cause) }
           if (current && current.decision !== 'allow' && current.decision !== 'deny')
             return {
               result: {
@@ -2646,10 +2675,7 @@ class Session implements TextSession {
                 content: 'No valid approval decision was received.',
               },
             }
-          if (current?.decision === 'deny')
-            return {
-              result: { errorCode: 'TOOL_APPROVAL_DENIED', content: 'The user declined this tool call.' },
-            }
+          if (current?.decision === 'deny') return { result: approvalDenied() }
           // The host may bind a one-use decision to the exact context
           // object. Only reuse it while the approval revision still matches.
           const context: ToolContext = current?.context ?? Object.freeze({
@@ -2664,11 +2690,19 @@ class Session implements TextSession {
             ...(flight.entry && { turnSignal: controller.signal }),
             outerCallId,
           })
-          return { result: this.guardedTool(flight, normalized.name, context, () => prepared.execute(context)) }
+          return { result: this.guardedTool(flight, normalized.name, context, () => {
+            options.onDispatch?.('started')
+            return prepared.execute(context)
+          }) }
         })
         if ('result' in action) {
           try {
-            return await action.result
+            const result = await action.result
+            // A host without a recovery policy cannot establish independence
+            // between writes. Reads remain available to inspect the first one.
+            if (result.outcomeUnknown && prepared.effect !== 'read' && flight.interruptedBatch !== outerRequest)
+              unreconciled = true
+            return result
           } catch (cause) {
             if (!combined.aborted) throw cause
             return { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' }
@@ -2691,11 +2725,9 @@ class Session implements TextSession {
           const decision = await waitForApproval(signal, () =>
             ask(normalized, context, prepared.effect, info, signal),
           )
-          reply = { revision: info.revision, decision, context }
+          reply = { revision: info.revision, decision, context, token }
         } catch (cause) {
-          reply = { revision: info.revision, cause, context }
-        } finally {
-          flight.pendingNestedApprovals?.delete(token)
+          reply = { revision: info.revision, cause, context, token }
         }
       }
     }
@@ -2724,7 +2756,8 @@ class Session implements TextSession {
       // A switch and an issue share one queue. Only receipt writes can suspend it.
       const action = await this.serial<Dispatch>(async () => {
         const { reevaluated } = checkPending()
-        if (this.userRedirected()) return { result: this.redirectedResult() }
+        if (reply) flight.pendingApproval = undefined
+        if (this.userRedirected(flight, request)) return { result: this.redirectedResult() }
         const blocked = this.withheld(flight, request, call.name, tool)
         if (blocked) return { result: blocked }
         const { policy, revision } = this.history.approval!
@@ -2772,8 +2805,7 @@ class Session implements TextSession {
             info: Object.freeze({ policy, revision, confirmEachCall, reevaluated }),
           }
         }
-        flight.pendingApproval = undefined
-        if (current && 'cause' in current) throw current.cause
+        if (current && 'cause' in current) return { result: approvalFailure(current.cause) }
         if (current && current.decision !== 'allow' && current.decision !== 'deny')
           return {
             result: {
@@ -2790,10 +2822,7 @@ class Session implements TextSession {
             ...(switched && { policy, source: current ? 'responder' : 'policy' }),
           })
           checkPending()
-          if (current?.decision === 'deny')
-            return {
-              result: { errorCode: 'TOOL_APPROVAL_DENIED', content: 'The user declined this tool call.' },
-            }
+          if (current?.decision === 'deny') return { result: approvalDenied() }
         } else flight.implicitDispatch = true
         current?.grant()
         const context = current ? current.context : { ...base, signal: controller.signal }

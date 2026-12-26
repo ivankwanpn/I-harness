@@ -41,8 +41,11 @@ function validateRuntime(value) {
   onlyKeys(value, ['node', 'sha256', 'distribution'], 'confinedSnapshotChecks.runtime')
   const guestNode = typeof value.node === 'string' && value.node.startsWith('/')
   const wslUncNode = typeof value.node === 'string' && /^\\\\wsl(?:\.localhost|\$)\\[^\\]+\\/i.test(value.node)
-  if ((!guestNode && !wslUncNode) || /[\u0000-\u001f\u007f]/u.test(value.node))
-    throw new TypeError('confinedSnapshotChecks.runtime.node must be an absolute Linux Node path or explicit WSL UNC path.')
+  // Windows validates the host file and its pinned digest before wslpath
+  // maps it into the guest. A Linux binary can be installed on a local drive.
+  const driveNode = process.platform === 'win32' && typeof value.node === 'string' && /^[a-z]:[\\/]/i.test(value.node)
+  if ((!guestNode && !wslUncNode && !driveNode) || /[\u0000-\u001f\u007f]/u.test(value.node))
+    throw new TypeError('confinedSnapshotChecks.runtime.node must be an absolute path to the Linux Node binary.')
   if (typeof value.sha256 !== 'string' || !SHA256.test(value.sha256))
     throw new TypeError('confinedSnapshotChecks.runtime.sha256 must be a lowercase SHA-256 digest.')
   if (

@@ -1,15 +1,11 @@
-import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { expect, it, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
 import { rendererDiagnosticInput } from '../src/SessionDiagnostics.jsx'
 import { setModelRuntimeFactoryForTest } from '../../../packages/local-session/src/model-runtime-host.mjs'
 
-const native = process.env.IH_AUDIT_GATEWAY
-const requiresGateway = it.skipIf(!native)
 const sessionId = 'diagnostics-attempt'
 const selection = { profile: 'diagnostic-profile', model: 'diagnostic-model' }
 
@@ -26,12 +22,6 @@ async function fixture() {
     home = path.join(root, 'state')
   await mkdir(workspace)
   const requests = []
-  const fromNative = createRequire(path.join(native, 'cli', 'package.json'))
-  const runtime = {
-    async load(entry) {
-      return import(pathToFileURL(fromNative.resolve('@i-harness/' + entry)).href)
-    },
-  }
   const restore = setModelRuntimeFactoryForTest(async () => ({
     async resolveModel() {
       return {
@@ -59,7 +49,7 @@ async function fixture() {
   }))
   const notices = []
   const host = await createDesktopHost(
-    { home, runtime, workspace, session: sessionId, ...selection },
+    { home, workspace, session: sessionId, ...selection },
     (notice) => notices.push(notice),
   )
   const request = (method, params) => host.request(method, { sessionId, ...params })
@@ -79,7 +69,7 @@ async function fixture() {
   }
 }
 
-requiresGateway(
+it(
   'reports the renderer bound pending attempt as matched, mismatch, or absent rather than unknown',
   async () => {
     const f = await fixture()

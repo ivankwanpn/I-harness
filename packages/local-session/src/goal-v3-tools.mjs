@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { DEFAULT_MAX_GOAL_ROUNDS } from '@ih-neo/session-goal'
+import { DEFAULT_MAX_GOAL_ROUNDS, goalRoundStateV3 } from '@ih-neo/session-goal'
 import { completionEvidence } from './goal-v3-evidence.mjs'
 
 /**
@@ -17,8 +17,8 @@ export const GET_GOAL_DESCRIPTION =
   'Read the current session goal, including the id and revision that update_goal requires.'
 export const CREATE_GOAL_DESCRIPTION =
   'Create a persisted goal that keeps this session working across automatic continuation rounds. ' +
-  'Use it when the direct human request is a long-running objective, even if the user did not say "goal"; ' +
-  'not for single-turn work.'
+  'Use it for a long-running direct human request, even if the user did not say "goal". Skip it for single-turn work. ' +
+  'Leave automatic rounds unlimited unless the user explicitly sets a limit.'
 export const UPDATE_GOAL_DESCRIPTION = 'Update the current goal.'
 
 const roundLimitMessage = 'The goal has reached its configured round limit. Do not retry, replace the goal, or raise the limit without explicit user instructions.'
@@ -68,7 +68,7 @@ const CREATE_GOAL_INPUT_SCHEMA = Object.freeze({
     },
     max_goal_rounds: {
       type: 'number',
-      description: 'Optional positive safe-integer limit on automatic continuation rounds.',
+      description: 'Omit unless the user explicitly requested a positive integer round limit. Use 0 if the schema requires a value and no limit was requested.',
     },
   },
   required: ['objective'],
@@ -86,7 +86,10 @@ const UPDATE_GOAL_INPUT_SCHEMA = Object.freeze({
         'during an automatic continuation of this goal; blocked is rejected before the configured minimum round count.',
     },
     objective: { type: 'string', description: 'Replacement objective; valid only with action edit.' },
-    max_goal_rounds: { type: 'number', description: 'Replacement cap; valid only with action edit.' },
+    max_goal_rounds: {
+      type: 'number',
+      description: 'For edit only. Use a positive integer only when the user explicitly changes the limit. Omit or use 0 to keep the current setting.',
+    },
     blocked_reason: {
       type: 'string',
       description:
@@ -292,17 +295,17 @@ function parseCreateArgs(args) {
         'create_goal requires a non-empty objective string.',
       ),
     }
-  if (args.max_goal_rounds !== undefined && !isPositiveSafeInteger(args.max_goal_rounds))
+  if (args.max_goal_rounds !== undefined && args.max_goal_rounds !== 0 && !isPositiveSafeInteger(args.max_goal_rounds))
     return {
       error: toolError(
         'GOAL_TOOL_INVALID_CREATE',
-        'max_goal_rounds must be a positive safe integer when provided.',
+        'max_goal_rounds must be a positive safe integer or 0 for no limit.',
       ),
     }
   return {
     objective: args.objective.trim(),
-    maxGoalRounds:
-      args.max_goal_rounds === undefined ? DEFAULT_MAX_GOAL_ROUNDS : args.max_goal_rounds,
+    // Preserve omission until the store has compared any older create receipt.
+    maxGoalRounds: args.max_goal_rounds === 0 ? null : args.max_goal_rounds,
   }
 }
 
@@ -380,7 +383,8 @@ function matchesCreate(existing, desired, commandId) {
     existing.commandId === commandId &&
     existing.actor === 'user' &&
     existing.objective === desired.objective &&
-    existing.maxGoalRounds === desired.maxGoalRounds &&
+    (desired.maxGoalRounds === undefined || existing.maxGoalRounds === desired.maxGoalRounds) &&
+    existing.activationDigest === undefined &&
     existing.budgetTokens === undefined
   )
 }
@@ -623,7 +627,7 @@ export function goalV3Tools(options) {
         'GOAL_TOOL_BUDGET_EXHAUSTED',
         tokenLimitMessage,
       )
-    if (goal.roundsStarted >= goal.maxGoalRounds)
+    if (goalRoundStateV3(goal).limitReached)
       return toolError(
         'GOAL_TOOL_ROUND_LIMIT',
         roundLimitMessage,
@@ -704,7 +708,9 @@ export function goalV3Tools(options) {
           const existing = lookup(commandId)
           if (existing) {
             if (!matchesCreate(existing, desired, commandId)) throw conflictFailure()
-            return existing
+            // The lifecycle compares the omitted value with the canonical
+            // receipt, including the older default. A changed limit conflicts.
+            return { ...existing, maxGoalRounds: desired.maxGoalRounds }
           }
           const current = view.goal
           if (current && current.status !== 'complete')
@@ -732,7 +738,7 @@ export function goalV3Tools(options) {
             actor: 'user',
             expected: current ? { ...current.ref } : null,
             objective: desired.objective,
-            maxGoalRounds: desired.maxGoalRounds,
+            maxGoalRounds: desired.maxGoalRounds ?? DEFAULT_MAX_GOAL_ROUNDS,
           }
         })
       } catch (cause) {
@@ -740,6 +746,9 @@ export function goalV3Tools(options) {
       }
       if (!result)
         return toolError('GOAL_TOOL_COMMAND_REJECTED', 'The goal was not recorded. No changes were made.')
+      // Recognizing an older default is read-only. It cannot grant fresh work.
+      if (result.status === 'duplicate' && desired.maxGoalRounds === undefined && result.goal?.maxGoalRounds != null)
+        return getGoal.execute({}, ctx)
       return finish(result, 'create', origin, coordinate, commandId)
     },
   }
@@ -867,7 +876,7 @@ export function goalV3Tools(options) {
                 'GOAL_TOOL_BUDGET_EXHAUSTED',
                 tokenLimitMessage,
               )
-            if (goal.roundsStarted >= goal.maxGoalRounds)
+            if (goalRoundStateV3(goal).limitReached)
               throw new GoalToolFailure(
                 'GOAL_TOOL_ROUND_LIMIT',
                 roundLimitMessage,

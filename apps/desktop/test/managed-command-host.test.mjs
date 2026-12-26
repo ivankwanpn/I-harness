@@ -9,7 +9,7 @@ import { createDesktopHost } from '../src/host.mjs'
 afterEach(() => vi.unstubAllEnvs())
 
 it(
-  'full-access still asks a human for every run_command: deny spawns nothing, allow runs once, a second call asks again',
+  'full access runs managed commands once per request, switching back restores individual prompts and denial prevents launch',
   async () => {
     const base = await mkdtemp(path.join(tmpdir(), 'neo-managed-command-host-'))
     const workspace = path.join(base, 'workspace')
@@ -96,8 +96,8 @@ it(
     const spawnLog = path.join(workspace, 'spawn.log')
     const log = async () => (await readFile(spawnLog, 'utf8').catch(() => '')).length
 
-    async function submit(inputId) {
-      await request('submit', { inputId, text: 'Run the command.', mode: 'workspace', approval: 'full-access' })
+    async function submit(inputId, approval = 'ask-changes') {
+      await request('submit', { inputId, text: 'Run the command.', mode: 'workspace', approval })
       return next('model')
     }
     async function ask(step, call) {
@@ -112,7 +112,8 @@ it(
         argumentsJson: JSON.stringify(call.args),
         repeatable: false,
         source: {
-          policy: 'full-access',
+          policy: 'ask-changes',
+          workspaceCommands: true,
           confirmEachCall: true,
           workspace: canonicalWorkspace,
           proposalRef: null,
@@ -140,7 +141,8 @@ it(
     step.reply({ text: 'Read only done.' })
     await next('turn/end')
 
-    // Denied under full-access: never automatically allowed, never spawned.
+    const folder = await request('open')
+    await request('approval/reset', { birth: folder.birth, policy: 'ask-changes' })
     step = await submit('deny-command')
     const denied = await ask(step, { tool: 'run_command', id: 'cmd-denied', args })
     expect(await log()).toBe(0)
@@ -166,7 +168,7 @@ it(
       tool: 'run_command',
       effect: 'execute',
       repeatable: false,
-      source: { policy: 'full-access', confirmEachCall: true, workspace: canonicalWorkspace },
+      source: { policy: 'ask-changes', confirmEachCall: true, workspace: canonicalWorkspace },
     })
     expect(second.token).not.toBe(first.token)
     expect(await log()).toBe(1)
@@ -175,6 +177,19 @@ it(
     expect(step.result.content).toContain('TOOL_APPROVAL_DENIED')
     expect(await log()).toBe(1)
     step.reply({ text: 'Second call denied.' })
+    await next('turn/end')
+    const last = await request('open')
+    await request('approval/native-full', {
+      birth: last.birth, selectionVersion: last.selectionVersion, policy: 'full-access',
+    })
+    step = await submit('automatic', 'full-access')
+    for (const id of ['auto-1', 'auto-2']) {
+      step.reply({ tool: 'run_command', id, args })
+      step = await next('model')
+      expect(step.result.id).toBe(id)
+      expect(await log(), step.result.content).toBe(id === 'auto-1' ? 2 : 3)
+    }
+    step.reply({ text: 'Completed.' })
     await next('turn/end')
     release = undefined
   },

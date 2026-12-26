@@ -499,6 +499,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setIssue('')
     try {
       const full = value === 'full-access'
+      let revokeNotSaved = false
       if (live) {
         const updated = await bridge.request(full ? 'approval/enable-full' : 'approval/change', {
           ...(full && { selectionVersion: view.selectionVersion, theme: document.documentElement.dataset.theme }),
@@ -510,6 +511,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
           policy: value,
         })
         if (updated?.cancelled) return
+        revokeNotSaved = updated?.revokeNotSaved
         if (updated?.consentSaved === false) setIssue('本次已授權，無法儲存確認紀錄。重開後會再次詢問。')
         if (
           updated?.inputId !== live.inputId ||
@@ -530,11 +532,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
       } else if (full) {
         if (!(await confirmFullAccess(approvalPolicy === 'full-access'))) return
       } else if (view.birth) {
-        await bridge.request('approval/reset', { sessionId: id, birth: view.birth, policy: value })
+        const reset = await bridge.request('approval/reset', { sessionId: id, birth: view.birth, policy: value })
+        revokeNotSaved = reset?.revokeNotSaved
         if (scope.current !== owner) return
       }
       setView((prior) => (prior?.sessionId === id ? { ...prior, fullAccessActive: full } : prior))
       saveApprovalPolicy(value)
+      if (revokeNotSaved)
+        setIssue('已撤回本次完整存取權，但無法儲存撤回紀錄。重新開啟前請檢查儲存權限。')
     } catch (e) {
       if (scope.current === owner) setIssue(e.message)
     } finally {
@@ -2445,7 +2450,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
                         <ApprovalSelect
                           fullAccess={fullAccessAvailable}
                           compact
-                          value={approvalPolicy}
+                          value={approvalInForce}
+                          restorePending={approvalPolicy === 'full-access' && !fullAccessActive}
                           choose={chooseApproval}
                           manage={() => setPanel('permissions')}
                           disabled={!view || offline || applyingPolicy || sending}
@@ -2650,6 +2656,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
           view={view}
           setMode={setMode}
           approvalPolicy={approvalInForce}
+          restorePending={approvalPolicy === 'full-access' && !fullAccessActive}
           modeBusy={modeBusy || offline || sending}
           close={closeModelPicker}
           openSandbox={() => {

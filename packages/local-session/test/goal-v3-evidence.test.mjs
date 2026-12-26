@@ -7,6 +7,7 @@ import { openTextEventHistory, turnOriginJournalHeader } from '@ih-neo/commit-lo
 import { replaySessionGoalV3, transitionSessionGoalV3 } from '@ih-neo/session-goal'
 import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { goalV3Tools } from '../src/goal-v3-tools.mjs'
+import { recoveryFileKey, recoveryOperationKey } from '../src/tool-recovery.mjs'
 import { checkedWorkspaceFiles, goalTurnIntegration, turnVerification } from '../src/teammate-verification.mjs'
 import { teammateChildSessionId } from '../src/teammates-actor-host.mjs'
 
@@ -485,6 +486,103 @@ it.each(['ok', 'missing-version', 'different', 'failed', 'compound', 'user'])(
   },
 )
 
+const nodeCommand = 'node --test labels.test.mjs'
+const nodeSuccess = {
+  status: 'completed', exitCode: 0, stdoutTruncated: false, stderrTruncated: false,
+}
+
+it.each(['direct', 'program', 'failed', 'stale', 'other script', 'other runner', 'other tool', 'missing readback'])(
+  'requires the named Node test on the delivered version (%s)', async scenario => {
+    const f = await filePair(
+      '修復 labels.mjs 的 collectLabels。先讀取 labels.mjs 和 labels.test.mjs。只改第一個檔案。' +
+      '請用內建的編輯工具改檔，讀回改完的檔案，再以 run_command 執行 node --test labels.test.mjs 並核實六項測試都通過。',
+      ['labels.mjs', 'labels.test.mjs'],
+    )
+    const file = 'labels.mjs'
+    const prior = await f.recordRead(0)
+    const test = await f.recordRead(1)
+    await writeFile(path.join(f.workspace, file), 'updated')
+    const page = await (await workspaceFileReader(f.workspace))({ path: file }, signal)
+    f.record('edit_workspace_file', { path: file, version: prior.version, oldText: prior.content, newText: page.content },
+      { path: file, version: page.version, totalBytes: page.totalBytes })
+    if (scenario !== 'missing readback') await f.recordRead(0)
+    const command = scenario === 'other script' ? 'node --test other.test.mjs'
+      : scenario === 'other runner' ? 'npm test' : nodeCommand
+    if (scenario === 'other tool') f.record('run_local_command', { command }, { exitCode: 0, truncated: false })
+    else if (scenario === 'direct' || scenario === 'stale') f.record('run_command', { command }, nodeSuccess)
+    else {
+      const code = 'await tools.run_command(' + JSON.stringify({ command }) + ')'
+      f.record('run_code', { code }, {
+        type: 'ptc/run', version: 1, registry: true, status: 'completed', partial: false, runId: 'r',
+        scriptBytes: Buffer.byteLength(code), scriptDigest: 'sha256:' + createHash('sha256').update(code).digest('hex'),
+        value: nodeSuccess, calls: [{
+          callId: 'test', tool: 'run_command', args: { command }, effect: 'execute', status: 'settled',
+          dispatched: true, handlerInvoked: true, started: true, ignoredSettlement: false,
+          outcome: { kind: 'success', value: { ...nodeSuccess, exitCode: scenario === 'failed' ? 1 : 0 } },
+        }],
+      })
+    }
+    if (scenario === 'stale') await writeFile(path.join(f.workspace, file), 'changed after test')
+    const result = await f.complete()
+    const accepted = ['direct', 'program'].includes(scenario)
+    expect(result.errorCode, result.content).toBe(accepted ? undefined : pending)
+    if (accepted) {
+      const receipt = JSON.parse(f.goal().completion.evidence[0])
+      expect(receipt).toMatchObject({ kind: 'check', tool: 'run_command', runner: 'node', versions: [page.version, test.version] })
+      expect(receipt.index).toBe(scenario === 'program' ? 1 : undefined)
+      expect(JSON.stringify(receipt)).not.toContain('labels.test.mjs')
+    }
+  },
+)
+
+it.each([
+  ['node --test', 'node --test', true],
+  ['node --test', nodeCommand, false],
+  [nodeCommand, 'node --test', false],
+  [nodeCommand, 'node --test ./labels.test.mjs', true],
+  [nodeCommand, 'node --test tmp/labels.test.mjs', false],
+  [nodeCommand, 'node --test labels.test.mjs other.js', false],
+  ['node --test test/a.js test/b.cjs', 'node --test test/a.js test/b.cjs', true],
+  ['node --test test/a.js test/b.cjs', 'node --test test/a.js', false],
+  [nodeCommand, 'echo ' + nodeCommand, false],
+  [nodeCommand, nodeCommand + ' && echo ok', false],
+  [nodeCommand, nodeCommand + '; exit 0', false],
+  [nodeCommand, nodeCommand + '\nexit 0', false],
+  [nodeCommand, 'node --test ../labels.test.mjs', false],
+  [nodeCommand, 'node --test /labels.test.mjs', false],
+  [nodeCommand, 'node --test --only labels.test.mjs', false],
+  [nodeCommand, 'npm test', false],
+])('requires a complete Node test command and its exact arguments (%s, %s)', async (wanted, command, accepted) => {
+  const f = fixture('Run ' + wanted + '.')
+  f.record('run_local_command', { command }, { exitCode: 0, truncated: false })
+  expect((await f.complete()).errorCode).toBe(accepted ? undefined : pending)
+})
+
+it.each([{ exitCode: 1 }, { status: 'running' }, { cancelled: true }, { signal: 'SIGTERM' },
+  { stdoutTruncated: true }, { running: true }, { outcomeUnknown: true }, { jobId: localId }])(
+  'refuses an unconfirmed Node test result (%j)', async change => {
+    const f = fixture('Run ' + nodeCommand + '.')
+    f.record('run_command', { command: nodeCommand }, { ...nodeSuccess, ...change })
+    expect((await f.complete()).errorCode).toBe(pending)
+  },
+)
+
+it.each([
+  [['/usr/local/bin/node', '--test', 'labels.test.mjs'], true],
+  [['node', '--test labels.test.mjs'], false],
+  [['node --test', 'labels.test.mjs'], false],
+  [['node', '--test', 'other.test.mjs'], false],
+  [['node', '--test', 'labels.test.mjs', ''], false],
+])('matches a Node test in an approved workspace check by exact argv (%j)', async (argv, ok) => {
+  const f = await filePair('Run `node --test labels.test.mjs`.', ['labels.test.mjs'])
+  const page = await f.recordRead(0)
+  f.record('run_workspace_check', { checkId: 'labels' }, {
+    kind: 'workspace-check-receipt', checkId: 'labels', status: 'passed', exitCode: 0,
+    closeObserved: true, truncated: false, argv, checkedFiles: [{ path: page.path, version: page.version }],
+  })
+  expect((await f.complete()).errorCode).toBe(ok ? undefined : pending)
+})
+
 it.each([
   [['/usr/local/bin/npm', 'test'], true],
   [['C:/bin/npm.cmd', 'run', 'test'], true],
@@ -563,7 +661,10 @@ const human = { kind: 'human' }
 const acceptance = '這個目標我已驗收通過，請結案'
 const seenGoal = { ...source, hasCurrentGoalRef: () => true }
 
-it.each([acceptance, '我已驗收通過', '这个目标我已验收通过，请结案。', 'I accept this goal as complete.'])(
+it.each([
+  acceptance, '我已驗收通過', '这个目标我已验收通过，请结案。', 'I accept this goal as complete.',
+  '我確認這個目標已完成', '我已驗收通過，請結案。謝謝', '我确认这个目标已完成。', '我已验收通过，请结案。谢谢！',
+])(
   'binds explicit acceptance to the current human input, goal version and prior check (%s)', async text => {
     const calls = []
     const f = fixture('Run checkId=invoice and wait for my acceptance.', { source: { ...source,
@@ -589,6 +690,9 @@ it.each([acceptance, '我已驗收通過', '这个目标我已验收通过，请
 it.each([
   '好', '繼續', '確認', '請結案', '已驗收', '我尚未驗收通過', '我已驗收通過？', '「我已驗收通過」',
   '他說我已驗收通過', '如果我已驗收通過，請結案', '我已驗收通過，但先不要結案',
+  '我不確認這個目標已完成', '我確認這個目標尚未完成。', '我確認舊版本的目標已完成',
+  '我確認這個目標已完成，請勿結案。', '我已驗收通過，請結案。謝謝，但只限舊版。',
+  '我已驗收通過，請結案。謝謝？', '我確認這個目標已完成？', '「我確認這個目標已完成」',
   'I accept this goal as complete?', 'I do not accept this goal as complete.', 'They wrote "I accept this goal as complete."',
 ])('does not infer acceptance from ambiguous or quoted text (%s)', async inputText => {
   const f = fixture('由我驗收', { source: seenGoal, currentOrigin: human, inputText })
@@ -660,6 +764,33 @@ it.each([true, false])('never uses acceptance for a later file version in the sa
   expect((await f.complete()).errorCode).toBe(same ? pending : undefined)
 })
 
+it.each(['cancelled', 'denied', 'unknown', 'missing write', 'missing read', 'stale'])(
+  'keeps a verified delivery when an extra edit is cancelled during acceptance (%s)', async scenario => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'neo-acceptance-'))
+    onTestFinished(() => rm(workspace, { recursive: true, force: true }))
+    const name = 'report.md'
+    await writeFile(path.join(workspace, name), 'Original')
+    const page = await (await workspaceFileReader(workspace))({ path: name }, signal)
+    const f = fixture('Create report.md and read it back. Wait for my acceptance.', {
+      source: { workspace, hasCurrentGoalRef: () => true },
+    })
+    if (scenario !== 'missing write') f.record('create_workspace_file', { path: name, content: page.content },
+      { path: name, version: page.version, totalBytes: page.totalBytes })
+    if (scenario !== 'missing read') f.record('read_file', { path: name }, page)
+    f.reply(acceptance)
+    f.record('edit_workspace_file', { path: name, version: page.version, oldText: 'Original', newText: 'Changed' }, {}, {
+      errorCode: scenario === 'denied' ? 'TOOL_APPROVAL_DENIED' : 'TOOL_CANCELLED_BEFORE_DISPATCH',
+      ...(scenario === 'unknown' && { outcomeUnknown: true }),
+    })
+    if (scenario === 'stale') await writeFile(path.join(workspace, name), 'Changed')
+    const result = await f.complete()
+    expect(result.errorCode, result.content).toBe(scenario === 'cancelled' ? undefined : pending)
+    if (scenario === 'cancelled') expect(f.goal().completion.evidence.map(s => JSON.parse(s))).toMatchObject([
+      { kind: 'file', version: page.version }, { kind: 'user-acceptance' },
+    ])
+  },
+)
+
 it.each(['apply_patch', 'apply_source_patch', 'apply_symbol_rename', 'edit_source_workspace_file',
   'create_source_file', 'run_local_command', 'run_command'])(
   'requires fresh acceptance after a write-capable operation (%s)', async tool => {
@@ -685,6 +816,47 @@ it.each([false, true])('distinguishes a prevented dispatch from an uncertain cha
   expect((await f.complete()).errorCode).toBe(unknown ? pending : undefined)
 })
 
+it.each(['create_workspace_file', 'edit_workspace_file'])(
+  'keeps acceptance for an unstarted %s without waiving a required write or an unknown effect', async tool => {
+    for (const scenario of ['prevented', 'denied', 'required', 'unknown', 'stale']) {
+      const f = fixture(scenario === 'required' ? '建立 report.md，完成後由我驗收' : '由我驗收', {
+        source: { hasCurrentGoalRef: () => scenario !== 'stale' }, currentOrigin: human, inputText: acceptance,
+      })
+      f.record(tool, { path: 'report.md' }, {}, {
+        errorCode: scenario === 'denied' ? 'TOOL_APPROVAL_DENIED' : 'TOOL_CANCELLED_BEFORE_DISPATCH',
+        ...(scenario === 'unknown' && { outcomeUnknown: true }),
+      })
+      const result = await f.complete()
+      expect(result.errorCode, scenario).toBe(['prevented', 'denied'].includes(scenario) ? undefined : pending)
+    }
+  },
+)
+
+it.each(['direct', 'program'])('preserves acceptance after a refused command but never counts a refused check (%s)', async mode => {
+  function denied(f, tool, args) {
+    if (mode === 'direct') return f.record(tool, args, {}, { errorCode: 'TOOL_APPROVAL_DENIED' })
+    const code = 'await tools.' + tool + '(' + JSON.stringify(args) + ')'
+    f.record('run_code', { code }, {
+      type: 'ptc/run', version: 1, registry: true, status: 'completed', partial: false, runId: 'r',
+      scriptBytes: Buffer.byteLength(code), scriptDigest: 'sha256:' + createHash('sha256').update(code).digest('hex'),
+      value: snapshot(), calls: [{
+        callId: 'c1', tool, args, effect: 'execute', concurrencySafe: false, status: 'settled',
+        dispatched: true, handlerInvoked: true, started: true, ignoredSettlement: false,
+        outcome: { kind: 'denied' },
+      }],
+    })
+  }
+  const accepted = fixture('由我驗收', { source: seenGoal, currentOrigin: human, inputText: acceptance })
+  denied(accepted, 'run_local_command', { command: 'write' })
+  expect((await accepted.complete()).errorCode).toBeUndefined()
+
+  const unchecked = fixture('Run checkId=invoice', { source })
+  denied(unchecked, 'run_confined_snapshot_check', { checkId: 'invoice' })
+  const result = await unchecked.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain('unrun')
+})
+
 it('does not apply the acceptance gate to an ordinary objective', async () => {
   const f = fixture('Explain the provided data.', { currentOrigin: human, inputText: '確認',
     source: { hasCurrentGoalRef() { throw Error('unexpected acceptance lookup') } },
@@ -692,6 +864,13 @@ it('does not apply the acceptance gate to an ordinary objective', async () => {
   expect((await f.complete()).errorCode).toBeUndefined()
   expect(f.goal().completion.evidence).toEqual([])
 })
+
+it.each(['我確認這個目標已完成', '我已驗收通過，請結案。謝謝'])(
+  'rejects explicit acceptance against a stale goal revision (%s)', async inputText => {
+    const f = fixture('由我驗收', { source: { hasCurrentGoalRef: () => false }, currentOrigin: human, inputText })
+    expect((await f.complete()).errorCode).toBe(pending)
+  },
+)
 
 it('permits a scoped user closure without rewriting the unrun check or accepting a forged integration', async () => {
   const f = fixture('checkId=invoice', { source })
@@ -732,6 +911,9 @@ it.each([
   'Write "docs/release notes.md" and read it back.',
   'Read docs/verification.md and verify the full contents.',
   '請核對 `docs/report.md` 的內容。',
+  '請修復 config.json 的格式錯誤。',
+  '請把 config.json 改成新版',
+  '把結果存到 report.md',
   'Describe verify_tests but run run_workspace_check.',
   '不要執行 verify_types，請執行 verify_tests。',
   'Create ../outside.md and read it back.',
@@ -759,6 +941,11 @@ it.each([
   'Compare verify_tests and verify_types.',
   '只說明如何讀取並比對 timeline.mjs 和 timeline.test.mjs。',
   'Do not read and compare timeline.mjs and timeline.test.mjs.',
+  'Explain how to run node --test test/sample.test.js.',
+  '不要執行 node --test labels.test.mjs。',
+  '請說明如何修復 config.json 的格式錯誤。',
+  '不要把 config.json 改成新版，也不要把結果存到 report.md。',
+  '只討論如何讀取 a.js，b.js 和 c.js。',
   'Describe the tool with checkId=invoice.',
 ])('keeps discussion and negative directives conversational (%s)', async objective => {
   const f = fixture(objective)
@@ -936,6 +1123,66 @@ it.each(['read', 'write', 'execute', 'unknown'])('checks same-program effects be
   expect((await f.complete({ context })).errorCode).toBe(effect === 'read' ? undefined : pending)
 })
 
+it.each([
+  ['unknown command', false], ['missing journal', false], ['unreadable', false],
+  ['read only', true], ['not started', true], ['outer denied', true],
+  ['settled progress', true], ['progress and unknown', false],
+  ['later same command', true], ['later other command', false],
+])('checks an interrupted program before reusing an earlier successful test (%s)', async (scenario, accepted) => {
+  const args = { command: 'npm test' }
+  const success = { status: 'completed', exitCode: 0, stdoutTruncated: false, stderrTruncated: false }
+  const command = { tool: 'run_command', effect: 'execute', status: 'unknown', change: 'unknown', outcome: 'unknown' }
+  const lookups = []
+  const f = fixture('Run npm test.', { source: { async readProgram(log, key) {
+    lookups.push([log.sessionId, key])
+    if (scenario === 'missing journal') return { status: 'unknown', runId: null, calls: [] }
+    if (scenario === 'unreadable') throw Error('private details')
+    const progress = { tool: 'todo_write', effect: 'write', status: 'settled', outcome: 'success', change: 'unknown' }
+    if (scenario === 'progress and unknown') return { status: 'partial', runId: 'r', calls: [progress, command] }
+    const call = scenario === 'settled progress' ? progress
+      : scenario === 'read only' ? { tool: 'read_file', effect: 'read' }
+      : scenario === 'not started' ? { ...command, status: 'not-started', outcome: 'denied', change: 'none' }
+      : scenario.startsWith('later') ? { ...command, operationKey: recoveryOperationKey('run_command', args) }
+      : command
+    return { status: 'partial', runId: 'r', calls: [call] }
+  } } })
+  f.record('run_command', args, success)
+  f.continueAfter()
+  const key = f.interrupted('run_code', { code: 'await tools.run_command({command:"npm test"})' },
+    { decision: scenario === 'outer denied' ? 'deny' : 'allow' })
+  f.continueAfter()
+  if (scenario.startsWith('later'))
+    f.record('run_command', scenario === 'later same command' ? args : { command: 'pnpm test' }, success)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(accepted ? undefined : pending)
+  expect(lookups).toEqual(scenario === 'outer denied' ? [] : [[sessionId, key]])
+  expect(result.content).not.toContain('private details')
+})
+
+it.each(['previous', 'different', 'later'])('uses only a later verified delivery after an interrupted program write (%s)', async when => {
+  const args = { path: 'report.md', content: 'ok' }
+  const page = { path: args.path, content: args.content, totalBytes: 2, offset: 0, version: 'b'.repeat(64) }
+  const f = fixture('Create report.md and read it back.', { source: {
+    proposal: { ...source.proposal, readFilePage: async () => page },
+    readProgram: async () => ({ status: 'partial', runId: 'r', calls: [{
+      tool: 'edit_workspace_file', effect: 'write', change: 'unknown', status: 'unknown', outcome: 'unknown',
+      fileKey: recoveryFileKey('edit_workspace_file', { path: when === 'different' ? 'other.md' : args.path }),
+    }] }),
+  } })
+  const deliver = () => {
+    f.record('create_workspace_file', args, { path: args.path, totalBytes: 2, version: page.version })
+    f.record('read_file', { path: args.path }, page)
+  }
+  if (when === 'previous') {
+    deliver()
+    f.continueAfter()
+  }
+  f.interrupted('run_code', { code: 'await tools.edit_workspace_file(args)' }, { decision: 'allow' })
+  f.continueAfter()
+  if (when !== 'previous') deliver()
+  expect((await f.complete()).errorCode).toBe(when === 'later' ? undefined : pending)
+})
+
 it('ignores a guest inspection claiming success over a failed host check', async () => {
   const f = fixture('checkId=invoice', { source })
   const code = 'inspect({status:"passed"})'
@@ -976,22 +1223,97 @@ it('pins only observed files, detects a change during the check and refuses obso
 const timelineNames = ['timeline.mjs', 'timeline.test.mjs']
 const pairedRead = '核對同一 Goal、不同回合、timeline.mjs 和 timeline.test.mjs 版本未變'
 
-async function filePair(objective) {
+async function filePair(objective, names = timelineNames) {
   const workspace = await mkdtemp(path.join(tmpdir(), 'neo-goal-files-'))
   onTestFinished(() => rm(workspace, { recursive: true, force: true }))
   const read = await workspaceFileReader(workspace)
   const f = fixture(objective, { source: { workspace } })
-  for (const name of timelineNames) await writeFile(path.join(workspace, name), 'Private fixture contents ' + name)
+  for (const name of names) await writeFile(path.join(workspace, name), 'Private fixture contents ' + name)
   return {
     ...f, workspace,
     async recordRead(index, options = {}) {
-      const args = { path: timelineNames[index], ...options }
+      const args = { path: names[index], ...options }
       const page = await read(args, signal)
       f.record('read_file', args, page)
       return page
     },
   }
 }
+
+it.each([
+  ['讀取 a.js，b.js', ['a.js', 'b.js']],
+  ['讀取 a.js,b.js', ['a.js', 'b.js']],
+  ['Read a.js, b.js and c.js', ['a.js', 'b.js', 'c.js']],
+  ['Read a.js, b.js & c.js.', ['a.js', 'b.js', 'c.js']],
+  ['Read a.js, b.js, and c.js.', ['a.js', 'b.js', 'c.js']],
+  ['Read a.js, example.js and read.js.', ['a.js', 'example.js', 'read.js']],
+  ['讀取 a.js，b.js，不要讀取 c.js。', ['a.js', 'b.js']],
+  ['Read `a.js`, "b.js" and `c.js`.', ['a.js', 'b.js', 'c.js']],
+  ['讀取檔案a.js', ['a.js']],
+  ['讀取「檔案a.js」', ['檔案a.js']],
+])('requires a current native read for each named file (%s)', async (objective, names) => {
+  for (let count = 1; count <= names.length; count++) {
+    const f = await filePair(objective, names)
+    for (let i = 0; i < count; i++) await f.recordRead(i)
+    const result = await f.complete()
+    if (count < names.length) {
+      expect(result.errorCode).toBe(pending)
+      expect(result.content).toContain(names[count])
+    } else {
+      expect(result.errorCode, result.content).toBeUndefined()
+      expect(f.goal().completion.evidence).toHaveLength(count)
+    }
+  }
+})
+
+it('accepts a complete zero-byte read of an existing empty file at its pinned version', async () => {
+  const f = await filePair('Read empty.txt.', ['empty.txt'])
+  await writeFile(path.join(f.workspace, 'empty.txt'), '')
+  const page = await f.recordRead(0)
+  expect(page).toMatchObject({ content: '', totalBytes: 0, offset: 0 })
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({
+    kind: 'file', version: page.version, sha256: createHash('sha256').digest('hex'),
+  })
+})
+
+it.each([
+  ['Create an empty marker.txt and read it back.', 'marker.txt', '', true],
+  ['建立空白檔案 marker.txt 並讀回。', 'marker.txt', '', true],
+  ['建立一個空白檔案 marker.txt 並讀回。', 'marker.txt', '', true],
+  ['建立一個空白檔案 marker.txt 並讀回。', 'marker.txt', 'x', false],
+  ['创建一个空白文件 marker.txt 并读回。', 'marker.txt', '', true],
+  ['创建一个空白文件 marker.txt 并读回。', 'marker.txt', 'x', false],
+  ['Create an empty marker.txt and read it back.', 'marker.txt', 'not empty', false],
+  ['Create a report.md and read it back.', 'report.md', '', false],
+  ['Create empty.md and read it back.', 'empty.md', '', false],
+  ['Create a non-empty report.md and read it back.', 'report.md', '', false],
+])('validates an intentional empty delivery against its own write and read (%s)', async (objective, name, content, ok) => {
+  const f = await filePair(objective, [name])
+  await writeFile(path.join(f.workspace, name), content)
+  const { version, totalBytes } = await (await workspaceFileReader(f.workspace))({ path: name }, signal)
+  f.record('create_workspace_file', { path: name, content }, { path: name, version, totalBytes })
+  await f.recordRead(0)
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBe(ok ? undefined : pending)
+  if (ok) expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({
+    kind: 'file', version, read: { anchor: expect.any(String) }, sha256: createHash('sha256').digest('hex'),
+  })
+})
+
+it.each([
+  ['請修復 config.json 的格式錯誤。', 'config.json'],
+  ['請把 config.json 改成新版', 'config.json'],
+  ['把結果存到 report.md', 'report.md'],
+])('requires the write even if a matching file was read (%s)', async (objective, name) => {
+  const f = await filePair(objective, [name])
+  await f.recordRead(0)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain(name)
+  expect(result.content).toMatch(/write receipt/)
+})
 
 it.each([
   ['enumerated prefix', pairedRead],
@@ -1080,6 +1402,7 @@ const compoundComparisons = [
   '跨轮读取并确认 timeline.mjs 和 timeline.test.mjs 版本未变。',
   'Read and compare timeline.mjs and timeline.test.mjs across two turns and confirm the versions are unchanged.',
   '跨輪讀取並比對 timeline.mjs 和 timeline.test.mjs，確認版本未變。',
+  '跨輪讀取 timeline.mjs，timeline.test.mjs，確認版本未變。',
   '读取 timeline.mjs 和 timeline.test.mjs，确认跨轮版本未变。',
   'Read and compare timeline.mjs and timeline.test.mjs across turns, verify their versions remain unchanged.',
 ]

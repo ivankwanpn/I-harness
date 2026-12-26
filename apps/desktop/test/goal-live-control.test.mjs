@@ -89,6 +89,25 @@ async function fixture(mode, update) {
   }
 }
 
+integration('creates an uncapped goal, lets the operator pause and reopen without a new dispatch', async () => {
+  const f = await fixture('generating')
+  const command = {type:'create', commandId:'uncapped', expected:null, objective:'Review the current receipt.'}
+  const first = await f.control({birth:null, expectedSeq:0, start, command})
+  expect(first.goal).toMatchObject({maxGoalRounds:null, budgetTokens:null})
+  await vi.waitFor(() => expect(f.requests).toHaveLength(1), { timeout:9000 })
+  expect(f.requests[0].text).toMatch(/^Goal round 1\n/)
+  expect(f.requests[0].text).not.toMatch(/of (256|null|undefined)/)
+  const pause = {type:'pause',expected:first.ref,commandId:'user-pause'}
+  await f.control({birth:first.birth,command:pause})
+  f.release()
+  await vi.waitFor(async () => expect((await f.read()).goal).toMatchObject({status:'paused', openRound:null}), {timeout:9000})
+  await f.close()
+  await f.open()
+  expect((await f.read()).goal).toMatchObject({status:'paused', maxGoalRounds:null, budgetTokens:null})
+  expect(f.requests).toHaveLength(1)
+  await f.close()
+}, 30000)
+
 integration('prepares the selected blank chat only on create and fences delayed controls across a clear', async () => {
   const f = await fixture('paused')
   const initial = { birth: null, expectedSeq: 0, command: create('A') }

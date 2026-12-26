@@ -12,6 +12,8 @@ console.log(page.content)
 
 下一頁可帶回 `nextOffset` 與 `version` 核對同一份來源。搜尋使用套件宣告的 RE2JS。
 
+若工作區涵蓋主機私有目錄，主機可在 `WorkspaceIdentity` 的 `dev`、`ino` 以外傳入 `excludedRoots`，列出要排除的絕對路徑及其實體路徑。檔名搜尋不會進入這些目錄，檔案讀取及全文搜尋也會核對連結解析後的位置。為避免多重硬連結指向私有資料，有排除規則的工作區只列出和讀取單一連結的檔案。建立、編輯及單檔復原沿用同一組排除規則。
+
 ## 工作區文字寫入
 
 `workspaceEditTools(workspace, original)` 回傳兩個 `SessionTool`。主機傳入工作區的實體絕對路徑，以及**綁定時**由 `stat(workspace, { bigint: true })` 取得的 `{ dev, ino }`。兩個工具都宣告 `effect: 'write'`、`requiresLiveAdmission: true` 和 `confirmEachCall: true`，由主機與核心處理掛載及核准。工具直接操作工作區檔案，無需 Git。
@@ -34,7 +36,7 @@ const files = [
 
 成功的編輯收據另含 `restore.offset` 和 `restore.original`，分別是替換起點的 UTF-16 位移及修改前檔案原始位元組的 SHA-256。主機可由已提交的呼叫和成功收據重建 `WorkspaceEditStep[]`，依發生順序呼叫公開的 `prepareWorkspaceRestore(workspace, original, path, steps, signal)`。這是主機操作，不會註冊模型工具。資料只可來自經主機核對的日誌。
 
-預覽回傳 `action`、`currentBytes`、`restoredBytes`、`digest` 和一次性的 `apply(digest, signal)`。主機展示反向差異並取得確認後才執行。第一步為新增、內容和所有版本均與收據吻合時，`remove` 只移除該新檔。其餘 `restore` 只還原該檔內容，保留原有編碼、換行與一般權限。檔案版本、內容或父目錄變動時會拒絕。工具不操作 Git 索引或其他檔案，亦不刪除父目錄。
+預覽回傳 `action`、`currentBytes`、`restoredBytes`、`digest` 和一次性的 `apply(digest, signal)`。主機展示反向差異並取得確認後才執行。第一步為新增、內容和所有版本均與收據吻合時，`remove` 只移除該新檔。其餘 `restore` 只還原該檔內容，保留原有編碼、換行與一般權限。檔案版本、內容或父目錄變動時會拒絕。若同一工具模組正在寫入該檔，`apply` 回傳 `errorCode: 'FILE_BUSY'`，此次復原尚未派送。工具不操作 Git 索引或其他檔案，亦不刪除父目錄。
 
 ### 競寫與復原
 

@@ -1513,6 +1513,9 @@ it('cancels a write awaiting per-call approval, keeps partial truth, and ignores
       expect(resultFact.errorCode).toBe('PTC_RUN_CANCELLED')
       const record = readRecordedPtcRun(resultFact.content)
       expect(record).toMatchObject({ status: 'cancelled', reason: 'cancelled', partial: true })
+      expect(record.calls.find(c => c.tool === 'edit_workspace_file')).toMatchObject({
+        notStarted: true, errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
+      })
       expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.handlerInvoked, entry.started, entry.outcome.kind, entry.outcome.dispatched, entry.outcome.reason])).toEqual([
         ['read_file', 'settled', true, true, true, 'success', undefined, undefined],
         ['edit_workspace_file', 'abandoned', true, true, true, 'abandoned', true, 'cancelled'],

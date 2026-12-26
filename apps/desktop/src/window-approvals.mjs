@@ -47,13 +47,23 @@ const reads = new Set([
 ])
 const proposalWrites = new Set(['edit_file', 'create_file', 'apply_patch'])
 const verification = new Set(['start_tests', 'verify_tests', 'start_typecheck', 'start_project_tests'])
-function permitted(tool, effect, args, source, original) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return false
+export function permitted(tool, effect, args, source, original) {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || source.service) return false
   // This decision covers only the host's confined computation. Each
   // bound operation re-enters approval with its own effect and identity.
   if (tool === 'run_code')
     return original?.toolEntry === true && !original.nestedCall && effect === 'read' &&
       typeof args.code === 'string' && !source.confirmEachCall && !source.proposalRef && !source.projectSource
+  // Only the admitting host can attest to the mounted tools. This decision
+  // covers a single call, leaving CUA application and input consent to its runtime.
+  if (tool === 'run_command')
+    return effect === 'execute' && source.confirmEachCall === true && source.workspaceCommands === true &&
+      !source.proposalRef && !source.projectSource && typeof args.command === 'string' && !!args.command.trim()
+  if (tool === 'cua_observe' || tool === 'cua_control')
+    return source.computerUse === true && !source.projectSource && typeof args.action === 'string' &&
+      (tool === 'cua_observe'
+        ? effect === 'read' && !source.confirmEachCall
+        : effect === 'execute' && source.confirmEachCall === true)
   if (tool === 'run_local_command' || tool === 'stop_local_command') return effect === 'execute'
   if (tool === 'edit_workspace_file' || tool === 'create_workspace_file')
     return (
@@ -217,7 +227,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stat
 
   async function decide({ call, ctx, original, effect, source, grant, audit }) {
     ctx.signal.throwIfAborted()
-    if (!authorized(ctx.sessionId, source.birth, grant)) return 'deny'
+    if (source.policy !== 'full-access' || !authorized(ctx.sessionId, source.birth, grant)) return 'deny'
     let args
     try {
       args = JSON.parse(call.argumentsJson)
@@ -227,6 +237,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stat
     const parent = { inputId: ctx.inputId, start: ctx.start, request: ctx.request, callId: ctx.callId }
     const now = Date.now()
     const workspaceId = source.projectSource?.id ?? scope
+    if (source.workspaceId !== undefined && source.workspaceId !== workspaceId) return 'deny'
     const request = {
       requestId: randomUUID(),
       sessionId: ctx.sessionId,

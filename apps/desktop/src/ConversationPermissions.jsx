@@ -3,6 +3,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FolderOpen, GitBranch, ShieldCheck, Terminal, Box, ArrowUpRight, X } from 'lucide-react'
 import { RememberedApprovals } from './RememberedApprovals.jsx'
+import { approvalDisplay } from './ToolApproval.jsx'
 import { Group } from './PreferenceSections.jsx'
 import { useProjectSources } from './useProjectSources.jsx'
 
@@ -21,7 +22,7 @@ function WorkspaceLabel({ folder }) {
   )
 }
 
-function AdditionalSources({ bridge, view, workspaceEdits }) {
+function AdditionalSources({ bridge, view, workspaceAccess }) {
   const { sources, loading, issue, retry } = useProjectSources(bridge, view)
   return (
     <div className="neo-permission-sources">
@@ -43,8 +44,8 @@ function AdditionalSources({ bridge, view, workspaceEdits }) {
               <small>
                 {!root.available
                   ? '無法存取'
-                  : workspaceEdits
-                    ? '核准後直接寫入工作區'
+                  : workspaceAccess
+                    ? workspaceAccess
                     : root.writable && view.writable
                       ? '可編輯提案'
                       : root.writable
@@ -64,6 +65,7 @@ export function ConversationPermissions({
   info,
   view,
   approvalPolicy,
+  restorePending = false,
   modeBusy,
   setMode,
   close,
@@ -80,9 +82,14 @@ export function ConversationPermissions({
       last?.focus?.({ preventScroll: true })
     }
   }, [])
-  const local = view?.live ? view.live.approval === 'full-access' : view?.fullAccessActive
   const files = conversationFiles(view)
-  const workspaceEdits = files.editDirectory && approvalPolicy !== 'scoped'
+  const policy = view?.live?.approval ?? approvalPolicy ??
+    (view?.fullAccessActive ? 'full-access' : files.editDirectory ? 'ask-changes' : 'scoped')
+  const local = policy === 'full-access' && !restorePending
+  const { label, description, legacy } = approvalDisplay(policy, restorePending)
+  const workspaceAccess = files.editDirectory && policy !== 'scoped'
+    ? local ? '可直接寫入工作區' : '核准後直接寫入工作區'
+    : null
   const [runtime, observed] = useState(null)
   useEffect(() => {
     let active = true,
@@ -133,19 +140,7 @@ export function ConversationPermissions({
         {view && (
           <Group
             title="會話的操作範圍"
-            action={
-              view && (
-                <span className="neo-pref-tag">
-                  {local
-                    ? '完整存取權'
-                    : workspaceEdits
-                      ? '寫入前詢問'
-                      : view.writable
-                        ? '可編輯提案'
-                        : '唯讀'}
-                </span>
-              )
-            }
+            action={!legacy && <span className="neo-pref-tag" data-full-access={local || undefined}>{label}</span>}
           >
             <WorkspaceLabel folder={info.workspace} />
             <dl className="neo-pref-facts">
@@ -153,9 +148,7 @@ export function ConversationPermissions({
                 <GitBranch size={15} />
                 模型讀取來源
               </dt>
-              <dd>
-                {!view ? '尚未開啟會話' : view.fileSourceKind === 'proposal' ? 'Git 提案快照' : '工作區檔案'}
-              </dd>
+              <dd>{files.snapshot ? 'Git 提案快照' : '工作區檔案'}</dd>
               <dt>
                 <ShieldCheck size={15} />
                 模型寫入範圍
@@ -163,12 +156,7 @@ export function ConversationPermissions({
               <dd>
                 {local
                   ? '目前使用者可存取的本機檔案'
-                  : workspaceEdits
-                    ? '核准後直接寫入工作區'
-                    : view?.writable
-                      ? '本會話的 Git 提案'
-                      : '唯讀'}
-                {local && <small>本機指令直接作用於工作區，可使用網路。切換核准模式即可撤回。</small>}
+                  : workspaceAccess ?? (files.editSnapshot ? '本會話的 Git 提案' : '唯讀')}
               </dd>
             </dl>
             {view.hasProjectSources && (
@@ -176,9 +164,10 @@ export function ConversationPermissions({
                 key={JSON.stringify([view.sessionId, view.birth])}
                 bridge={bridge}
                 view={view}
-                workspaceEdits={workspaceEdits}
+                workspaceAccess={workspaceAccess}
               />
             )}
+            {description && <p className="neo-sandbox-note">{description}</p>}
             {view?.proposal && (
               <label className="neo-setting-row">
                 <span>
@@ -194,7 +183,7 @@ export function ConversationPermissions({
             )}
           </Group>
         )}
-        {files.snapshot ? (
+        {files.snapshot && (
           <Group
             title="沙箱"
             action={
@@ -232,11 +221,16 @@ export function ConversationPermissions({
             </dl>
             <p className="neo-sandbox-note">手動終端機與完整存取權的本機指令在沙箱外執行。</p>
           </Group>
-        ) : files.editDirectory && (
+        )}
+        {(workspaceAccess || local) && (
           <Group title="本機指令">
-            <p className="neo-sandbox-note">
-              指令從這個資料夾啟動，使用目前的系統帳戶，可能存取其他檔案及網路。執行前會顯示指令和工作目錄，每次都需要你確認。
-            </p>
+            {view?.managedCommandIssue === 'COMMAND_OUTPUT_LOCATION_INVALID' && (
+              <p role="status" className="neo-sandbox-note">此資料夾包含 Neo 的私人資料。請開啟較小的專案資料夾以使用代理指令。</p>
+            )}
+            {!view?.managedCommandIssue && <p className="neo-sandbox-note">
+              指令以你的系統帳戶執行，可讀寫工作區外的檔案及使用網路。
+              {local && <small>切換核准模式即可撤回完整存取權，已啟動的指令可能繼續執行。</small>}
+            </p>}
           </Group>
         )}
         {view && <RememberedApprovals key={view.sessionId} bridge={bridge} id={view.sessionId} />}

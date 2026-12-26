@@ -17,7 +17,7 @@ const entry = `
   export { applyNotice, timelineRows } from './view.mjs'
   export { refusedBeforeAdmission, resolveDelivery } from './composer-delivery.mjs'
   export { matchingSlash } from './SlashMenu.jsx'
-  export { ApprovalRequest } from './ToolApproval.jsx'
+  export { ApprovalRequest, approvalDisplay } from './ToolApproval.jsx'
   export { ToolActivity, toolLabel } from './RecordedTool.jsx'
   export { UsageStatistics } from './UsageStatistics.jsx'
 `
@@ -204,6 +204,20 @@ test('preserves data and external diagnostics while translating host failures on
   expect(off).toHaveBeenCalledOnce()
 })
 
+test('refreshes approval choices, remaining restrictions and pending access in the active language', () => {
+  for (const [language, choices, consent, pending] of [
+    ['en', ['Require approval', 'Delegate approval', 'Full access'], 'separate consent', 'Pending verification'],
+    ['zh-Hans', ['要求批准', '代我批准', '完全访问权限'], '另行授权', '待验证'],
+    ['zh-Hant', ['要求核准', '代我核准', '完整存取權'], '另行授權', '待驗證'],
+  ]) {
+    ui.setLanguage(language)
+    const modes = ['ask-changes', 'delegate', 'full-access'].map((policy) => ui.approvalDisplay(policy))
+    expect(modes.map((mode) => mode.label)).toEqual(choices)
+    expect(modes[2].description).toContain(consent)
+    expect(ui.approvalDisplay('ask-changes', true).label).toBe(choices[2] + ' · ' + pending)
+  }
+})
+
 // Deliberately give the model and the host the same catalogued reason.
 const reason = '無法核對代審結果。'
 test.each([
@@ -271,7 +285,7 @@ test.each([
     if (lang === 'en' && tool === 'run_command') {
       expect(main.querySelector('h3').textContent).toBe('Run this command?')
       expect(main.querySelector('.neo-command-impact').textContent).toContain('Not sandboxed.')
-      expect(main.querySelector('footer').textContent).toContain('Approval required every time.')
+      expect(main.querySelector('footer').textContent).toContain('For this action only.')
     }
   }
   expect(decide).not.toHaveBeenCalled()
@@ -287,14 +301,15 @@ test('keeps computer control once-only and typed text verbatim in both translate
   }
   const main = await mount(ui.ApprovalRequest, { item, decide })
   for (const [language, title, warning, once] of [
-    ['en', 'Allow the model to control this computer?', 'It can change the foreground app or send data. It is not read-only.', 'Approval is for this action only.'],
-    ['zh-Hans', '允许模型控制这台电脑吗？', '可以更改桌面上的前台应用程序或发送数据，不再只是只读观察。', '每次控制仅限本次操作，必须逐次批准。'],
+    ['en', 'Allow the model to control this computer?', 'It can change the foreground app or send data. It is not read-only.', 'For this action only.'],
+    ['zh-Hans', '允许模型控制这台电脑吗？', '可以更改桌面上的前台应用程序或发送数据，不再只是只读观察。', '仅限本次操作。'],
   ]) {
     await act(async () => ui.setLanguage(language))
     const preview = main.querySelector('.neo-control-approval')
     expect(main.querySelector('h3').textContent).toBe(title)
     expect(preview.textContent).toContain(warning)
-    expect(preview.textContent).toContain(once)
+    expect(preview.textContent).toMatch(language === 'en' ? /mouse.*keyboard/i : /鼠标.*键盘/)
+    expect(main.querySelector('footer').textContent).toContain(once)
     expect([...preview.querySelectorAll('dd code')].map((node) => node.textContent)).toEqual([
       'typeText', '應用程式', JSON.stringify(text),
     ])

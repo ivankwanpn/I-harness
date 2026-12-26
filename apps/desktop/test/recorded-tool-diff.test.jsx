@@ -656,6 +656,19 @@ it('shows the individual program actions even with a long local receipt and leav
   expect(main.textContent).not.toContain('raw ledger')
 })
 
+it('displays the recorded inner outcome instead of inferring execution from broker start', () => {
+  const data = programActivity(JSON.stringify({
+    registry:true,type:'ptc/run',version:1,status:'completed',
+    calls:[
+      {tool:'edit_workspace_file', started:true, notStarted:true, outcome:{kind:'abandoned'}},
+      {tool:'run_command', outcome:{kind:'success', value:{status:'completed',exitCode:null,signal:'SIGTERM'}}},
+      {tool:'run_command', outcomeUnknown:true, outcome:{kind:'error'}},
+      {tool:'run_local_command', outcome:{kind:'success',value:{status:'running',jobId:'in-progress'}}},
+    ],
+  }))
+  expect(data.rows.map(r => r.state)).toEqual(['disabled','failed','unknown','running'])
+})
+
 it('bounds long activity lists, preserving both ends and all failure counts', () => {
   const program = programActivity(JSON.stringify({
     registry: true, type: 'ptc/run', version: 1, status: 'failed', error: { message: 'stopped' },

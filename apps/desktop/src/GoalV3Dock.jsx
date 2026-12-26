@@ -11,7 +11,7 @@ function GoalIcon({ label, icon: Icon, ...props }) {
 }
 
 function reachedLimit({ goal, budget }) {
-  if (goal.roundsStarted >= goal.maxGoalRounds) return uiText('已達輪數上限')
+  if (goal.maxGoalRounds != null && goal.roundsStarted >= goal.maxGoalRounds) return uiText('已達輪數上限')
   return budget?.exhausted ? uiText('已達 Token 停止門檻') : ''
 }
 
@@ -31,7 +31,9 @@ function GoalDetails({ goal, running, reason, onCreate, onClose, disabled }) {
       {reason && <p className="neo-goal-v3-reason" dir="auto">{reason}</p>}
       <p dir="auto">{goal.objective}</p>
       <span className="neo-goal-v3-progress">
-        {uiText('已啟動 {round} 輪，上限 {max} 輪', { round: goal.roundsStarted, max: goal.maxGoalRounds })}
+        {goal.maxGoalRounds == null
+          ? uiText('已啟動 {round} 輪', { round: goal.roundsStarted })
+          : uiText('已啟動 {round} 輪，上限 {max} 輪', { round: goal.roundsStarted, max: goal.maxGoalRounds })}
       </span>
       {goal.status === 'complete' && (
         <footer>

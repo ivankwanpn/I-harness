@@ -249,6 +249,11 @@ async function acceptance(win, fixture, phase) {
     await settle()
   }
   phase('restore a legacy active plan tab')
+  // Use the same isolated reload to restore a pre-existing ask-all choice.
+  // Ordinary chats now update progress without showing the Todo card.
+  assert.ok(boot.sessionScope)
+  const approvalKey = JSON.stringify(['neo-workspace', boot.sessionScope, 'approval', fixture.sessionId])
+  await ui((key) => localStorage.setItem(key, 'ask-all'), approvalKey)
   const legacyActive = { tabs: ['todos', 'plan'], current: 'plan', visible: true, recent: [] }
   await reloadWithTabs(legacyActive)
   const restoredTabs = await tabs()
@@ -336,18 +341,13 @@ async function acceptance(win, fixture, phase) {
   await finished()
   await capture('ordinary-planning-reply')
 
-  phase('approval selection and real Todo tool approval')
+  phase('retained ask-all and real Todo tool approval')
   await openTool('待辦清單')
   await readyTab('todos')
   await tap(approval)
-  const askAll = '要求核准'
-  const policy = '[role="menuitemradio"][aria-label="' + askAll + '"]'
-  await tap(policy)
-  await tap(approval + '[aria-label$="' + askAll + '"]')
-  await seen(
-    () => ui((policy) => document.querySelector(policy)?.getAttribute('aria-checked') === 'true', policy),
-    'selected approval policy',
-  )
+  await contains('.composer-approval-note', '讀取專案時也會詢問')
+  assert.deepEqual(await labels('.composer-approval-menu [role=menuitemradio] strong'), ['要求核准', '代我核准', '完整存取權'])
+  assert.equal(await ui(() => document.querySelectorAll('.composer-approval-menu [aria-checked=true]').length), 0)
   await tap(approval)
   await send(fixture.todoPrompt)
   await contains(approvalCard, 'tool_search')
@@ -372,6 +372,19 @@ async function acceptance(win, fixture, phase) {
   await finished()
   await contains(panel, fixture.item)
   await capture('todo-write')
+
+  phase('explicit replacement of the retained approval preference')
+  const askChanges = '要求核准'
+  const policy = '.composer-approval-menu [role=menuitemradio][aria-label="' + askChanges + '"]'
+  await tap(approval)
+  await tap(policy)
+  await tap(approval + '[aria-label$="' + askChanges + '"]')
+  await seen(
+    () => ui((policy) => document.querySelector(policy)?.getAttribute('aria-checked') === 'true', policy),
+    'selected approval policy',
+  )
+  assert.equal(await ui((key) => JSON.parse(localStorage.getItem(key)).policy, approvalKey), 'ask-changes')
+  await tap(approval)
 
   phase('Existing Goal can be viewed without starting a run')
   await ui((sessionId, objective) => window.neo.request('goal/edit', {
@@ -414,7 +427,7 @@ async function acceptance(win, fixture, phase) {
     reopened,
     ordinaryPlanning: { prompt: fixture.planPrompt, reply: fixture.planAnswer },
     todo: { tool: 'todo_write', items: [{content: fixture.item, status: 'pending'}], approvedWith: '允許一次' },
-    approval: { selected: askAll, decisionButtons },
+    approval: { restored: 'ask-all', selected: askChanges, decisionButtons },
     goal: fixture.goal,
     subscription: 'Coding Plan 訂閱 · 未連接',
     failures,

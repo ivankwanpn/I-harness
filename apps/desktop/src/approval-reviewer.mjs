@@ -1,105 +1,170 @@
 import { bindApprovalRequest, evaluateApproval } from '@ih-neo/approval-policy'
 import { randomUUID } from 'node:crypto'
-const reviewable = new Set([
-  'read_file',
-  'find_files',
-  'search_text',
-  'read_todos',
-  'read_session_goal',
-  'project_skills',
-  'read_project_notes',
-  'apply_patch',
-  'apply_symbol_rename',
-])
+import { isDeepStrictEqual } from 'node:util'
+
 const reserved =
-  /api.?key|access.?token|refresh.?token|password|credential|\.env(?:[.\/"'\s]|$)|private.key|authorization\s*[:=]|bearer\s+/i
-const neverAutomatic = new Set([
-  'start_mcp_call',
-  'list_mcp_resources',
-  'read_mcp_resource',
-  'read_official_docs',
-  'start_project_command',
-  'start_project_shell',
-  'write_project_input',
-  'start_readonly_review',
-  'start_history_summary',
-  'ask_user_questions',
-])
+  /api.?key|(?:access|refresh|auth|id).?token|password|passphrase|credential|\.env\b|\.(?:ssh|npmrc|netrc|git-credentials)\b|\bid_(?:rsa|ed25519)\b|private.?key|authorization|bearer\s+|(?:secret|cookie|token)[\\"']*\s*[:：=]|密碼|密码|金鑰|密鑰|密钥|私鑰|私钥|\b(?:sk-[\w-]{8,}|gh[pousr]_\w{12,}|github_pat_\w+|AKIA[A-Z0-9]{16})|:\/\/[^/\s"]+:[^/\s"]+@/i
+const nonblank = value => typeof value === 'string' && !!value.trim()
+const only = (args, fields) => Object.keys(args).every(key => fields.includes(key))
+const childRoles = new Set(['architect', 'implementer', 'test_engineer', 'reviewer', 'diagnostician'])
+
+// Use only the foreground instruction and applied human directions read by the
+// host. Never drop an intervening restriction to make the review fit a limit.
+async function humanInstructions(read) {
+  if (typeof read !== 'function') return
+  try {
+    const rows = await read()
+    if (!Array.isArray(rows) || !rows.length) return
+    const instructions = []
+    let bytes = 0
+    for (const row of rows) {
+      if (row?.origin?.kind !== 'human' || !nonblank(row.text)) return
+      bytes += Buffer.byteLength(row.text)
+      if (bytes > 4096 || reserved.test(row.text)) return
+      instructions.push({ origin: { kind: 'human' }, text: row.text })
+    }
+    return instructions
+  } catch {
+    return
+  }
+}
+
+function workspaceOperation(name, args, effect, source, roleCapabilities) {
+  const additional = source.projectSource
+  const proposal = !!source.proposalRef
+  if (additional && (!additional.id || additional.id !== args.sourceId)) return
+  const origin = additional ? ['sourceId'] : []
+  if (effect === 'write' && proposal) {
+    if (name === (additional ? 'apply_source_patch' : 'apply_patch') &&
+        only(args, [...origin, 'revision', 'input', 'versions']) && nonblank(args.revision) && nonblank(args.input))
+      return { proposal: true, impact: 'Apply a patch to the selected Git proposal.' }
+    if (!additional && name === 'apply_symbol_rename' && source.rename?.complete === true &&
+        only(args, ['id', 'digest', 'revision']) && nonblank(args.id) && nonblank(args.digest) && nonblank(args.revision) &&
+        source.rename.digest === args.digest && source.rename.id === args.id && source.rename.revision === args.revision)
+      return { proposal: true, impact: 'Commit the verified rename preview to the Git proposal.' }
+    return
+  }
+  if (proposal || source.confirmEachCall !== true) return
+  if (effect === 'write' && source.workspaceEdits === true && (!additional || additional.workspaceEdits === true)) {
+    if (!nonblank(args.path) || /[\\:]/.test(args.path) ||
+        args.path.split('/').some(part => !part || part === '.' || part === '..')) return
+    if (name === (additional ? 'create_source_workspace_file' : 'create_workspace_file') &&
+        only(args, [...origin, 'path', 'content']) && typeof args.content === 'string')
+      return { workspaceEdits: true, impact: 'Create a real file and any missing parent directories.' }
+    if (name === (additional ? 'edit_source_workspace_file' : 'edit_workspace_file') &&
+        only(args, [...origin, 'path', 'version', 'oldText', 'newText']) && nonblank(args.version) &&
+        typeof args.oldText === 'string' && args.oldText && typeof args.newText === 'string')
+      return { workspaceEdits: true, impact: 'Replace an exact span in a real file, including uncommitted work.' }
+  }
+  if (additional || effect !== 'execute') return
+  if (name === 'run_command' && source.workspaceCommands === true && nonblank(args.command) &&
+      only(args, ['command', 'timeoutMs']) && (args.timeoutMs === undefined || Number.isSafeInteger(args.timeoutMs)))
+    return {
+      workspaceCommands: true,
+      impact: 'Run one foreground shell command as the current OS user. It can affect files outside the workspace and use the network.',
+    }
+  if (source.teamMode !== true) return
+  if (name === 'subagent' && childRoles.has(args.role) && nonblank(args.prompt) && nonblank(args.description) &&
+      only(args, ['role', 'name', 'description', 'prompt']) && (args.name === undefined || nonblank(args.name))) {
+    const caps = roleCapabilities?.(args.role)
+    if (!caps || (caps.edit && args.role !== 'implementer') ||
+        ![caps.read, caps.search, caps.edit].every(value => typeof value === 'boolean')) return
+    return {
+      child: {
+        role: args.role, read: caps.read === true, search: caps.search === true, edit: caps.edit === true,
+        configuredChecks: Object.keys(caps.checks ?? {}).length > 0,
+      },
+      impact: 'Start a teammate within the listed role limits. May incur model costs. No general shell access. Configured checks require separate approval.',
+    }
+  }
+  if (!nonblank(args.target)) return
+  if (name === 'send_message' && only(args, ['target', 'message']) && nonblank(args.message))
+    return { teamMode: true, impact: 'Send another task to an existing teammate within its current role. May incur model costs.' }
+  if (name === 'interrupt_agent' && only(args, ['target']))
+    return { teamMode: true, impact: 'Request interruption of an active teammate. Changes already made can remain.' }
+}
+
 export function createApprovalReviewer({ scope, review, settings }) {
   const admissions = new Map(),
     coord = (s, i) => JSON.stringify([s, i])
+  async function currentSettings() {
+    try {
+      // Keep an immutable comparison point even if a settings adapter
+      // updates its in-memory value in place.
+      return structuredClone(await settings.read())
+    } catch {
+      return null
+    }
+  }
   return {
     admit(id, input, birth) {
-      admissions.set(coord(id, input), birth)
+      admissions.set(coord(id, input), { birth })
     },
     finish(id, input) {
       admissions.delete(coord(id, input))
     },
-    async decide({ call, ctx, effect, source, audit, human, jobs }) {
+    async decide({ call, ctx, effect, source, audit, human: ask, jobs, instructions, roleCapabilities, policyRevision = ctx.start }) {
       const policy = source.policy
-      if (policy !== 'delegate') return human(source)
-      const owner = admissions.get(coord(ctx.sessionId, ctx.inputId))
-      if (!owner || owner !== source.birth) return human(source)
-      if (
-        policy === 'delegate' &&
-        source.liveGoalControl === true &&
-        effect === 'read' &&
-        ['report_goal_round', 'read_goal_evidence', 'find_tools', 'tool_search', 'search_tools', 'get_tool_details'].includes(call.name)
-      ) {
-        ctx.signal.throwIfAborted()
-        await audit({
-          kind: 'goal-control',
-          decision: 'allow',
-          tool: call.name,
-          birth: source.birth,
-          inputId: ctx.inputId,
-          start: ctx.start,
-          request: ctx.request,
-          callId: ctx.callId,
-        })
-        ctx.signal.throwIfAborted()
-        return 'allow'
-      }
-      let args
+      if (policy !== 'delegate') return ask(source)
+      // A failed or withdrawn review needs a fresh decision, even when a
+      // reusable grant happens to exist for the same proposal operation.
+      const human = value => ask({ ...value, confirmEachCall: true })
+      if (source.reevaluated || source.service) return human(source)
+      const key = coord(ctx.sessionId, ctx.inputId)
+      const owner = admissions.get(key)
+      const workspaceId = source.projectSource?.id ?? scope
+      if (!owner?.birth || owner.birth !== source.birth ||
+          (source.workspaceId !== undefined && source.workspaceId !== workspaceId) ||
+          !Number.isSafeInteger(policyRevision) || policyRevision < ctx.start) return human(source)
+      ctx.signal.throwIfAborted()
+      if (typeof call.argumentsJson !== 'string' || Buffer.byteLength(call.argumentsJson) > 6500) return human(source)
+      let args, operation
       try {
         args = JSON.parse(call.argumentsJson)
+        if (args && typeof args === 'object' && !Array.isArray(args))
+          operation = workspaceOperation(call.name, args, effect, source, roleCapabilities)
       } catch {
         return human(source)
       }
-      const registered =
-        (reviewable.has(call.name) ||
-          (source.projectSource?.listing && call.name === 'list_project_sources' && effect === 'read') ||
-          (source.projectSource?.id &&
-            source.projectSource.id === args?.sourceId &&
-            ((effect === 'read' &&
-              ['read_source_file', 'find_source_files', 'search_source_text'].includes(call.name)) ||
-              (effect === 'write' && call.name === 'apply_source_patch' && !!source.proposalRef)))) &&
-        ['read', 'write'].includes(effect) &&
-        !(call.name === 'apply_patch' && !source.proposalRef) &&
-        (call.name !== 'apply_symbol_rename' ||
-          (!!source.proposalRef &&
-            source.rename?.complete === true &&
-            source.rename.digest === args?.digest &&
-            source.rename.id === args?.id &&
-            source.rename.revision === args?.revision))
+      if (!operation) return human(source)
+      const { impact, ...grant } = operation
       const reviewedArguments =
         call.name === 'apply_symbol_rename' ? { ...args, verifiedPreview: source.rename } : args
-      const described =
-        call.name === 'apply_symbol_rename' ? JSON.stringify(reviewedArguments) : call.argumentsJson
-      const humanOnly =
-        neverAutomatic.has(call.name) ||
-        !registered ||
-        reserved.test(described) ||
-        Buffer.byteLength(described) > 6500
-      if (humanOnly) return human(source)
+      const described = JSON.stringify(reviewedArguments)
+      if (Buffer.byteLength(described) > 6500 || reserved.test(described)) return human(source)
+      const directions = await humanInstructions(instructions)
+      ctx.signal.throwIfAborted()
+      if (!directions || admissions.get(key) !== owner) return human(source)
+      // Bind both revisions so a replay cannot reuse a paid decision after
+      // switching reviewer or withdrawing and renewing the same policy.
+      const capture = await currentSettings()
+      ctx.signal.throwIfAborted()
+      if (!Number.isSafeInteger(capture?.revision) || capture.revision < 0 ||
+          !nonblank(capture.reviewer?.selection?.model) || admissions.get(key) !== owner) return human(source)
+      const description = {
+        tool: call.name,
+        effect,
+        source: (source.projectSource ? 'additional project ' : 'current session ') +
+          (source.proposalRef ? 'Git proposal' : 'workspace'),
+        instructions: directions,
+        authorization: { policy, ...grant },
+        impact,
+        arguments: reviewedArguments,
+      }
       const at = Date.now(),
         parentCall = { inputId: ctx.inputId, start: ctx.start, request: ctx.request, callId: ctx.callId }
       const envelope = {
-        workspaceId: source.projectSource?.id ?? scope,
+        workspaceId,
         toolId: call.name,
         operationId: call.name,
         effectId: effect,
-        arguments: { args: reviewedArguments, birth: source.birth, proposal: source.proposalRef },
+        arguments: {
+          description,
+          birth: owner.birth,
+          proposal: source.proposalRef ?? null,
+          policyRevision,
+          reviewerRevision: capture.revision,
+        },
       }
       const request = {
         requestId: randomUUID(),
@@ -109,15 +174,10 @@ export function createApprovalReviewer({ scope, review, settings }) {
         expiresAt: Number.MAX_SAFE_INTEGER,
         call: envelope,
       }
-      // Check the operator's current reviewer before each new paid request.
-      // Never carry an account or model from an earlier window preference.
-      const capture = await settings.read().catch(() => null)
-      ctx.signal.throwIfAborted()
-      if (!capture?.reviewer) return human(source)
       const reviewer = capture.reviewer,
         revision = 'review-' + capture.revision,
         binding = bindApprovalRequest(request, revision)
-      if (!binding || !reviewer) return human(source)
+      if (!binding) return human(source)
       const host = {
         now: at,
         policyRevision: revision,
@@ -127,7 +187,7 @@ export function createApprovalReviewer({ scope, review, settings }) {
           toolId: call.name,
           operationId: call.name,
           requiresExplicitHuman: false,
-          allowsModelReview: registered,
+          allowsModelReview: true,
         },
         scope: 'within-scope',
         selection: { kind: 'model-review', reviewerId: reviewer.fingerprint },
@@ -144,18 +204,7 @@ export function createApprovalReviewer({ scope, review, settings }) {
             selection: reviewer.selection,
             fingerprint: reviewer.fingerprint,
             scopeDigest: binding.callDigest.slice(7),
-            description: {
-              tool: call.name,
-              effect,
-              source: source.projectSource?.id
-                ? source.proposalRef
-                  ? 'additional project Git proposal'
-                  : 'additional read-only project folder'
-                : source.proposalRef
-                  ? 'current session Git proposal'
-                  : 'read-only workspace',
-              arguments: reviewedArguments,
-            },
+            description,
           },
           jobs,
           ctx.signal,
@@ -167,11 +216,38 @@ export function createApprovalReviewer({ scope, review, settings }) {
           review: {
             model: reviewer.selection.model,
             reason: '無法核對代審結果。',
-            code: cause.code ?? 'REVIEW_UNAVAILABLE',
+            code: typeof cause?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(cause.code)
+              ? cause.code
+              : 'REVIEW_UNAVAILABLE',
           },
         })
       }
       ctx.signal.throwIfAborted()
+      if (!seen || !nonblank(seen.reason) || seen.reason.length > 1000 || reserved.test(seen.reason))
+        return human(source)
+      // Saving a reviewer does not change the turn's policy revision. Both
+      // the paid request and the independent audit append can outlive it.
+      async function stillAuthorized() {
+        ctx.signal.throwIfAborted()
+        const latest = await humanInstructions(instructions)
+        const current = await currentSettings()
+        ctx.signal.throwIfAborted()
+        if (admissions.get(key) !== owner || source.birth !== owner.birth || source.policy !== policy ||
+            source.reevaluated || source.service || (source.projectSource?.id ?? scope) !== workspaceId ||
+            (source.workspaceId !== undefined && source.workspaceId !== workspaceId) ||
+            (source.proposalRef ?? null) !== envelope.arguments.proposal ||
+            !isDeepStrictEqual(current, capture) || !isDeepStrictEqual(directions, latest)) return false
+        try {
+          return isDeepStrictEqual(workspaceOperation(call.name, args, effect, source, roleCapabilities), operation)
+        } catch {
+          return false
+        }
+      }
+      const changed = () => human({
+        ...source,
+        review: { model: reviewer.selection.model, code: 'REVIEW_SCOPE_CHANGED' },
+      })
+      if (!(await stillAuthorized())) return changed()
       const received = Date.now()
       const outcome = evaluateApproval(request, {
         ...host,
@@ -190,17 +266,19 @@ export function createApprovalReviewer({ scope, review, settings }) {
           kind: 'delegated-decision',
           binding,
           decision: outcome.outcome,
-          ...(seen && { job: seen.jobId, reason: seen.reason }),
+          job: seen.jobId,
+          reason: seen.reason,
           ...parentCall,
         })
+        if (await stillAuthorized()) return outcome.outcome
+        // The original decision is already in the append-only audit. Mark
+        // it withdrawn before a one-shot human decision can take its place.
+        await audit({ kind: 'delegated-withdrawn', job: seen.jobId, ...parentCall })
         ctx.signal.throwIfAborted()
-        return outcome.outcome
+        return changed()
       }
-      return human(
-        seen
-          ? { ...source, review: { model: reviewer.selection.model, reason: seen.reason, jobId: seen.jobId } }
-          : source,
-      )
+      if (outcome.route !== 'native-user') return human(source)
+      return human({ ...source, review: { model: reviewer.selection.model, reason: seen.reason, jobId: seen.jobId } })
     },
   }
 }

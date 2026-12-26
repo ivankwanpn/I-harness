@@ -10,7 +10,8 @@
  * labels without authenticating them.
  */
 
-export const DEFAULT_MAX_GOAL_ROUNDS = 256
+/** Automatic rounds have no default ceiling. A finite limit is explicit. */
+export const DEFAULT_MAX_GOAL_ROUNDS = null
 
 export type GoalActorV3 = 'user' | 'host' | 'model'
 
@@ -44,7 +45,7 @@ export interface SessionGoalV3 {
   readonly roundsClosed: number
   /** The one admitted but not yet closed round, or null. */
   readonly openRound: number | null
-  readonly maxGoalRounds: number
+  readonly maxGoalRounds: number | null
   /** Present exactly while status is `blocked`. */
   readonly blockedReason?: GoalBlockReasonV3
   /** Present after `complete`, retained by later accounting or replacement. */
@@ -75,14 +76,15 @@ export type GoalCommandV3 =
       readonly objective: string
       /** Identity of optional host control effects. This digest grants no capabilities. */
       readonly activationDigest?: string
-      readonly maxGoalRounds?: number
+      readonly maxGoalRounds?: number | null
       readonly budgetTokens?: number
     })
   | (UpdateIdentityV3 & {
       readonly type: 'edit'
       readonly actor: 'user'
       readonly objective?: string
-      readonly maxGoalRounds?: number
+      /** Omit to keep the current limit. Null removes it. */
+      readonly maxGoalRounds?: number | null
       readonly budgetTokens?: number | null
     })
   | (UpdateIdentityV3 & { readonly type: 'pause'; readonly actor: 'user' | 'host' })
@@ -144,7 +146,7 @@ const text = (value: unknown): value is string => typeof value === 'string' && v
 const count = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const positiveCount = (value: unknown): value is number => count(value) && value > 0
-const atLimit = (tokens: number, budget: number | null): boolean => budget !== null && tokens >= budget
+const atLimit = (used: number, limit: number | null): boolean => limit !== null && used >= limit
 const blockCode = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u.test(value)
 
@@ -182,8 +184,8 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
   const activation = digest === undefined ? {} : { activationDigest: digest }
   if (type === 'create') {
     if (actor !== 'user' || !text(value.objective)) return undefined
-    const maxGoalRounds = value.maxGoalRounds === undefined ? DEFAULT_MAX_GOAL_ROUNDS : value.maxGoalRounds
-    if (!positiveCount(maxGoalRounds)) return undefined
+    const maxGoalRounds = value.maxGoalRounds ?? DEFAULT_MAX_GOAL_ROUNDS
+    if (maxGoalRounds !== null && !positiveCount(maxGoalRounds)) return undefined
     if (value.budgetTokens !== undefined && !positiveCount(value.budgetTokens)) return undefined
     return Object.freeze({
       type,
@@ -204,7 +206,7 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
       if (actor !== 'user') return undefined
       if (objective === undefined && maxGoalRounds === undefined && budgetTokens === undefined) return undefined
       if (objective !== undefined && !text(objective)) return undefined
-      if (maxGoalRounds !== undefined && !positiveCount(maxGoalRounds)) return undefined
+      if (maxGoalRounds !== undefined && maxGoalRounds !== null && !positiveCount(maxGoalRounds)) return undefined
       if (budgetTokens !== undefined && budgetTokens !== null && !positiveCount(budgetTokens)) return undefined
       return Object.freeze({
         type,
@@ -321,8 +323,8 @@ function advance(
     case 'edit': {
       const revision = revisionAfter(goal)
       if (revision === undefined) return 'overflow'
-      const maxGoalRounds = command.maxGoalRounds ?? goal.maxGoalRounds
-      if (maxGoalRounds < goal.roundsStarted) return 'invalid-transition'
+      const maxGoalRounds = command.maxGoalRounds === undefined ? goal.maxGoalRounds : command.maxGoalRounds
+      if (maxGoalRounds !== null && maxGoalRounds < goal.roundsStarted) return 'invalid-transition'
       return Object.freeze({
         ...goal,
         ref: Object.freeze({ ...goal.ref, revision }),
@@ -345,7 +347,7 @@ function advance(
       if (goal.status !== 'active' && goal.status !== 'paused' && goal.status !== 'blocked') {
         return 'invalid-transition'
       }
-      if (goal.roundsStarted >= goal.maxGoalRounds) return 'round-limit'
+      if (atLimit(goal.roundsStarted, goal.maxGoalRounds)) return 'round-limit'
       if (atLimit(goal.usedTokens, goal.budgetTokens)) return 'budget-exhausted'
       const revision = revisionAfter(goal)
       if (revision === undefined) return 'overflow'
@@ -385,7 +387,7 @@ function advance(
     case 'blocked': {
       if (goal.status !== 'active') return 'invalid-transition'
       const { code } = command.reason
-      if (code === 'round-limit' && goal.roundsStarted < goal.maxGoalRounds) return 'invalid-transition'
+      if (code === 'round-limit' && !atLimit(goal.roundsStarted, goal.maxGoalRounds)) return 'invalid-transition'
       const revision = revisionAfter(goal)
       if (revision === undefined) return 'overflow'
       const message =
@@ -414,7 +416,7 @@ function advance(
     case 'admit-round': {
       if (goal.status !== 'active') return 'invalid-transition'
       if (goal.openRound !== null) return 'round-in-progress'
-      if (goal.roundsStarted >= goal.maxGoalRounds) return 'round-limit'
+      if (atLimit(goal.roundsStarted, goal.maxGoalRounds)) return 'round-limit'
       if (atLimit(goal.usedTokens, goal.budgetTokens)) return 'budget-exhausted'
       const round = goal.roundsStarted + 1
       if (!Number.isSafeInteger(round)) return 'overflow'
@@ -445,7 +447,12 @@ export function transitionSessionGoalV3(state: SessionGoalStateV3, input: GoalCo
   const receipts = state[receiptsKeyV3]
   const previous = receipts.get(command.commandId)
   if (previous) {
-    return previous.signature === signature
+    // Earlier v3 writers expanded an omitted cap to 256 in the receipt.
+    // Recognize that original request only on retry. Never change its cap,
+    // infer a cap for new work or accept an explicit null as a replay of 256.
+    const legacyRetry = command.type === 'create' && input.type === 'create' && input.maxGoalRounds === undefined &&
+      previous.signature === JSON.stringify({ ...command, maxGoalRounds: 256 })
+    return previous.signature === signature || legacyRetry
       ? { kind: 'duplicate', revision: previous.revision, seq: previous.seq }
       : { kind: 'rejected', reason: 'command-conflict' }
   }
@@ -493,9 +500,9 @@ export interface GoalRoundStateV3 {
   readonly roundsStarted: number
   readonly roundsClosed: number
   readonly openRound: number | null
-  readonly maxGoalRounds: number
-  /** Remaining rounds; never negative. */
-  readonly remaining: number
+  readonly maxGoalRounds: number | null
+  /** Remaining rounds, or null when there is no limit. */
+  readonly remaining: number | null
   readonly limitReached: boolean
   /** Whether the next host `admit-round` would be accepted. */
   readonly canAdmit: boolean
@@ -503,13 +510,13 @@ export interface GoalRoundStateV3 {
 
 /** Read round counts and admission capacity without mutating the goal. */
 export function goalRoundStateV3(goal: SessionGoalV3): GoalRoundStateV3 {
-  const limitReached = goal.roundsStarted >= goal.maxGoalRounds
+  const limitReached = atLimit(goal.roundsStarted, goal.maxGoalRounds)
   return Object.freeze({
     roundsStarted: goal.roundsStarted,
     roundsClosed: goal.roundsClosed,
     openRound: goal.openRound,
     maxGoalRounds: goal.maxGoalRounds,
-    remaining: Math.max(0, goal.maxGoalRounds - goal.roundsStarted),
+    remaining: goal.maxGoalRounds === null ? null : Math.max(0, goal.maxGoalRounds - goal.roundsStarted),
     limitReached,
     canAdmit:
       goal.status === 'active' &&
@@ -549,7 +556,7 @@ export function goalBudgetStateV3(goal: SessionGoalV3): GoalBudgetStateV3 {
  */
 export function goalRoundLimitBlockV3(goal: SessionGoalV3, commandId: string): GoalCommandV3 | undefined {
   if (!text(commandId)) return undefined
-  if (goal.status !== 'active' || goal.openRound !== null || goal.roundsStarted < goal.maxGoalRounds) {
+  if (goal.status !== 'active' || goal.openRound !== null || !atLimit(goal.roundsStarted, goal.maxGoalRounds)) {
     return undefined
   }
   return Object.freeze({

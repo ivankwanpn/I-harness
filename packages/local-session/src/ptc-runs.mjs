@@ -9,6 +9,7 @@
  * source or argv.
  */
 import { isDeepStrictEqual } from 'node:util'
+import { isHostToolCode } from '@ih-neo/ptc-protocol'
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
@@ -180,6 +181,9 @@ function canonicalCall(value, path, seenCallIds) {
       'ignoredSettlement',
       'handlerInvoked',
       'started',
+      'errorCode',
+      'notStarted',
+      'outcomeUnknown',
     ],
     [
       'callId',
@@ -215,6 +219,11 @@ function canonicalCall(value, path, seenCallIds) {
   if (handlerInvoked !== started) throw invalid(`${path}.handlerInvoked and started disagree`)
   if (value.status === 'abandoned' && dispatched !== true)
     throw invalid(`${path}.abandoned calls must have been admitted`)
+  const outcome = canonicalOutcome(value.outcome, `${path}.outcome`, value.status)
+  if (own(value, 'errorCode') && (!isHostToolCode(value.errorCode) || outcome.kind === 'success') ||
+      own(value, 'notStarted') && (value.notStarted !== true || !value.errorCode || value.outcomeUnknown) ||
+      own(value, 'outcomeUnknown') && (value.outcomeUnknown !== true || !value.errorCode || outcome.kind === 'denied'))
+    throw invalid(`${path} has inconsistent target evidence`)
   return {
     callId,
     tool: value.tool,
@@ -223,10 +232,13 @@ function canonicalCall(value, path, seenCallIds) {
     concurrencySafe,
     status: value.status,
     dispatched,
-    outcome: canonicalOutcome(value.outcome, `${path}.outcome`, value.status),
+    outcome,
     ignoredSettlement,
     handlerInvoked,
     started,
+    ...(value.errorCode && { errorCode: value.errorCode }),
+    ...(value.notStarted && { notStarted: true }),
+    ...(value.outcomeUnknown && { outcomeUnknown: true }),
   }
 }
 
@@ -328,6 +340,13 @@ function canonicalCoordinates(metadata, sessionId) {
     descriptorDigest,
     tools,
   }
+}
+
+// If the independent journal cannot be read, the original committed exchange
+// can still establish nested calls. No partial history or guest values are
+// inferred when that exchange is absent.
+export function recoverCommittedProgram(log, sessionId, birth, key) {
+  return recoverCalls(log, sessionId, birth, key, { calls: new Map(), entries: [] }, canonicalPtcRunRecord)
 }
 
 /**

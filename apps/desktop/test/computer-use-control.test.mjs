@@ -715,7 +715,7 @@ it('rejects elementId targets for pointer actions before system consent or nativ
   await mounted.release()
 })
 
-async function startHost(workspace, home, readFake, controlFake, bus, handleTool) {
+async function startHost(workspace, home, readFake, controlFake, bus, handleTool, openLocalRunner) {
   const peer = await startLocalModels({ handleTool })
   vi.stubEnv('IH_NEO_MODEL', 'fixture')
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
@@ -725,6 +725,7 @@ async function startHost(workspace, home, readFake, controlFake, bus, handleTool
     {
       workspace,
       home,
+      openLocalRunner,
       computerUseNative: readFake.native,
       computerUseControlNative: controlFake.native,
     },
@@ -1006,6 +1007,50 @@ it('asks per-call cua_control approval each time under ask-changes and dispatche
     expect(tools.filter((name) => name === 'cua_observe')).toHaveLength(1)
     expect(tools).toContain('cua_control')
   }
+}, 30000)
+
+it('verifies application and input consent under full access without per-tool approval', async () => {
+  const {workspace, home} = await fixture()
+  const bus = events(), native = controlledNative()
+  let appHandle, windowId
+  const {peer, host} = await startHost(workspace, home, controlledNative(), native, bus, ({result}) => {
+    if (!result) return {tool:'cua_observe', id:'app', args:{action:'getApp', selector:'Demo'}}
+    if (!appHandle) {
+      appHandle = JSON.parse(result.content).appHandle
+      return {tool:'cua_observe', id:'windows', args:{action:'listWindows', appHandle}}
+    }
+    if (!windowId) {
+      windowId = JSON.parse(result.content)[0].windowId
+      return {tool:'cua_observe', id:'tree', args:{action:'getAccessibilityTree', appHandle, windowId}}
+    }
+    if (result.id === 'tree') return {tool:'cua_control', id:'click', args:{
+      action:'click', appHandle, windowId, target:{x:500,y:500,relative:true},
+    }}
+    return {text:'Done.'}
+  }, async () => ({shell:'powershell', run:vi.fn()}))
+  onTestFinished(async () => { await host.close(); await peer.close() })
+  let state = await host.request('extensions/list')
+  for (const bundleId of ['computer-use', 'computer-use-control'])
+    state = await host.request('extensions/change', {
+      operationId:'enable-' + bundleId, expectedRevision:state.snapshot.revision, bundleId, action:'enable',
+    })
+  const {sessionId} = await host.request('create', {mode:'workspace'})
+  const view = await host.request('open', {sessionId})
+  await host.request('approval/native-full', {
+    sessionId, birth:view.birth, selectionVersion:view.selectionVersion, policy:'full-access',
+  })
+  await host.request('submit', {
+    sessionId, inputId:'full', mode:'workspace', approval:'full-access', text:'Click the demo button.',
+  })
+  for (const [kind,decision] of [['application','allow-always'],['system-input','granted']]) {
+    const {item} = await bus.wait(n => isPrompt(n) && n.item.kind === kind)
+    expect(item.sessionId).toBe(sessionId)
+    expect(dispatchCalls(native)).toHaveLength(0)
+    await host.request('computer-use/answer', {requestId:item.requestId,sessionId,decision})
+  }
+  await bus.wait(n => n.type === 'committed' && n.record.fact.type === 'turn/end')
+  expect(dispatchCalls(native)).toHaveLength(1)
+  expect(bus.log.some(n => n.type === 'approval/pending' && n.item)).toBe(false)
 }, 30000)
 
 it('denies cua_control under the default scoped mode before approval or native dispatch', async () => {

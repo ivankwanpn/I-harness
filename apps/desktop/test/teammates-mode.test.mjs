@@ -58,7 +58,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
             code: [
               "const agent = await tools.subagent({role:'reviewer',name:'boardchecker',",
               "  description:'Check shared board read tools',prompt:'List and inspect the shared task board.'})",
-              "const report = await tools.wait_agent({targets:['boardchecker'],timeoutMs:8000})",
+              "const report = await tools.wait_agent({targets:['boardchecker']})",
               user.includes("Status only") ? "inspect(report.timedOut)" : "inspect(report)",
             ].join('\n'),
           },
@@ -69,7 +69,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
         if (!names.has('subagent')) return { text: 'Plain root response.' }
         if (scenario === 'board-review') {
           if (result?.id === 'call-spawn-boardchecker') {
-            return { tool: 'wait_agent', args: { targets: ['boardchecker'], timeoutMs: 8000 }, id: 'call-wait-boardchecker' }
+            return { tool: 'wait_agent', args: { targets: ['boardchecker'] }, id: 'call-wait-boardchecker' }
           }
           if (result?.id === 'call-wait-boardchecker') return { text: 'Waiting for board reviewer.' }
           if (result) return { text: 'Board root acknowledged.' }
@@ -735,6 +735,18 @@ it('defaults Desktop child turns to the bounded 40-call budget when no root maxT
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 }, 40000)
 
+// Use the service's normal wait deadline and verify that the model actually
+// received a completed wait, including when it inspected only the timeout flag.
+function boardReport(f, program) {
+  const id = program ? 'board-program' : 'call-wait-boardchecker'
+  const delivered = f.packets.find(p => p.result?.id === id)
+  const data = JSON.parse(delivered.result.content)
+  const report = program ? data.value : data
+  expect(program === 'status-only' ? report : report.timedOut).toBe(false)
+  if (program === 'status-only') expect(delivered.result.content).not.toContain('BOARD_REVIEW_OK')
+  return report
+}
+
 // A committed wait can reach the lead before the mailbox dispatcher gets
 // to the host. Let the lead finish and release its writer in that interval.
 it.each([false, true, 'status-only'])('checks a late board completion after the lead finishes (program entry %s)', async program => {
@@ -769,13 +781,11 @@ it.each([false, true, 'status-only'])('checks a late board completion after the 
     await vi.waitFor(() => {
       expect(pending?.kind).toBe('completion')
       expect(facts().some(f => f.type === 'turn/end' && f.inputId === 'late-board')).toBe(true)
-    }, { timeout: 10000 })
+    }, { timeout: 40000 })
     const transcript = await rootSession(f, sessionId)
     expect(transcript.inputs.map(i => i.status)).toEqual(['completed'])
-    const delivered = f.packets.find(p => p.result?.id === (program ? 'board-program' : 'call-wait-boardchecker'))
-    const data = JSON.parse(delivered.result.content)
-    if (program === 'status-only') expect(delivered.result.content).not.toContain('BOARD_REVIEW_OK')
-    else expect((program ? data.value : data).agents[0].lastReceipt.summary).toBe(pending.body)
+    const report = boardReport(f, program)
+    if (program !== 'status-only') expect(report.agents[0].lastReceipt.summary).toBe(pending.body)
     before = f.packets.length
     expect(before).toBe(program ? 6 : 7)
   } finally { held.resolve() }
@@ -796,7 +806,7 @@ it.each([false, true, 'status-only'])('checks a late board completion after the 
   expect(facts().filter(f => f.type === 'input/cancelled' && f.inputId === id)).toHaveLength(1 - extra)
   expect(facts().filter(f => f.type === 'turn/start' && f.inputId === id)).toHaveLength(extra)
   expect(f.notices.filter(n => n.type === 'teammates/lifecycle-error')).toEqual([])
-}, 30000)
+}, 60000)
 
 it.each([false, true, 'status-only'])('a reviewer child can list, create and check shared tasks (program entry %s)', async (program) => {
   const f = await fixture('board-review')
@@ -816,6 +826,15 @@ it.each([false, true, 'status-only'])('a reviewer child can list, create and che
     mode: 'workspace',
     approval: 'full-access',
   })
+  // Both terminal facts are published after commit. Wait for those notices
+  // before opening any readers. The Team ledger settles on a separate queue.
+  await vi.waitFor(() => {
+    const facts = f.notices.map(n => n.record?.fact).filter(Boolean)
+    expect(facts.some(f => f.inputId === 'human-board-approval' && f.type === 'turn/end')).toBe(true)
+    expect(facts.some(f => f.inputId?.startsWith('teammate:') &&
+      ['turn/end', 'input/cancelled'].includes(f.type))).toBe(true)
+  }, { timeout: 40000 })
+  boardReport(f, program)
   await vi.waitFor(async () => {
     const ledger = await rootTeamLedger(f, sessionId, opened.birth)
     const child = ledger.state.members.find((member) => member.name === 'boardchecker')
@@ -825,12 +844,10 @@ it.each([false, true, 'status-only'])('a reviewer child can list, create and che
     expect(f.boardResults).toHaveLength(3)
     const rootMember = ledger.state.members.find((member) => member.id === sessionId)
     expect(rootMember).toMatchObject({ status: 'idle', activeTurnId: null })
-  }, { timeout: 12000 })
-  await vi.waitFor(async () => {
-    const transcript = await rootSession(f, sessionId)
-    const wakes = transcript.inputs.filter(i => i.origin?.kind === 'host')
-    expect(wakes.map(i => i.status)).toEqual([program === 'status-only' ? 'completed' : 'cancelled'])
-  }, { timeout: 10000 })
+  }, { timeout: 12000, interval: 250 })
+  const transcript = await rootSession(f, sessionId)
+  const wakes = transcript.inputs.filter(i => i.origin?.kind === 'host')
+  expect(wakes.map(i => i.status)).toEqual([program === 'status-only' ? 'completed' : 'cancelled'])
   const humanPackets = f.packets.filter(p => p.offered.includes('subagent') || p.offered.includes('run_code'))
   expect(humanPackets).toHaveLength(program === true ? 2 : 3)
   if (program) {
@@ -887,7 +904,7 @@ it.each([false, true, 'status-only'])('a reviewer child can list, create and che
   await expect(rpc('teammates/activity', { ...locator, birth: '1'.repeat(64) }))
     .rejects.toMatchObject({ code: 'VIEW_REPLACED' })
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
-}, 30000)
+}, 60000)
 
 it('passes Desktop config.maxOutputTokens to child model requests while preserving the existing root route', async () => {
   const f = await fixture('idle-wake', { maxOutputTokens: 321 })

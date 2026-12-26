@@ -171,6 +171,28 @@ describe('durable session goal v3 store', () => {
     expect(f.assertions()).toBe(3)
   })
 
+  it('retains a persisted 256 on replay and only removes it through an explicit edit', async () => {
+    const f = await fixture()
+    const raw = featureJournal(neoCommitLog, f.root, BIRTH, header())
+    const prior = createCmd({ maxGoalRounds: 256, activationDigest: 'a'.repeat(64) })
+    await raw.append(0, { version: 3, sessionId: SESSION, seq: 1, command: prior })
+    const retry = { ...prior }
+    delete retry.maxGoalRounds
+    expect(await f.open().apply(retry)).toMatchObject({
+      status: 'duplicate', seq: 1, goal: { maxGoalRounds: 256 }, event: { command: prior },
+    })
+    for (const changed of [{ maxGoalRounds: null }, { maxGoalRounds: 5 }, { activationDigest: 'b'.repeat(64) }])
+      await expect(f.open().apply({ ...retry, ...changed })).rejects.toMatchObject({ reason: 'command-conflict' })
+    const before = await f.open().state()
+    expect(before).toMatchObject({ seq: 1, rounds: { remaining: 256 } })
+    await f.open().apply(editCmd(before.goal.ref, { maxGoalRounds: null }))
+    expect(await f.open().state()).toMatchObject({
+      seq: 2, goal: { maxGoalRounds: null, budgetTokens: 1000 }, rounds: { remaining: null, canAdmit: true },
+    })
+    expect(await f.open().finalizeRoundLimit('not-due')).toBeNull()
+    expect(await f.open().lookup(prior.commandId)).toEqual(prior)
+  })
+
   it('creates, edits, pauses, resumes, blocks, completes, and starts a new goal id', async () => {
     const f = await fixture()
     const store = f.open()

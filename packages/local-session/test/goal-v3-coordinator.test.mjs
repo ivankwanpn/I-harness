@@ -245,6 +245,29 @@ async function setup() {
 }
 
 describe('goal v3 host activation and auto-continuation coordinator', () => {
+  it('continues without an implicit limit and persists a stop before the next round', async () => {
+    const f = await setup()
+    f.beginHuman('lead')
+    const created = await f.run('create_goal', { objective: 'Check every result.' }, 'lead')
+    expect(created.value).toMatchObject({ activation: 'armed', goal: { maxGoalRounds: null } })
+    f.finishHuman('lead')
+    await f.wake()
+    const first = f.world.dispatches[0]
+    expect(first.text.split('\n')[0]).toBe('Goal round 1')
+    await f.finishGoalTurn(first.inputId, { usage: null })
+    const second = f.world.dispatches[1]
+    expect(second.text.split('\n')[0]).toBe('Goal round 2')
+    expect(await f.world.coordinator.stop(second.inputId)).toBe(true)
+    await f.finishGoalTurn(second.inputId, { status: 'stopped' })
+    await f.restart()
+    await f.wake()
+    expect(f.world.dispatches).toHaveLength(2)
+    expect(await f.store.state()).toMatchObject({
+      goal: { status: 'paused', maxGoalRounds: null, budgetTokens: null, roundsClosed: 2 },
+      rounds: { remaining: null, limitReached: false, canAdmit: false },
+    })
+  })
+
   it('arms from a direct human create, dispatches exactly one goal-origin round after the human turn, and completes with revision-neutral usage and close', async () => {
     const f = await setup()
     const created = await f.createViaTools('human-1', {
@@ -1569,7 +1592,16 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     expect(prompt).toContain('get_goal')
     expect(prompt).toContain('update_goal')
     expect(prompt).toContain('leave the goal active')
+    expect(prompt).toContain('each original requirement')
+    expect(prompt).toContain('user correction')
+    expect(prompt).toContain('final version')
+    expect(prompt).toContain('only if explicitly required')
+    expect(prompt).toContain('only after update_goal succeeds')
     expect(prompt).not.toMatch(/report_goal_round|independently check|goalEvidence/i)
+    const unlimited = goalV3RoundPrompt({ objective: 'Continue', round: 257, maxGoalRounds: null })
+    expect(unlimited.split('\n')[0]).toBe('Goal round 257')
+    expect(unlimited).not.toMatch(/of null|of undefined|256/)
+    expect(unlimited).toContain('Never add or change a limit')
   })
 
   it('wires the coordinator factory through a real local workspace for schema-4 sessions and refuses legacy schema-3 sessions', async () => {

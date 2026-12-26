@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import type { BigIntStats } from 'node:fs'
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { scheduler } from 'node:timers/promises'
 import type { SessionTool } from '@ih-neo/contracts'
+import { excludedPath, type WorkspaceIdentity } from './workspace-file.ts'
 
 interface Names {
   files: Set<string>
@@ -34,7 +34,7 @@ export async function workingFileNames(
   workspace: string,
   gitNames: GitNames,
   signal: AbortSignal,
-  expected?: Pick<BigIntStats, 'dev' | 'ino'>,
+  expected?: WorkspaceIdentity,
 ): Promise<FileNames> {
   signal.throwIfAborted()
   const root = await realpath(workspace),
@@ -89,13 +89,21 @@ export async function workingFileNames(
         }
         if (metadata.has(basename.toLowerCase())) continue
         const name = relative ? relative + '/' + basename : basename
+        if (expected?.excludedRoots?.length && excludedPath(expected, path.join(dir, basename))) continue
         if (!searchable(name)) {
           skippedNames++
           continue
         }
         if (entry.isDirectory()) {
           if (allowed ? parents.has(name) : basename !== 'node_modules') pending.push(name)
-        } else if (entry.isFile() && (!allowed || allowed.files.has(name))) files.add(name)
+        } else if (entry.isFile() && (!allowed || allowed.files.has(name))) {
+          if (expected?.excludedRoots?.length) {
+            // A hard link may point at a file in a host-private directory.
+            const info = await lstat(path.join(dir, basename), { bigint: true }).catch(() => undefined)
+            if (!info?.isFile() || info.nlink !== 1n) continue
+          }
+          files.add(name)
+        }
       }
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code

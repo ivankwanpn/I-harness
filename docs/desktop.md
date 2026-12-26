@@ -20,14 +20,14 @@
 
 代理讀取磁碟上的工作區檔案，包含已儲存但尚未提交的修改。新對話從主要資料夾開始。主要資料夾與這段對話已綁定且仍有效的其他來源資料夾，都能讀取、搜尋、建立及編輯文字檔，適用相同的核准規則。後來加入專案的資料夾不會自動開放給舊對話。[多來源對話](projects-and-approvals.md#多來源對話)
 
-新對話預設「寫入或執行前詢問」。一般讀取可直接進行。寫入前先核對核准卡上的來源資料夾、相對路徑與修改內容，再選「允許一次」或「拒絕」。可從輸入框的盾牌切換模式，或在「會話權限」查看讀取來源與寫入範圍。
+新普通對話預設「要求核准」。一般讀取、搜尋、更新待辦和共享任務進度免問。核准改檔前，請核對來源資料夾、相對路徑和修改內容。從盾牌選單可改選「代我核准」或「完整存取權」，也可在「會話權限」查看目前的讀寫範圍。[三種核准模式](projects-and-approvals.md#沙箱與核準的執行次序)
 
 - **建立檔案**　使用相對於工作區的路徑；缺少的父目錄會在工作區內自動建立，既有目錄直接沿用。若路徑已有檔案或目錄，工具會保留原項目，不會覆蓋。
 - **精確修改**　工具核對先前讀取的檔案版本，原文必須非空、逐字相符且只出現一次。若你在等待核准時儲存了其他修改，工具發現版本不符就會停止。此時請代理重讀後再修改。
 
 兩種操作都限於最多 2 MiB 的 UTF-8 檔案，修改後也須符合上限。**變更直接寫入本機，無須到「檢閱」套用。** 這些操作無須 Git 或完整存取權。
 
-需要執行本機指令時，普通對話會按需提供受管理的 `run_command` 工具。它和檔案寫入分開授權：只有實際送出、且允許寫入工作區的人類輸入才看得到；唯讀輸入、隊友、Git 提案與預設角色不含這個工具。每次呼叫都顯示只限本次的核准卡，列出完整原文指令、固定工作目錄與逾時；即使選了「完整存取權」也仍由你人工核准，不能記住或一律允許。指令以目前的 Windows/POSIX 系統帳戶執行，工作區只是起始目錄而非沙箱，可以讀寫其他可存取的檔案及使用網路；標準輸入已關閉，逾時或停止時會嘗試終止程序樹，但不保證能終止惡意逃脫的子程序。[完整存取權及撤回](sandbox-and-approval.md#完整存取權與執行中切換)
+普通對話可按需使用受管理的前景指令 `run_command`。「要求核准」會逐次詢問，「代我核准」可把指令和相關使用者指示交給指定模型審查。已生效的「完整存取權」可自動核准 `run_command` 和支援背景執行的 `run_local_command`。兩者都以目前系統帳戶執行，沒有沙箱隔離，可讀寫工作區外的檔案及使用網路。[完整存取權及撤回](sandbox-and-approval.md#完整存取權與執行中切換)
 
 ## 工作台與模型
 
@@ -51,7 +51,7 @@
 
 ## 按需使用 Git 和分工
 
-**Git 是可選的外部工具。** 若主要資料夾是儲存庫根目錄且 Git 可用，模型可用 `read_git_changes` 查詢狀態、未暫存或已暫存的差異。未追蹤檔案會列在狀態中。普通對話的「工具 → 檢閱」可切換「狀態」、「未暫存」和「已暫存」。未追蹤的新檔可在「狀態」找到。開啟對話與使用文字工具都不會自動初始化儲存庫、暫存變更、建立分支、建立 Git 提案或提交。
+**Git 是可選的外部工具。** 若主要資料夾是儲存庫根目錄且 Git 可用，模型可用 `read_git_changes` 查詢狀態、未暫存或已暫存的差異。未追蹤檔案會列在狀態中。普通對話的「工具 → 檢閱」可切換「狀態」、「未暫存」和「已暫存」。未追蹤的新檔可在「狀態」找到。開啟對話與使用文字工具都不會自動初始化儲存庫、暫存變更、建立分支、建立 Git 提案或提交。 若專案包含 Neo 的私人狀態或設定目錄，請改開與這些目錄分開的資料夾，才能使用代理指令、整個儲存庫的 Git 檢閱、提案和建立工作樹功能。
 
 點標題列上的工作位置可開啟或複製目錄。Git 根目錄可從目前提交建立並開啟工作樹。確認前可看到原目錄的修改數量和目標位置。未提交內容保留在原目錄。若要共用檔案、從不同的對話進度繼續工作，選「建立會話分支」。這項操作不建立 Git 分支。
 
@@ -117,22 +117,26 @@ DSH 讓每個連上的終端畫面有獨立輸出預算，重新附接時先交�
 
 「設定 → 工作區工具」另有獨立的「電腦使用 · 受控操作」選項，預設未勾選，且必須先啟用「電腦使用 · 唯讀觀察與截圖」。兩者都啟用時，控制套件（`computer-use-control`）取代唯讀套件提供工具：只廣告單一 `cua_observe` 觀察與 `cua_control`（`effect:'execute'`、`confirmEachCall:true`），不重複掛載唯讀套件；停用控制後唯讀套件恢復。控制使用獨立 runtime、native 生命週期與授權檔 `computer-use/<workspace key>/grants-control.json`，唯讀的 always-allow 絕不授權控制；截圖 publisher 仍綁定同一個 `ws.publishToolImages`，停用控制或關閉工作區會撤銷控制會話授權並丟棄待決控制提示。`cua_control` 支援 `activate`、`show`、`click`、`drag`、`mouseMove`、`scroll`、`typeText`、`pressKey`、`invoke`、`performAction`、`setValue`、`selectText`；每次只做一個動作，沒有 `useSystemInput` 模型參數。
 
-控制需要先把對話核準模式切換離開預設的 `scoped`（例如「寫入或執行前詢問」`ask-changes`、要求核准、代我核准；完整存取權也仍會逐次確認）。`scoped` 下核心不提供／不執行需確認的工具，於 native 前拒絕；`ask-changes`、`ask-all`、`delegate` 與 `full-access` 每次 `cua_control` 都顯示只限本次的核準卡，沒有「一律允許」選項；卡片列出動作、opaque 應用／視窗代碼、指標動作的目標座標（`click`／`mouseMove`／`drag`／`scroll` 只接受 `{x,y}`、可選 `relative:true` 0..999；`elementId` 指標目標在 native 前以 `INVALID_ARGUMENT` 拒絕，僅 `invoke`／`performAction`／`setValue`／`selectText` 使用 UIA 元素代碼）、按鈕、修飾鍵與輸入文字／值（有界截斷、React 轉義），並警告可改動前景應用程式或送出資料。唯讀觀察在預設 `scoped` 仍可使用，且不會觸發系統輸入提示。核准後 runtime 另於每個會話首次系統輸入時顯示一次「允許模型在這段會話中控制滑鼠和鍵盤嗎？」提示；只有「允許此次會話」（`granted`）、「拒絕」（`denied`）、「取消」（`dismissed`），不保存、無 always 選項，拒絕／取消對該會話持續有效。控制應用同意卡則明載截圖與控制能力、可改動應用／送出資料、不再唯讀，以及系統輸入需另行授權；一律允許只寫入 `grants-control.json`。共用的 broker 以 `kind: 'application' | 'system-input'` 區分提示，依種類驗證回答字面值、拒絕錯誤 session／未知 id，關閉時全部以取消結束。
+「要求核准」和「代我核准」都會在每次 `cua_control` 前顯示核准卡，列明動作、目標與將輸入的內容，並提醒你操作可改動前景應用或送出資料。「完整存取權」生效後，主機會逐次核對已啟用的 `cua_observe` 和 `cua_control`，合格呼叫可免工具核准卡。舊 `ask-all` 連觀察也會詢問，`scoped` 停用控制工具。
 
-驗收：Desktop 全部 `computer-use*.test.*`、`decision-interactions`、`settings-preferences-controls` 通過；新增 [computer-use-control.test.mjs](../apps/desktop/test/computer-use-control.test.mjs) 覆蓋分開授權、每會話系統提示、撤銷／關閉、目錄依賴、`ask-changes` 逐次核准與 `scoped` 拒絕；[computer-use-tool-approval.test.jsx](../apps/desktop/test/computer-use-tool-approval.test.jsx) 覆蓋 `cua_control` 卡片截斷與轉義；`local-session` [workspace-extensions.test.mjs](../packages/local-session/test/workspace-extensions.test.mjs) 覆蓋 `requires`／`defaultEnabled`／`supersedes` 與只掛載控制套件。`buildDesktop()` 成功。
+**應用程式與系統輸入另行授權。** 首次存取應用程式時，仍會按唯讀或控制能力檢查該應用的同意紀錄。控制權的「一律允許」只寫入 `grants-control.json`。唯讀觀察不會要求系統輸入。每個會話首次需要系統輸入時，會詢問是否允許模型控制滑鼠和鍵盤。「允許此次會話」「拒絕」和「取消」只在該會話生效，不會永久保存。切換工具核准模式不會代替上述同意。
+
+指標動作 `click`、`mouseMove`、`drag`、`scroll` 的目標只接受 `{x,y}`，可加 `relative:true` 使用 0 至 999 的相對座標。以 `elementId` 作指標目標會在呼叫原生服務前回報 `INVALID_ARGUMENT`。只有 `invoke`、`performAction`、`setValue`、`selectText` 使用 UIA 元素代碼。
+
+[電腦控制測試](../apps/desktop/test/computer-use-control.test.mjs)涵蓋工具核准、應用程式同意、系統輸入與撤回，包括完整存取權免工具卡時的獨立同意。[核准卡測試](../apps/desktop/test/computer-use-tool-approval.test.jsx)核對顯示內容的截斷及轉義。[擴充載入測試](../packages/local-session/test/workspace-extensions.test.mjs)核對控制套件的依賴和取代關係。
 
 ### 受管理的本機指令（`run_command`）
 
-桌面主機以 `managedCommands: true` 明確開啟指令能力，設定中的其他欄位不能悄悄關掉。工作區只建立一個 `run_command` 工具（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出放在狀態目錄的 `managed-command-output`；每次新執行前會清理超過7日或超出最近32次的舊執行目錄，原始輸出仍可能含秘密，唔會上傳或遮罩。核準卡以唯讀文字區塊顯示未截斷的原始指令，列出固定工作目錄 `item.source.workspace` 與 `timeoutMs`（未提供時顯示 120000 毫秒），並明載帳戶權限、網路、非沙箱、關閉標準輸入、程序樹終止限制與只限本次；即使事件標記為可重複，也只提供「拒絕」與「允許一次」。
+桌面主機在普通工作區開啟 `managedCommands`。命令輸出存放在狀態目錄下的 `managed-command-output`，每次新執行前清理超過 7 日或超出最近 32 次的舊執行目錄。指令輸出可能含有秘密。工具會把有限長度的輸出交回模型。需要人工核准時，卡片顯示原始指令、工作目錄與逾時（預設 120 秒），只提供「拒絕」與「允許一次」。標準輸入已關閉。逾時或停止時會嘗試終止程序樹，仍可能有子程序繼續執行。
 
-只有普通工作區會話（標頭 `workspaceEdits === true`、沒有提案或預設角色）且屬於實際送出並獲准寫入工作區的人類輸入，才會把這個工具加入該輸入；無輸入的隊友回退路徑、唯讀輸入、隊友角色代理、提案與預設角色都不會取得。`run_command` 不屬於 `workspaceChatTools`，不會變成 `workspaceEdits` 寫入工具或 PTC 的內建建立／編輯工具。主機的 `requestApproval` 在完整存取權的自動核准分支把 `run_command`（連同 `cua_control`）排除，交由人工核准；其餘模式本來就因 `confirmEachCall` 詢問，`scoped` 則由核心停用逐次確認工具。拒絕不啟動程序，允許只執行該次呼叫，下一次或重試都要新的核準。[本機工作區 facade](../packages/local-session/src/index.mjs) · [桌面主機](../apps/desktop/src/host.mjs) · [核準卡](../apps/desktop/src/ToolApproval.jsx)
+主機只把 `run_command` 掛給本輪獲准寫入普通工作區的主代理。這可包括 Goal 自動續輪和隊友回報喚醒的主代理。唯讀輸入、Git 提案、預設角色和隊友本身不會因此取得這個工具。每次呼叫和重試都按目前授權重新核對。程式化工具 `run_code` 內的指令也要獨立核對。若工作區包含私人狀態或設定目錄，兩種代理指令和完整存取權都會停用。一般專案檔案仍可在排除私人目錄後讀寫。[指令及私人目錄限制](coding-tools.md) · [桌面主機](../apps/desktop/src/host.mjs) · [核准卡](../apps/desktop/src/ToolApproval.jsx)
 
 ## 本機服務
 
 在「設定 → 擴充管理」分別登記 MCP 或語言服務。會話的「工具 → MCP 工具」只在有 MCP 設定時出現。LSP 的即時狀態、啟停及診斷入口位於會話右上角。服務的新增與編輯集中在「設定 → 擴充管理」。選「新增 MCP 伺服器」或「新增語言服務」，填寫本機可執行檔的絕對路徑及參數，每行一個參數。設定保存於這個實體工作區的 Neo 資料目錄。啟動時以該工作區為程序目錄，直接執行所選程式，使用標準輸入與輸出通訊。程序繼承基本作業系統環境。開啟設定及重開會話只會讀取紀錄。
 
 - **MCP**　預設使用 `2026-07-28` 的服務發現。設定頁另提供舊版握手。選取服務實際列出的工具可查看說明與參數格式，輸入 JSON 後由「執行所選工具」送出。每筆操作在送出前取得持久收據，遺失回覆時保留結果未知。重讀相同操作 ID 只會取得原收據。[MCP 用戶端](../packages/mcp-client/README.md) · [官方規格](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
-- **模型要求執行 MCP 工具**　可編輯提案的輸入選用「寫入或執行前詢問」或「要求核准」後，模型可從 `tool_search` 找到 `start_mcp_call`。核準卡列出服務、實際程式、工具與完整參數。「允許一次」的決定提交後才啟動該背景呼叫，結果可從「背景工作」查閱。一般授權範圍可列出操作者已連線的服務。
+- **模型要求執行 MCP 工具**　可用 `start_mcp_call` 的會話在「要求核准」或「代我核准」下由你逐次確認。核准卡列出服務、實際程式、工具與完整參數。「允許一次」的決定提交後才啟動背景呼叫，結果可從「背景工作」查閱。完整存取權不授予 MCP 工具許可。
 - **語言服務**　指定語言識別碼，例如 `typescript`。使用 TypeScript Language Server 時可在「初始化選項」填入內建範例，讓首次跨檔查詢使用語義服務。在「工作區檔案」輸入相對路徑與從 1 起算的行、UTF-16 欄。結果綁定工作區當時的檔案版本，在一般工作區可點位置打開檔案並標示定義。查閱 Git 提案時，面板會明確標示這筆結果來自工作區現況。[LSP 用戶端](../packages/language-service/README.md) · [TypeScript Language Server 設定](https://github.com/typescript-language-server/typescript-language-server/blob/master/docs/configuration.md)
 
 CLI 的 `services --json` 列出此工作區的設定。`mcp-tools --service-id ID` 可列出指定服務的工具，`definition --service-id ID --file src/main.ts --line 2 --column 8` 可查定義。兩個一次性指令都會在完成後關閉自己啟動的服務。[CLI 入口](../apps/cli/src/cli.mjs)

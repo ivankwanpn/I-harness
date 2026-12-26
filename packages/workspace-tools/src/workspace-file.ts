@@ -4,7 +4,18 @@ import { link, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rmdir, un
 import path from 'node:path'
 import type { ToolOutput } from '@ih-neo/contracts'
 
-type Identity = Pick<BigIntStats, 'dev' | 'ino'>
+export type WorkspaceIdentity = Pick<BigIntStats, 'dev' | 'ino'> & {
+  /** Absolute host-private paths inside the workspace. Never supplied by a model. */
+  readonly excludedRoots?: readonly string[]
+}
+type Identity = WorkspaceIdentity
+
+export function excludedPath(identity: WorkspaceIdentity | undefined, file: string): boolean {
+  return identity?.excludedRoots?.some((root) => {
+    const relative = path.relative(root, file)
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
+  }) ?? false
+}
 
 export function identity(a: Identity, b: Identity): boolean {
   return a.dev === b.dev && a.ino === b.ino
@@ -44,6 +55,7 @@ const parentNotDirectory = (parent: string) =>
     `Cannot create the file because workspace parent "${parent}" is not a directory. Choose another path or move the blocking entry.`,
   )
 const changed = () => new Refusal('FILE_CHANGED', 'The file changed. Read it again before editing.')
+const fileBusy = () => new Refusal('FILE_BUSY', 'Another workspace write is in progress for this file.')
 const exists = () => new Refusal('FILE_EXISTS', 'The requested path is already occupied.')
 const tooLarge = () => new Refusal('FILE_TOO_LARGE', 'Workspace edits support files up to 2 MiB.')
 const notText = () => new Refusal('NOT_A_TEXT_FILE', 'Expected valid UTF-8 text without NUL characters.')
@@ -122,6 +134,7 @@ function location(
   const parts = relative.split('/'),
     parents: Identity[] = pinned ? [...pinned] : [original]
   const file = path.join(root, relative)
+  if (excludedPath(original, file)) throw denied()
   // A prior tool approval does not prove that this executor still owns the
   // operation after staging. Restoration and cleanup must remain possible if
   // the original execution generation is revoked during publication.
@@ -728,7 +741,7 @@ export async function publishWorkspaceFile(
     if (!original || parents.length > relative.split('/').length) throw invalid()
     const target = location(root, original, relative, parents)
     const key = folded(target.file)
-    if (busy.has(key)) throw new Refusal('FILE_BUSY', 'Another workspace write is in progress for this file.')
+    if (busy.has(key)) throw fileBusy()
     busy.add(key)
     try {
       const decode = (bytes: Buffer) => {
@@ -778,7 +791,7 @@ export async function changeWorkspaceFile(
     const input = request(create, args),
       key = folded(path.join(root, input.path))
     if (reviewedFile && 'oldText' in input) input.reviewedFile = reviewedFile
-    if (busy.has(key)) throw new Refusal('FILE_BUSY', 'Another workspace write is in progress for this file.')
+    if (busy.has(key)) throw fileBusy()
     busy.add(key)
     try {
       return await publish(root, original, input, signal, location(root, original, input.path, undefined, authorizeWrite))
@@ -876,7 +889,7 @@ async function removeCreation(
  */
 export async function prepareWorkspaceRestore(
   workspace: string,
-  original: Pick<BigIntStats, 'dev' | 'ino'>,
+  original: WorkspaceIdentity,
   filename: string,
   steps: readonly WorkspaceEditStep[],
   signal: AbortSignal,
@@ -886,7 +899,7 @@ export async function prepareWorkspaceRestore(
   if (root.split(path.sep).some(protectedName)) throw denied()
   if (!steps.length || steps.length > 256) throw invalid()
   const relative = request(true, { path: filename, content: '' }).path
-  const bound = { dev: original.dev, ino: original.ino }
+  const bound = { dev: original.dev, ino: original.ino, excludedRoots: original.excludedRoots?.slice() }
   const target = location(root, bound, relative)
   await target.verify(true, signal)
   const tip = steps.at(-1)!.version
@@ -911,7 +924,9 @@ export async function prepareWorkspaceRestore(
     async apply(confirmation: string, active: AbortSignal): Promise<ToolOutput> {
       if (used || confirmation !== digest) throw changed()
       active.throwIfAborted()
-      if (busy.has(key)) throw new Refusal('FILE_BUSY', 'Another workspace write is in progress for this file.')
+      // Like publish(), return a known refusal before dispatch. A throw after
+      // handing off a write can otherwise mean that its outcome is unknown.
+      if (busy.has(key)) return failure(fileBusy(), active)
       used = true
       busy.add(key)
       try {
@@ -923,7 +938,7 @@ export async function prepareWorkspaceRestore(
         }
         return await publish(root, bound, {
           path: relative, version: tip, restoredBytes: restored, reviewedBytes: bytes,
-        }, active)
+        }, active, target)
       } catch (cause) {
         return failure(cause, active)
       } finally {

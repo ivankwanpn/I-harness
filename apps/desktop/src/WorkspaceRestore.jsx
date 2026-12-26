@@ -20,7 +20,8 @@ export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }
     bridge.request('turn/restore-preview', request).then((data) => {
       if (!active) return
       if (data?.path !== request.path || !['restore', 'remove'].includes(data.action) ||
-          !/^[a-f0-9]{64}$/.test(data.digest) || typeof data.diff !== 'string') {
+          !/^[a-f0-9]{64}$/.test(data.digest) || typeof data.diff !== 'string' ||
+          (!data.diff && (data.action !== 'remove' || data.currentBytes !== 0))) {
         issue('無法核對復原預覽，請重新檢閱。')
         return
       }
@@ -62,11 +63,11 @@ export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }
         <bdi dir="ltr">{request.path}</bdi>
       </div>
       {error ? <p role="alert">{error}</p> : done ? (
-        <p role="status">{removing ? '已移除此回合建立的檔案，其他檔案與資料夾保持原狀。' : '已還原至此回合首次編輯前的內容，其他檔案保持原狀。'}</p>
+        <p role="status">{removing ? '已移除此回合建立的檔案，其他檔案與資料夾保持原狀。' : '已復原預覽中的編輯，其他檔案保持原狀。'}</p>
       ) : !preview ? <p role="status">正在核對磁碟上的版本…</p> : (
         <>
           <p>{removing ? '確認後會從工作目錄移除這個新檔。對話紀錄和其他檔案會保留。'
-            : '下方是即將寫入工作目錄的變更。只復原此檔案在本回合的修改，不會重設整個專案。'}</p>
+            : '只會復原下方列出的檔案編輯。命令和外部程式造成的變更不在復原範圍內。'}</p>
           <div className="neo-restore-preview">
             {preview.diff ? <ReviewDiff text={preview.diff} /> : <p>這是空檔案。</p>}
           </div>

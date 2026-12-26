@@ -162,6 +162,22 @@ test('ignores reads, failed writes and other tools, and reports no changes', asy
   })
 })
 
+test('refuses a partial history when the program receipt for an uncertain write cannot be verified', async () => {
+  const turn = journal().begin()
+  turn.batch(call('program', 'run_code', { code: 'await tools.edit(args)' })).result('program', {
+    type: 'ptc/run', version: 1, runId: 'run-1', scriptDigest: 'mismatched', scriptBytes: 0,
+    calls: [{
+      tool: 'edit_workspace_file', effect: 'write', args: { path: target },
+      outcome: { kind: 'error', error: { code: 'tool-error' } }, outcomeUnknown: true,
+    }],
+  }, { errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN' })
+  turn.batch(call('next', 'edit_workspace_file', {
+    path: target, version: 'a'.repeat(64), oldText: 'new', newText: 'end',
+  })).result('next', { path: target, version: 'b'.repeat(64), totalBytes: 3 })
+  turn.end()
+  await expect(turn.read()).rejects.toMatchObject({ code: 'TURN_REVIEW_UNCONFIRMED' })
+})
+
 test('only accepts a live query while the turn is open', async () => {
   const j = journal()
   const turn = j.begin()

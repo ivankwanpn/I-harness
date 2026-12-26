@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
+import { goalRoundStateV3 } from '@ih-neo/session-goal'
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 
@@ -118,14 +119,17 @@ export function goalV3RunJournal(storage, root, sessionId, birth, assertWorkspac
 /** DSH-style continuation prompt for a v3 goal round. No legacy reporting protocol. */
 export function goalV3RoundPrompt({ objective, round, maxGoalRounds }) {
   return [
-    `Goal round ${round} of ${maxGoalRounds}`,
+    maxGoalRounds == null ? `Goal round ${round}` : `Goal round ${round} of ${maxGoalRounds}`,
     `Objective: ${objective}`,
     '',
-    'This is an automatic continuation round of the active session goal created by the user. Work toward the objective and verify your progress before reporting.',
-    'Call get_goal to read the current goal id, revision and phase. Use update_goal with that exact goal_id and revision:',
-    '- action "complete" only when current verified evidence proves every requirement is met, then give a brief final answer to the user;',
-    '- action "blocked" with a concrete blocked_reason only after repeated rounds show the same blocking condition; otherwise leave the goal active so the next round can continue.',
-    'Do not claim completion you cannot verify. Reply briefly in the user’s language.',
+    'This is an automatic continuation round. Call get_goal for the current objective, id, revision and phase.',
+    'Check each original requirement and applicable user correction against the current result. Keep the full scope.',
+    'Verify every requested file, test and deliverable at its final version. Check original results behind teammate reports. Reuse valid evidence.',
+    'If work remains, make progress and leave the goal active. Check existing operations before repeating them.',
+    'Respect any user-specified limit. Never add or change a limit during automatic continuation.',
+    'Use update_goal with the exact goal_id and revision. Use action "blocked" with a concrete blocked_reason only for the same persistent obstacle across repeated rounds.',
+    'Use action "complete" only after verifying every requirement. The host checks recorded facts. You must judge whether the result actually meets the request.',
+    'Ask for user acceptance only if explicitly required. Report completion only after update_goal succeeds. Reply briefly in the user’s language.',
   ].join('\n')
 }
 
@@ -1030,7 +1034,7 @@ export function createGoalV3Coordinator(options) {
       }
     }
     if (pendingUsage(view)) return false
-    if (goal.roundsStarted >= goal.maxGoalRounds) {
+    if (goalRoundStateV3(goal).limitReached) {
       await finalizeRoundLimit(goal)
       return true
     }
@@ -1070,7 +1074,7 @@ export function createGoalV3Coordinator(options) {
     )
       return true
     if (pendingUsage(latest)) return false
-    if (latest.budget?.exhausted || again.roundsStarted >= again.maxGoalRounds) return true
+    if (latest.budget?.exhausted || goalRoundStateV3(again).limitReached) return true
     if (await pendingRetry(again)) return false
     if (closed || !owns(ledgerNow)) return false
     const round = again.roundsStarted + 1
@@ -1104,7 +1108,7 @@ export function createGoalV3Coordinator(options) {
         if (!current || current.ref.id !== ref.id || current.ref.revision !== revision) return undefined
         if (current.status !== 'active' || current.openRound !== null || current.roundsStarted !== round - 1)
           return undefined
-        if (current.roundsStarted >= current.maxGoalRounds) return undefined
+        if (goalRoundStateV3(current).limitReached) return undefined
         if (v.budget?.exhausted) return undefined
         return {
           type: 'admit-round',

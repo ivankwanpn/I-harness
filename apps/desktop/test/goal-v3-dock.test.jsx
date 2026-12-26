@@ -907,6 +907,22 @@ describe('GoalV3Dock compact human controls', () => {
     },
   )
 
+  it('keeps an uncapped goal resumable beyond 256 rounds and never prints an artificial cap', async () => {
+    const bridge = bridgeFor({
+      'goal-v3/read': async () => viewOf({ activation: 'disarmed',
+        goal: { status:'paused', roundsStarted: 257, roundsClosed:257, maxGoalRounds: null, budgetTokens:null } }),
+    })
+    const entryRef = { current:null }
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{profile:null, model:'model-a'}} approval="ask-changes" />)
+    await flush()
+    expect(overview().textContent).not.toContain('已達輪數上限')
+    expect(button('繼續目標').disabled).toBe(false)
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('已啟動 257 輪')
+    expect(readOnlyDetails().textContent).not.toMatch(/上限|null|256/)
+  })
+
   it('localizes the compact v3 controls in English', async () => {
     setLanguage('en')
     const bridge = bridgeFor({

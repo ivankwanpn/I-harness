@@ -35,13 +35,14 @@ const tools = goalV3Tools({
 
 - 沒有目標：`{goal:null}`（沒有 `activation` 欄位）。
 - 有目標：緊湊 JSON `{"goal":{...},"activation":"armed"|"disarmed"}`，其中 `goal` 只有
-  `id`、`revision`、`objective`、`phase`（v3 `status`：`active|paused|blocked|complete`）、`roundsStarted`、`maxGoalRounds`，以及僅在 blocked 時出現的 `blockedReason:{code,message}`。
+  `id`、`revision`、`objective`、`phase`（v3 `status`：`active|paused|blocked|complete`）、`roundsStarted`、`maxGoalRounds`，以及僅在 blocked 時出現的 `blockedReason:{code,message}`。`maxGoalRounds: null` 表示無輪數上限。
 - 不暴露 `budgetTokens`、`usedTokens`、`remainingTokens`、`budget`、`completion`、`roundsClosed`、`openRound`、`status`、`ref` 等內部或使用者專屬欄位。Token 預算是使用者專屬擴充；模型只從上述 `phase`／`activation` 與 `resume` 的明確錯誤理解執行資格。
 
 ### `create_goal(objective, max_goal_rounds?)`
 
 - 只允許已提交來源為 `{kind:'human'}` 的 live 工具回合；缺失、`host`、`goal`、未知來源一律 `GOAL_TOOL_AUTHORITY_REQUIRED`，不追加。
-- `objective` 必填、字串、去除首尾空白後非空。`max_goal_rounds` 選填；提供時必須為正安全整數，省略時明確採用領域常數 `DEFAULT_MAX_GOAL_ROUNDS`（256）。不可設定 token 預算。
+- `objective` 必填，須為去除首尾空白後非空的字串。預設不設輪數上限或 Token 門檻。只有使用者明訂輪數上限時，模型才應傳入正安全整數 `max_goal_rounds`。其餘情況省略此欄位，若嚴格結構要求填數字則用 `0`。兩者都保存為 `maxGoalRounds: null`。工具不接受 Token 預算。
+- 舊版已存入的正數上限繼續有效。以同一呼叫座標重送舊版省略上限的建立要求，只讀回原先保存的 256 輪設定，不重新啟用。若已改題或更換目標，工具仍顯示最新狀態。
 - 已有未完成目標時回 `GOAL_TOOL_GOAL_EXISTS`。已完成目標可用精確引用替換，新目標 ID 為新命令 ID。曾清除目標的會話還須通過 `canCreateGoal`，確認此次輸入送出時已看到最近的清除序號或後繼目標的完成版本。無法核對時回 `GOAL_TOOL_STALE_REVISION`。`clear` 只供使用者控制入口使用，模型工具沒有此動作。
 - 寫入前需有可用協調器。無啟用介面或 `canArm()` 不為真時回 `GOAL_ACTIVATION_UNAVAILABLE`，不建立目標。寫入成功後才嘗試啟用。若此時啟用失敗，保留已保存的目標，回傳 `disarmed` 和 `GOAL_TOOL_ACTIVATION_FAILED`。
 
@@ -52,17 +53,19 @@ const tools = goalV3Tools({
 - 先核對已宣告欄位的型別，再按動作決定哪些值生效。
   - `objective`、`max_goal_rounds` 只在 `edit` 生效；其他 action 會忽略它們（型別仍須分別為 string／finite number）。
   - `blocked_reason` 只在 `blocked` 必填且去除空白後非空；其他 action 忽略（型別仍須為 string；`''` 可被忽略）。
-  - `edit` 的 `objective:''` 與 `max_goal_rounds:0` 視為 strict-schema filler（未提供）；兩者皆無有效替換時 `GOAL_TOOL_INVALID_UPDATE`。`objective` 只在空白時無效；`max_goal_rounds` 有提供且非 0 時必須為正安全整數，因此負數、小數、非安全整數會被拒絕。`edit` 不可改 token 預算。
+  - `edit` 時省略 `max_goal_rounds` 或傳入 `0` 都保留原上限。只有使用者明訂新上限時才傳入正安全整數。模型不能清除上限或修改 Token 門檻。`objective:''` 代表未提供新目標，純空白字串無效。若兩者皆無有效替換，回傳 `GOAL_TOOL_INVALID_UPDATE`。
   - `blocked` 以 `reason:{code:'model-reported', message:trimmed}` 寫入；不允許模型選其他 code 或 `round-limit`。`blocked_reason` 缺失、空字串或全空白為 `GOAL_TOOL_INVALID_UPDATE`。
   - `complete` 會核對主機提供的[原始證據](../packages/local-session/src/goal-v3-evidence.mjs)。確認後以 `actor:'model'` 保存主機整理的證據參照。必要證據不足時回 `GOAL_TOOL_VERIFICATION_REQUIRED`，不追加完成命令。
 
 **完成範圍**　按同一會話、目標和最近一次實質改題追溯原人類要求、已准入的目標回合與已套用的人類插話。暫停、繼續、只調輪數或用量門檻時，原有的要求和收據仍須核對。換題後再改回相同文字也不沿用舊結果。
 
+模型須按原要求與後續修訂逐項判斷成果是否達標。主機核對可從日誌及目前檔案驗證的事實。純問答可直接回答。明訂讀取多個檔案時，主機逐一核對清單中的檔案。要求修改或儲存具名檔案時，只有讀取紀錄仍不足以證明交付。工具收據只能證明相應操作及結果，模型仍須核對內容、測試範圍與使用者要求是否相符。
+
 - 人類插話促成建立目標時，若主機證明舊寫入在該插話等待期間已於派送前取消，且新要求未涉及該檔案，該筆寫入不阻擋結案。結果未知的寫入仍須核對。
 - 逐檔核對已授權操作的路徑、版本與內容摘要。目標文字本身不授予讀檔權。明示跨輪版本未變時，每個指定檔案都須在同一目標範圍的較早主回合和本回合分別讀取完整內容，且版本與摘要相符。建立目標的人類回合可提供基線。同輪重複、跨輪拼頁或寫入後只讀新版均不足以證明版本未變。一般讀檔不要求跨輪基線。
 - 工作區檢查須覆蓋最終異動，時序與版本均須相符。只要求執行明確的測試命令並回報結果時，可核對該次執行的成功終態。背景工作要比對原呼叫及工作 ID，不能憑啟動回覆或 PID 驗收。未啟動、失敗、結果不明或舊版檢查均不能當成通過。
 - 子代理結果按原指派、成員和子回合讀取。交付報告、納入目前目標和檢查結果分開顯示。程式化工具呼叫依主機內層收據核對，同一程式內有寫入或執行時，須等外層提交後再另行結案。
-- 只有明訂由使用者驗收的目標才要求本人回覆。工作證據齊全後，原自動輪可回覆，協調器停止開新輪。使用者在同一對話明確表示「我已驗收通過」後，模型可提交完成。主機以 `evidenceSource.hasCurrentGoalRef` 核對送出時的目標和修訂號，只保留原始人類訊息的位置。「好」、「繼續」、引文或舊版本訊息均不視為驗收。後續指示或當輪可能修改成果的操作會使該次同意失效。
+- 只有明訂由使用者驗收的目標才要求本人回覆。工作證據齊全後，原自動輪可回覆，協調器停止開新輪。使用者在同一對話明確表示「我確認這個目標已完成」或「我已驗收通過，請結案。謝謝」後，模型可提交完成。主機以 `evidenceSource.hasCurrentGoalRef` 核對送出時的目標和修訂號，只保留原始人類訊息的位置。「好」、「繼續」、否定、引文或舊版本訊息均不視為驗收。後續指示或當輪可能修改成果的操作會使該次同意失效。已確認未派送的操作不會使同意失效，也不能當作已完成的工作。
 
 ### 結果
 

@@ -404,20 +404,29 @@ const server = http.createServer(async (req, res) => {
           await click(expr('.neo-question-card footer button', '傳送'))
           await ends(2)
           if (JSON.parse(answered[1]).answers[0].text !== '放到 docs/ledger.md') throw Error('Free text lost')
-          const selectApproval = async (name) => {
-            await click('document.querySelector(\'[aria-label^="核準模式"]:not(:disabled)\')')
-            if (name === '要求核准') await capture('approval-options')
-            await click('document.querySelector(\'[role=menuitemradio][aria-label="' + name + '"]\')')
-            await wait(
-              () =>
-                ui(
-                  'document.querySelector(\'[aria-label^="核準模式"]:not(:disabled)\')?.ariaLabel.includes(' +
-                    JSON.stringify(name) +
-                    ')',
-                ),
-              8000,
-              'apply ' + name,
-            )
+          // This fixture exercises both historical proposal policies. Only
+          // install saved preferences in its private profile, between turns.
+          const boot = await ui("window.neo.request('bootstrap')")
+          if (!boot.propose || boot.initialSession !== 'cards' || !boot.sessionScope ||
+              path.relative(path.join(folder, 'profile'), app.getPath('userData')) !== '')
+            throw Error('Expected the isolated cards proposal')
+          const approvalKey = JSON.stringify(['neo-workspace', boot.sessionScope, 'approval', 'cards'])
+          const restoreLegacyProposal = async (policy) => {
+            const note = {
+              'ask-all': '讀取專案時也會詢問',
+              scoped: '只允許先前授權的操作',
+            }[policy]
+            if (!note) throw Error('Expected a legacy approval policy')
+            await wait(() => ui(`!!document.querySelector('.session-composer [aria-label="送出訊息"]') &&
+              !document.querySelector('.neo-approval-request')`), 8000, 'idle proposal')
+            await ui(`(() => {
+              const key = ${JSON.stringify(approvalKey)}
+              const newValue = JSON.stringify({ policy: ${JSON.stringify(policy)}, at: Date.now() })
+              localStorage.setItem(key, newValue)
+              window.dispatchEvent(new StorageEvent('storage', {key, newValue}))
+            })()`)
+            await wait(() => ui(`document.querySelector('.composer-approval-trigger:enabled')?.ariaLabel.includes(${JSON.stringify(note)})`),
+              8000, 'restore ' + policy)
           }
           const originalSize = win.getContentSize()
           const originalBounds = win.getContentBounds()
@@ -505,7 +514,7 @@ const server = http.createServer(async (req, res) => {
             return after
           }
           const permissionOff = await geometry()
-          await selectApproval('要求核准')
+          await restoreLegacyProposal('ask-all')
           await send('請示範核准卡，審閱 README。')
           await wait(() => ui("!!document.querySelector('.neo-approval-request')"), 15000, 'native approval')
           await capture('permission')
@@ -525,7 +534,13 @@ const server = http.createServer(async (req, res) => {
             'dismiss approval scope',
           )
           const sentBeforeChoice = requests.length
-          await selectApproval('寫入或執行前詢問')
+          await click("document.querySelector('.composer-approval-trigger:enabled')")
+          await wait(() => ui(`document.querySelector('.composer-approval-note')?.textContent.includes('讀取專案時也會詢問') &&
+            !document.querySelector('.composer-approval-menu [aria-checked=true]')`), 8000, 'retained read approval')
+          await capture('approval-options')
+          await click(`document.querySelector('.composer-approval-menu [role=menuitemradio][aria-label="要求核准"]')`)
+          await wait(() => ui(`document.querySelector('.composer-approval-trigger:enabled')?.textContent === '要求核准'`),
+            8000, 'apply ask-changes')
           await wait(
             () =>
               ui(
@@ -594,7 +609,7 @@ const server = http.createServer(async (req, res) => {
           }
           await click(expr('.neo-approval-request button', '拒絕'))
           await ends(3)
-          await selectApproval('依已授權範圍執行')
+          await restoreLegacyProposal('scoped')
           await send('請用公開進度摘要再說明結果。')
           await wait(
             () => ui("!!document.querySelector('.timeline-reasoning-trigger')"),

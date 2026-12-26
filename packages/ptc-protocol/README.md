@@ -45,7 +45,7 @@ Host → guest (`parseHostFrame`):
 | --- | --- | --- |
 | `start` | `protocol, type, runId` | Start a run. |
 | `call-result` | `protocol, type, callId, status: "success", value` | Authoritative successful result. |
-| `call-result` | `protocol, type, callId, status: "error", error: { code, message }` | Authoritative typed failure. `code` must be one of `TOOL_ERROR_CODES`. |
+| `call-result` | `protocol, type, callId, status: "error", error: { code, message, toolCode? }` | `code` is one of `TOOL_ERROR_CODES`. Host responses with `tool-error` or `denied` may also carry an application code. |
 | `cancel` | `protocol, type, callId, reason` | Ask the guest to stop waiting for one call. Cancellation is not rollback. |
 | `revoke` | `protocol, type, reason` | Close the run and abort outstanding calls. |
 
@@ -156,7 +156,7 @@ Each generated async tool function:
    distinct ids.
 3. Checks the returned result belongs to that id. `success` copies `value`
    through strict guest JSON before returning it; `error` throws
-   `PtcToolCallError` with `{ code, message, tool, callId }`. Malformed
+   `PtcToolCallError` with `{ code, message, tool, callId, toolCode? }`. Malformed
    responses map to `protocol-error` / `invalid-result`; callback rejection
    preserves a thrown `{ code, message }` or maps to `bridge-error`.
 
@@ -180,6 +180,10 @@ claim a sandbox.
   is recorded. Exceptions become `tool-error`; schema/JSON/limit violations
   become `invalid-result`. Error messages that exceed the host string limit
   are replaced with a bounded fallback, not truncated.
+- An adapter can throw `new PtcHostToolError(toolCode, message, denied)` to
+  provide the host code on the guest reply. `toolCode` must match
+  `/^[A-Za-z][A-Za-z0-9_.-]{0,95}$/` and fit the string limit.
+  Ordinary exceptions do not supply this field. Guest failure frames cannot set it.
 - `receiveGuestFrame(input)` validates untrusted guest frames and never throws
   for malformed wire data. It returns a frozen receipt: `ready`,
   `call-accepted { callId, response }`, `complete`/`fail { result }`, or

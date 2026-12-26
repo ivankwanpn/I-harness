@@ -280,6 +280,10 @@ function createModelCaller(client, spec, compareInput) {
       start: 1,
       step: 1,
       purpose: kind,
+      // Native TextModel clients bypass the adapter that installs the system prompt.
+      ...(spec.trigger === 'approval-review' && typeof client.generate === 'function' && {
+        instructions: permissionPrompt,
+      }),
       ...(beforeRetry && { beforeRetry }),
       tools: [],
       signal,
@@ -1469,8 +1473,28 @@ export function createModelWork({
     async reviewPermission(id, spec, jobs, signal) {
       checkHost(jobs)
       const { birth, parentCall, selection, fingerprint, scopeDigest, description } = spec
+      signal.throwIfAborted()
+      if (
+        !only(description, ['tool', 'effect', 'source', 'authorization', 'instructions', 'impact', 'arguments']) ||
+        !nonblank(description.tool) || !nonblank(description.source) || !nonblank(description.impact) ||
+        !['read', 'write', 'execute'].includes(description.effect) ||
+        description.authorization?.policy !== 'delegate' ||
+        !Array.isArray(description.instructions) || !description.instructions.length ||
+        !description.instructions.every(row => only(row, ['origin', 'text']) && only(row.origin, ['kind']) &&
+          row.origin.kind === 'human' && nonblank(row.text)) ||
+        !description.arguments || typeof description.arguments !== 'object' || Array.isArray(description.arguments)
+      ) fail('REVIEW_SCOPE_UNCONFIRMED', '代審缺少可核對的使用者指示或操作範圍。')
+      // Freeze the reviewed input before any async lookup. Only digests and
+      // the tool name belong in job metadata, never the user's text or code.
+      const payload = JSON.stringify(description)
+      if (Buffer.byteLength(payload) > 16384)
+        fail('REVIEW_SCOPE_UNCONFIRMED', '代審資料超出範圍，請由使用者核對。')
+      const validDecision = value =>
+        only(value, ['decision', 'reason']) &&
+        ['allow', 'deny', 'ask'].includes(value.decision) &&
+        nonblank(value.reason) && value.reason.length <= 1000
       const operationId = 'permission-' + hash([scope, id, birth, parentCall]),
-        digest = hash([scopeDigest, selection, fingerprint, description])
+        digest = hash([scopeDigest, selection, fingerprint, permissionPrompt, payload])
       let job = await jobs.prior(id, birth, operationId, digest, 'review', 'approval-review')
       if (!job) {
         const client = await resolveModel(selection, 512, signal)
@@ -1479,24 +1503,24 @@ export function createModelWork({
           if (!fingerprint || client.binding.fingerprint !== fingerprint)
             fail('REVIEW_ROUTE_CHANGED', '原代審模型路由已變更。')
           const origin = {
-          trigger: 'approval-review',
-          sessionId: id,
-          birth,
-          kind: 'review',
-          operationId,
-          requestDigest: digest,
-          revision: scopeDigest,
-          sourceKind: 'permission',
-          sources: [],
-          brief: '核準評估 · ' + description.tool,
-          parentCall,
-          binding: client.binding,
-          protocol: client.protocol,
+            trigger: 'approval-review',
+            sessionId: id,
+            birth,
+            kind: 'review',
+            operationId,
+            requestDigest: digest,
+            revision: scopeDigest,
+            sourceKind: 'permission',
+            sources: [],
+            brief: '核準評估 · ' + description.tool,
+            parentCall,
+            binding: client.binding,
+            protocol: client.protocol,
           }
           const call = modelCaller(client, {
-          ...origin,
-          scope,
-          systemText: permissionPrompt,
+            ...origin,
+            scope,
+            systemText: permissionPrompt,
           })
           job = await startOwnedJob(
             client,
@@ -1504,23 +1528,14 @@ export function createModelWork({
             (runner) => jobs.start(origin, runner, signal),
             async (active, stage, events) => {
               await stage('running')
-              const text = await call(events, active, JSON.stringify(description))
+              const text = await call(events, active, payload)
               let value
               try {
                 value = JSON.parse(text.trim())
               } catch {}
-              const valid =
-                value &&
-                ['allow', 'deny', 'ask'].includes(value.decision) &&
-                typeof value.reason === 'string' &&
-                value.reason.trim() &&
-                value.reason.length <= 1000
               return {
                 status: 'completed',
-                result: {
-                  decision: valid ? value.decision : 'ask',
-                  reason: valid ? value.reason : '代審沒有傳回可核對的決定。',
-                },
+                result: validDecision(value) ? value : { decision: 'ask', reason: '代審沒有傳回可核對的決定。' },
               }
             }
           )
@@ -1537,7 +1552,8 @@ export function createModelWork({
       try {
         const result = await jobs.join(id, job.id)
         signal.throwIfAborted()
-        if (result?.status !== 'completed' || result.binding.fingerprint !== fingerprint)
+        if (result?.status !== 'completed' || result.id !== job.id || result.binding?.fingerprint !== fingerprint ||
+            !validDecision(result.result))
           fail('REVIEW_DECISION_UNCONFIRMED', '代審結果待核對。')
         return { jobId: result.id, decision: result.result.decision, reason: result.result.reason }
       } finally {

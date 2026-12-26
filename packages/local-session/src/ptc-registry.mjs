@@ -1,5 +1,7 @@
 import { generateGuestSdk, isCanonicalToolName, parseToolDescriptor } from '@ih-neo/ptc-protocol'
 import { programChecks } from './teammate-verification.mjs'
+import { runningJobId } from './ptc-receipts.mjs'
+import { commandSucceeded } from './tool-recovery.mjs'
 import { webResultRef } from './ptc-web-results.mjs'
 import { localFailure } from './resource.mjs'
 
@@ -116,18 +118,22 @@ export function programResultText(call, fact) {
   const calls = record.calls.map((c, index) => {
     const check = checks?.get(index)
     const outcome = c?.outcome
-    const exitCode = outcome?.kind === 'success' && (c.tool === 'run_local_command' || c.tool === 'run_command')
-      ? outcome.value?.exitCode : undefined
-    const failedExit = Number.isSafeInteger(exitCode) && exitCode !== 0
+    const command = outcome?.kind === 'success' && (c.tool === 'run_local_command' || c.tool === 'run_command')
+    const running = command && runningJobId(c.tool, outcome.value)
+    const failedExit = command && !running && !commandSucceeded(outcome.value)
+    const exitCode = command ? outcome.value?.exitCode : undefined
     // Only offer a recovery route that was mounted for this program.
     const ref = ((record.webReader === true && failedBatch) || paged.has(c?.callId)) &&
       webResultRef(fact.request, record.runId, c)
     return {
       tool: c?.tool,
-      status: failedExit || (check && check.status !== 'passed' && outcome?.kind === 'success')
+      ...(c?.errorCode && { errorCode: c.errorCode }),
+      ...(c?.notStarted && { notStarted: true }),
+      ...(c?.outcomeUnknown && { outcomeUnknown: true }),
+      status: running ? 'running' : failedExit || (check && check.status !== 'passed' && outcome?.kind === 'success')
         ? 'error' : outcome?.kind ?? c?.status,
       ...(check && { check }),
-      ...(failedExit && { exitCode }),
+      ...(failedExit && Number.isSafeInteger(exitCode) && { exitCode }),
       ...(ref && {
         reader: 'read_saved_output', ref, totalUnits: outcome.value.content.length,
         sourceTruncated: outcome.value.truncated, ...(paged.has(c.callId) && { nextOffset: paged.get(c.callId) }),

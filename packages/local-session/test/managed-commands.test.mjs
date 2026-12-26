@@ -19,6 +19,17 @@ afterAll(async () => {
   await rm(base, { recursive: true, force: true })
 })
 
+it('does not create an output store inside a broad project and keeps ordinary workspace tools', async () => {
+  const ws = await localWorkspace(base, { home, managedCommands: true })
+  try {
+    expect(ws.managedCommandIssue).toBe('COMMAND_OUTPUT_LOCATION_INVALID')
+    expect(ws.workspaceCommandTools()).toEqual([])
+    expect(ws.workspaceChatTools().some(t => t.definition.name === 'edit_workspace_file')).toBe(true)
+  } finally {
+    await ws.close()
+  }
+})
+
 it('keeps managed commands disabled and out of workspaceChatTools by default', async () => {
   const ws = await localWorkspace(work, { home })
   try {

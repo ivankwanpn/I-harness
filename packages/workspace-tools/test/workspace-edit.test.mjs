@@ -742,6 +742,27 @@ it('does not restore over a later user edit even if the visible text matches', a
   await expect(prepareUndo('a', chain)).rejects.toMatchObject({code:'FILE_CHANGED'})
 })
 
+it('retains uncertainty for a restore whose publication was not acknowledged', async () => {
+  await fs.writeFile(file('a'), 'old')
+  const undo = await prepareUndo('a', [await recordEdit('a', 'old', 'new')])
+  hooks.published = () => { throw Error('lost publication acknowledgement') }
+  expect(await undo.apply(undo.digest, context().signal)).toMatchObject({
+    errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN', outcomeUnknown: true,
+  })
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('old')
+  await expect(undo.apply(undo.digest, context().signal)).rejects.toMatchObject({ code: 'FILE_CHANGED' })
+})
+
+it('refuses to undo a recorded change inside a newly excluded private directory', async () => {
+  const name = 'state/private.txt'
+  const content = 'private'
+  const { version } = JSON.parse((await create({ path: name, content })).content)
+  const workspace = { ...bound, excludedRoots: [file('state')] }
+  await expect(prepareWorkspaceRestore(root, workspace, name, [{ kind: 'create', version, content }], context().signal))
+    .rejects.toMatchObject({ code: 'WORKSPACE_PATH_DENIED' })
+  expect(await fs.readFile(file(name), 'utf8')).toBe(content)
+})
+
 it('refuses broken version chains, altered offsets, foreign roots, aliases and shared inodes', async () => {
   await fs.writeFile(file('a'), 'abcd')
   const first = await recordEdit('a','bc','ef')

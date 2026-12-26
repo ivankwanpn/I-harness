@@ -623,7 +623,7 @@ async function openApprovalMenu() {
     const [open, setOpen] = useState(false)
     return (
       <>
-        <ApprovalSelect compact value="ask-all" choose={choose} manage={() => setOpen(true)} />
+        <ApprovalSelect compact value="ask-changes" choose={choose} manage={() => setOpen(true)} />
         {open && (
           <ConversationPermissions bridge={bridge} info={info} view={{ ...view, workspaceEdits: true }} close={() => setOpen(false)} />
         )}
@@ -645,12 +645,12 @@ async function openApprovalMenu() {
 it('keeps the current approval policy until a mode is chosen beside the composer', async () => {
   const { choose, runtime, grants } = await openApprovalMenu()
   await key(document.activeElement, 'Home')
-  expect(document.activeElement).toBe(named('寫入或執行前詢問'))
+  expect(document.activeElement).toBe(named('要求核准'))
   expect(named('要求核准').ariaChecked).toBe('true')
   expect(named('完整存取權').disabled).toBe(true)
   expect(choose).not.toHaveBeenCalled()
-  await click('寫入或執行前詢問')
-  expect(choose.mock.calls).toEqual([['ask-changes']])
+  await click('代我核准')
+  expect(choose.mock.calls).toEqual([['delegate']])
   expect(runtime).not.toHaveBeenCalled()
   expect(grants).not.toHaveBeenCalled()
 })
@@ -661,10 +661,9 @@ it('skips unavailable full access when moving between approval modes and convers
   expect(document.activeElement).toBe(named('代我核准'))
   expect(named('完整存取權').disabled).toBe(true)
   await key(document.activeElement, 'ArrowDown')
-  expect(document.activeElement.ariaLabel).toBe('依已授權範圍執行')
-  expect(document.activeElement.disabled).toBe(false)
-  await key(document.activeElement, 'ArrowDown')
   expect(document.activeElement).toBe(button('會話權限'))
+  await key(document.activeElement, 'ArrowDown')
+  expect(document.activeElement).toBe(named('要求核准'))
   expect(named('要求核准').ariaChecked).toBe('true')
   expect(choose).not.toHaveBeenCalled()
 })
@@ -679,12 +678,42 @@ it('opens conversation permissions from the composer menu without changing the s
   expect(find('dialog[open] h2').textContent).toBe('會話權限')
   expect(runtime).not.toHaveBeenCalled()
   expect(find('dialog').textContent).not.toMatch(/Linux|WSL2|Git 提案/)
-  expect(find('dialog').textContent).toContain('每次都需要你確認')
+  expect(find('dialog').textContent).toContain('改檔或執行指令前會先問你')
+  expect(find('dialog').textContent).toContain('可讀寫工作區外的檔案及使用網路')
   expect(grants.mock.calls).toStrictEqual([[{ sessionId: view.sessionId }]])
   await click('關閉')
   expect(find('dialog')).toBeNull()
   expect(document.activeElement).toBe(trigger)
   expect(choose).not.toHaveBeenCalled()
+})
+
+it('uses the active approval policy for the workspace, other project folders and local commands', async () => {
+  const bridge = bridgeFor({
+    'approval/grants': () => [],
+    'project/sources': () => [{ id: 'other', workspace: '/other', available: true }],
+  })
+  const session = { ...view, workspaceEdits: true, hasProjectSources: true }
+  const show = (policy, restorePending = false) => render(
+    <ConversationPermissions bridge={bridge} info={info} view={session} approvalPolicy={policy} restorePending={restorePending} />,
+  )
+  await show('delegate')
+  expect(find('dialog .neo-pref-tag').textContent).toBe('代我核准')
+  expect(find('dialog').textContent).toContain('AI 只審查需要額外核准的操作')
+  expect(find('.neo-permission-sources').textContent).toContain('核准後直接寫入工作區')
+  await show('full-access')
+  expect(find('dialog .neo-pref-tag').textContent).toBe('完整存取權')
+  expect(find('dialog').textContent).toContain('應用程式、滑鼠和鍵盤仍須另行授權')
+  expect(find('dialog').textContent).toContain('已啟動的指令可能繼續執行')
+  expect(find('dialog').textContent).not.toMatch(/核准後直接寫入|每次都需要你確認|寫入前詢問/)
+  expect(find('.neo-permission-sources').textContent).toContain('可直接寫入工作區')
+  await show('ask-changes', true)
+  expect(find('dialog .neo-pref-tag').textContent).toBe('完整存取權 · 待驗證')
+  expect(find('dialog .neo-pref-tag').dataset.fullAccess).toBeUndefined()
+  expect(find('dialog').textContent).not.toMatch(/免逐次核准|可直接寫入|改檔或執行指令前會先問你/)
+  await show('scoped')
+  expect(find('dialog').textContent).toContain('此會話只允許先前授權的操作')
+  expect(find('dialog').textContent).not.toMatch(/完整存取權|可直接寫入|本機指令/)
+  expect(find('.neo-permission-sources').textContent).toContain('工作區唯讀')
 })
 
 const choice = { profile: 'first', model: 'example' }

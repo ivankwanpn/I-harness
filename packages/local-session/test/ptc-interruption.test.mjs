@@ -10,7 +10,7 @@ import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createPtcRunCodeTool, loadPtcQuickJsRuntime, normalizePtcConfig } from '../src/ptc-host.mjs'
 import { callReceipt, ptcDigest, scriptDigest } from '../src/ptc-call-evidence.mjs'
 import { savedOutputTool } from '../src/saved-outputs.mjs'
-import { recoveryFileKey } from '../src/tool-recovery.mjs'
+import { recoveryFileKey, recoveryOperationKey } from '../src/tool-recovery.mjs'
 
 async function interrupt(directory, stage) {
   const fixture = fileURLToPath(new URL('./fixtures/ptc-interruption.mjs', import.meta.url))
@@ -240,6 +240,7 @@ it('recovers host-only file identities and precise per-call outcomes after reope
   const refused = ['TOOL_EFFECT_UNRESOLVED', 'TOOL_CANCELLED_BEFORE_DISPATCH', 'TOOL_UNAVAILABLE']
   const calls = [
     ...['update_goal', 'subagent', 'todo_write'].map(tool => ({ tool, args: {} })),
+    { tool: 'run_local_command', args: { command: 'private-command', timeoutMs: 9000 }, errorCode: 'COMMAND_START_FAILED' },
     ...[...refused, 'COMMAND_FAILED', undefined].map((errorCode, i) => ({
       tool: 'create_workspace_file', args: { path: 'private-' + i, content: 'private-body' }, errorCode,
     })),
@@ -267,9 +268,10 @@ it('recovers host-only file identities and precise per-call outcomes after reope
         execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 }),
       createRuntime: await loadPtcQuickJsRuntime(), tools: [], hasDeferred: false,
       bindings: [...new Set(calls.map(c => c.tool))].map(name => ({
-        effect: name === 'subagent' ? 'execute' : 'write',
+        effect: ['subagent', 'run_local_command'].includes(name) ? 'execute' : 'write',
         definition: { name, description: 'Synthetic receiver', inputSchema: { type: 'object',
-          properties: { path: { type: 'string' }, content: { type: 'string' } }, additionalProperties: false } },
+          properties: { path: { type: 'string' }, content: { type: 'string' },
+            command: { type: 'string' }, timeoutMs: { type: 'integer' } }, additionalProperties: false } },
       })),
       async recordCall(operation, result) {
         if (!operation.phase) recorded.push([operation, result])
@@ -300,7 +302,13 @@ it('recovers host-only file identities and precise per-call outcomes after reope
       expect(recorded[2 * i][0].fileKey).toBe(expected)
       expect(recorded[2 * i + 1][0].fileKey).toBe(expected)
     } else expect(item).not.toHaveProperty('fileKey')
-    if (refused.includes(c.errorCode)) expect(item).toMatchObject({
+    if (c.args.command) {
+      const expected = recoveryOperationKey(c.tool, { command: c.args.command, run_in_background: true })
+      expect(expected).toMatch(/^sha256:/)
+      expect(item.operationKey).toBe(expected)
+      expect(recorded[2 * i][0].operationKey).toBe(expected)
+    }
+    if (refused.includes(c.errorCode) || c.errorCode === 'COMMAND_START_FAILED') expect(item).toMatchObject({
       status: 'not-started', outcome: 'denied', change: 'none', errorCode: c.errorCode,
     })
     else if (c.errorCode) expect(item).toMatchObject({
@@ -325,6 +333,8 @@ it('recovers host-only file identities and precise per-call outcomes after reope
   await withResource(await seed('whole'), finish)
   const whole = await recover('whole')
   expect(whole.calls.map(c => c.fileKey)).toEqual(partial.calls.map(c => c.fileKey))
+  expect(whole.calls.map(c => c.operationKey)).toEqual(partial.calls.map(c => c.operationKey))
+  expect(whole.calls.map(c => [c.status, c.errorCode])).toEqual(partial.calls.map(c => [c.status, c.errorCode]))
   expect(JSON.stringify(whole)).not.toContain('private-')
   await withResource(await seed('conflict'), async log => {
     const entry = { ...operation, sessionId: log.sessionId }

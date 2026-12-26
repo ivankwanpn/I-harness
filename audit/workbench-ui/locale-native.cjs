@@ -418,11 +418,20 @@ async function verify(win, fixture, folder, audit) {
     await wait(async () => !(await shown('#neo-model-menu')), 'closed model picker')
     await tap('.session-composer .composer-approval-trigger')
     await wait(() => shown('.composer-approval-menu [role=menuitemradio]'), 'approval options')
-    const index=languages.indexOf(tag)
-    check(await ui((name,option)=>{
-      const menu=document.querySelector('.composer-approval-menu')
-      return menu?.ariaLabel===name && [...menu.querySelectorAll('[role=menuitemradio]')].some(el=>el.ariaLabel===option)
-    },['核準模式','批准模式','Approval mode'][index],['要求核准','要求批准','Require approval'][index]), 'approval menu in composer')
+    const expected = {
+      'zh-Hant': ['核準模式', '會話權限', '要求核准', '代我核准', '完整存取權'],
+      'zh-Hans': ['批准模式', '对话权限', '要求批准', '代我批准', '完全访问权限'],
+      en: ['Approval mode', 'Chat permissions', 'Require approval', 'Delegate approval', 'Full access'],
+    }
+    check(await ui(([name, manage, ...labels]) => {
+      const menu = document.querySelector('.composer-approval-menu')
+      const options = [...menu.querySelectorAll('[role=menuitemradio]')]
+      return menu.ariaLabel === name && menu.querySelector('.composer-approval-manage')?.textContent.trim() === manage &&
+        options.length === labels.length && options.every((el, i) => el.ariaLabel === labels[i] &&
+          el.querySelector('strong')?.textContent === labels[i] &&
+          document.getElementById(el.getAttribute('aria-describedby'))?.textContent.trim().length > 0) &&
+        menu.scrollWidth <= menu.clientWidth + 1
+    }, expected[tag]), 'approval menu in composer')
     await tap('.session-composer .composer-approval-trigger')
     return result
   }

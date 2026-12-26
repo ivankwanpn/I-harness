@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { startLocalModels } from '@ih-neo/test-support'
+import { approvalHistory } from '../src/approval-history.mjs'
 import { createDesktopHost } from '../src/host.mjs'
 import { timelineRows } from '../src/view.mjs'
 
@@ -11,6 +12,25 @@ const runtime = process.env.IH_AUDIT_GATEWAY
 const sessionId = 'services'
 const approvals = (records) => records.filter((r) => r.fact.type === 'tool/approval')
 const titles = (rows) => rows.filter((row) => row.label === '核準').map((row) => row.title)
+
+it('drops a withdrawn reviewer attribution before a human decision, preserving other calls and revisions', () => {
+  const history = approvalHistory()
+  const call = { inputId: 'entry', start: 2, request: 3, callId: 'operation' }
+  const review = { ...call, kind: 'delegated-decision', policyRevision: 4 }
+  const withdrawal = { ...review, kind: 'delegated-withdrawn' }
+  const denied = { ...call, type: 'tool/approval', decision: 'deny' }
+  history.add(review)
+  history.add({ ...review, callId: 'second' })
+  history.add({ ...withdrawal, policyRevision: 2 })
+  expect(history.take(denied, false, 4)).toBe('delegate')
+  history.add(withdrawal)
+  expect(history.take(denied, false, 4)).toBeUndefined()
+  expect(history.take({ ...denied, decision: 'allow' }, false, 4)).toBeUndefined()
+  expect(history.take({ ...denied, callId: 'second' }, false, 4)).toBe('delegate')
+  history.add({ ...review, kind: 'host-attested-decision' })
+  history.add(withdrawal)
+  expect(history.take(denied, false, 4)).toBe('host')
+})
 
 async function fixture() {
   const root = await mkdtempDisposable(path.join(await realpath(tmpdir()), 'neo-approval-history-'))

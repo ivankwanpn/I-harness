@@ -16,6 +16,7 @@ import {
   isCanonicalCallId,
   isCanonicalReason,
   isCanonicalRunId,
+  isHostToolCode,
   mergeLimits,
   parseGuestFrame,
   type PtcCallResultFrame,
@@ -47,6 +48,19 @@ export interface PtcCallRequest {
 }
 
 export type PtcAuthorizeDecision = 'allow' | 'deny'
+
+/** Explicit host adapter failure. Never infer trusted codes from guest text or incidental exceptions. */
+export class PtcHostToolError extends Error {
+  readonly toolCode: string
+  readonly ptcPolicyDenied: boolean
+
+  constructor(toolCode: string, message: string, denied = false) {
+    super(message)
+    if (!isHostToolCode(toolCode)) throw new PtcValidationError('INVALID_VALUE', 'invalid host tool code')
+    this.toolCode = toolCode
+    this.ptcPolicyDenied = denied
+  }
+}
 export type MaybePromise<T> = T | Promise<T>
 
 export interface PtcRunBrokerOptions {
@@ -239,13 +253,16 @@ export class PtcRunBroker {
     })
   }
 
-  private errorFrame(callId: string, code: PtcToolErrorCode, message: string): PtcCallResultFrame {
+  private errorFrame(callId: string, code: PtcToolErrorCode, message: string, toolCode?: string): PtcCallResultFrame {
     return Object.freeze({
       protocol: 1,
       type: 'call-result',
       callId,
       status: 'error',
-      error: Object.freeze({ code, message: safeText(message, 'Tool call failed.', this.limits.maxStructuredStringLength) }),
+      error: Object.freeze({
+        code, message: safeText(message, 'Tool call failed.', this.limits.maxStructuredStringLength),
+        ...(toolCode && toolCode.length <= this.limits.maxStructuredStringLength && { toolCode }),
+      }),
     })
   }
 
@@ -384,12 +401,13 @@ export class PtcRunBroker {
       }
       // Explicit host-policy denial signalled by an adapter after its own
       // per-call authorization pass. It is a denial, not a tool failure.
+      const toolCode = error instanceof PtcHostToolError ? error.toolCode : undefined
       if (
         error !== null &&
         typeof error === 'object' &&
         (error as { readonly ptcPolicyDenied?: unknown }).ptcPolicyDenied === true
       ) {
-        this.settle(record, { kind: 'denied' })
+        this.settle(record, { kind: 'denied' }, toolCode)
         return
       }
       if (record.controller.signal.aborted) {
@@ -399,6 +417,7 @@ export class PtcRunBroker {
           record,
           'tool-error',
           boundedMessage(error, 'Tool execution failed.', this.limits.maxStructuredStringLength),
+          toolCode,
         )
       }
       return
@@ -421,7 +440,7 @@ export class PtcRunBroker {
     this.settle(record, { kind: 'success', value: output })
   }
 
-  private settle(record: MutableRecord, outcome: PtcCallOutcome): void {
+  private settle(record: MutableRecord, outcome: PtcCallOutcome, toolCode?: string): void {
     if (record.status === 'settled' || record.status === 'abandoned') return
     record.status = 'settled'
     record.outcome = outcome
@@ -435,9 +454,9 @@ export class PtcRunBroker {
         value: outcome.value,
       })
     } else if (outcome.kind === 'error') {
-      frame = this.errorFrame(record.callId, outcome.error.code, outcome.error.message)
+      frame = this.errorFrame(record.callId, outcome.error.code, outcome.error.message, toolCode)
     } else if (outcome.kind === 'denied') {
-      frame = this.errorFrame(record.callId, 'denied', 'Tool call was denied by host policy.')
+      frame = this.errorFrame(record.callId, 'denied', 'Tool call was denied by host policy.', toolCode)
     } else if (outcome.kind === 'cancelled') {
       frame = this.errorFrame(record.callId, 'cancelled', 'Tool call was cancelled.')
     } else {
@@ -447,14 +466,14 @@ export class PtcRunBroker {
     this.checkSettled()
   }
 
-  private settleError(record: MutableRecord, code: PtcToolErrorCode, message: string): void {
+  private settleError(record: MutableRecord, code: PtcToolErrorCode, message: string, toolCode?: string): void {
     this.settle(record, {
       kind: 'error',
       error: Object.freeze({
         code,
         message: safeText(message, 'Tool call failed.', this.limits.maxStructuredStringLength),
       }),
-    })
+    }, toolCode)
   }
 
   private abandon(record: MutableRecord, reason: string, dispatched: boolean): void {

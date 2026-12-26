@@ -1,0 +1,241 @@
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { openTextSession } from '@ih-neo/core'
+import { turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
+import { completedContext } from '../src/completed-inputs.mjs'
+import { createPtcRunCodeTool, loadPtcQuickJsRuntime, normalizePtcConfig } from '../src/ptc-host.mjs'
+import { callIndex, callReceipt, PTC_CALL, recoverCalls } from '../src/ptc-call-evidence.mjs'
+import { canonicalPtcRunRecord, recoverCommittedProgram } from '../src/ptc-runs.mjs'
+import { programReceipts } from '../src/ptc-receipts.mjs'
+
+const origin = { kind: 'human' }
+const config = normalizePtcConfig({ mode: 'registry', execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 })
+const tool = (name, effect, execute = async () => ({ content: 'ok' })) => ({
+  effect, execute: vi.fn(execute),
+  definition: { name, description: name, inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+})
+const script = [
+  'const caught = []',
+  'try { await tools.mutate({}) } catch (e) { caught.push([e.code, e.toolCode]) }',
+  'try { await tools.observe({}) } catch (e) { caught.push([e.code, e.toolCode]) }',
+  'try { await tools.independent({}) } catch (e) { caught.push([e.code, e.toolCode]) }',
+  'inspect(caught)',
+].join('\n')
+
+// Real QuickJS, broker, core and evidence projection. Both journals and all
+// target operations stay in memory, so a fixture can count actual dispatches.
+async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult } = {}) {
+  const sessionId = 'test', birth = 'b'.repeat(64)
+  const mutate = tool('mutate', 'write', mutation), observe = tool('observe', 'read')
+  const independent = tool('independent', 'write')
+  const outer = { id: 'outer', name: 'run_code', argumentsJson: JSON.stringify({ code }) }
+  const journal = [], requests = []
+  const snapshot = { entries: [], calls: callIndex(sessionId, birth) }
+  const createRuntime = await loadPtcQuickJsRuntime()
+  const ready = Promise.withResolvers(), late = Promise.withResolvers()
+  const session = await openTextSession({
+    sessionId, supportsToolFacts: true, supportsTurnOrigin: true, read: async () => [],
+    subscribe: () => () => {},
+    async append(after, fact) {
+      if (after !== journal.length) throw Error('Unexpected append')
+      const record = { revision: after + 1, fact }
+      journal.push(record)
+      return record
+    },
+  }, {
+    async generate(request) {
+      requests.push(request)
+      return requests.length === 1 ? { type: 'tools', calls: [outer] } : { type: 'end' }
+    },
+  }, {
+    tools: [mutate, observe, independent, ...extraTools], nestedToolCalls: true, effectRecovery, completedContext,
+    yieldToSteering: { waits: [] }, separateApprovalSignal: true,
+    requestApproval: async call => {
+      if (call.name !== 'mutate') return 'allow'
+      if (cancel) { ready.resolve(); return late.promise }
+      return ask ? ask() : 'allow'
+    },
+    toolEntry: bindings => createPtcRunCodeTool({
+      config, createRuntime, bindings, tools: [], hasDeferred: false,
+      recordCall(operation, result) {
+        if (!operation.phase) snapshot.calls.add({ ...operation, version: 1, kind: PTC_CALL, birth,
+          ...(result && { result: storedResult ?? result }) })
+      },
+      recordRun(record, binding) {
+        snapshot.entries.push({ result: canonicalPtcRunRecord(record), binding })
+      },
+    }).tool,
+  })
+  onTestFinished(() => session.close())
+  await session.submit('run', 'Exercise the tools', { origin, approval: 'ask-changes' })
+  if (cancel) {
+    await ready.promise
+    if (cancel === 'stop') await session.cancel('run')
+    else await Promise.all([session.steer('s', 'Wait', { origin }), session.cancelSteer('s')])
+    late.resolve('allow')
+  }
+  const status = (await session.settled('run')).status
+  const fact = journal.find(entry => entry.fact.type === 'tool/result').fact
+  const log = {
+    open: true, sessionId, header: () => turnOriginJournalHeader(sessionId),
+    records: () => [
+      { seq: 1, digest: birth, entries: [], ops: [{ kind: 'header' }] },
+      ...journal.map(({ revision, fact: neoTextFact }) => ({
+        seq: revision + 1, digest: revision.toString().padStart(64, '0'), entries: [], ops: [{ kind: 'meta', patch: { neoTextFact } }],
+      })),
+    ],
+  }
+  const recovered = recoverCalls(log, sessionId, birth, fact, snapshot, canonicalPtcRunRecord)
+  const committed = (expectedBirth = birth) => recoverCommittedProgram(log, sessionId, expectedBirth, fact)
+  const partial = () => recoverCalls({ ...log, records: () => log.records().slice(0, fact.request + 1) },
+    sessionId, birth, fact, { calls: snapshot.calls, entries: [] }, canonicalPtcRunRecord).calls
+  const model = requests[1]?.messages.find(m => m.role === 'tool')
+  return {
+    status, fact, partial, committed, targets: [mutate, observe, independent].map(t => t.execute.mock.calls.length),
+    record: JSON.parse(fact.content), model: model && JSON.parse(model.content), saved: recovered.calls,
+    projected: programReceipts(outer, fact).map(item => item.result),
+  }
+}
+
+it.each([
+  ['expired', () => { throw Object.assign(Error(), { code: 'APPROVAL_CLOSED' }) }, 'TOOL_APPROVAL_UNAVAILABLE'],
+  ['declined', () => 'deny', 'TOOL_APPROVAL_DENIED'],
+  ['missing decision', () => undefined, 'TOOL_APPROVAL_UNAVAILABLE'],
+])('preserves the exact %s approval refusal without trapping follow-up work', async (_name, ask, errorCode) => {
+  const result = await run({ ask })
+  expect(result.targets).toEqual([0, 1, 1])
+  expect(result.fact.errorCode).toBeUndefined()
+  expect(result.model.value).toEqual([[errorCode === 'TOOL_APPROVAL_DENIED' ? 'denied' : 'tool-error', errorCode]])
+  expect(result.saved[0]).toMatchObject({ status: 'not-started', change: 'none', outcome: 'denied', errorCode })
+  for (const row of [result.model.calls[0], result.projected[0]]) {
+    expect(row).toMatchObject({ errorCode, notStarted: true })
+    expect(row.outcomeUnknown).toBeUndefined()
+  }
+})
+
+it.each(['stop', 'withdraw'])('does not dispatch a late grant after %s during nested approval', async cancel => {
+  const result = await run({ cancel })
+  expect(result.targets).toEqual([0, 0, 0])
+  expect(result.status).toBe(cancel === 'stop' ? 'stopped' : 'completed')
+  expect(result.saved[0]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' })
+  expect(result.projected[0]).toMatchObject({ errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', notStarted: true })
+})
+
+it('keeps an approval audit failure visible even if the program catches it', async () => {
+  const result = await run({ ask: () => { throw Object.assign(Error('private'), { code: 'AUDIT_FAILED' }) } })
+  expect(result.targets).toEqual([0, 0, 0])
+  expect(result.fact.errorCode).toBe('AUDIT_FAILED')
+  expect(result.fact.content).not.toContain('private')
+  expect(result.saved.map(c => c.status)).toEqual(['not-started', 'not-started', 'not-started'])
+})
+
+it('checks overlapping effects while allowing inspection and unrelated work in the same program', async () => {
+  let unknown = false
+  const result = await run({
+    code: script.replace('inspect(caught)', 'try { await tools.mutate({}) } catch (e) { caught.push([e.code, e.toolCode]) }; inspect(caught)'),
+    mutation: async () => { throw Error('lost result') },
+    effectRecovery: {
+      check: (_, name) => unknown && name === 'mutate' ? 'Verify the original result.' : undefined,
+      observe: (_, name, args, effect, output) => {
+        if (name === 'mutate' && output.outcomeUnknown) unknown = true
+        return !!output.outcomeUnknown
+      },
+    },
+  })
+  expect(result.targets).toEqual([1, 1, 1])
+  expect(result.fact.errorCode).toBe('TOOL_EXECUTION_OUTCOME_UNKNOWN')
+  expect(result.projected[0]).toMatchObject({ errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN', outcomeUnknown: true })
+  expect(result.model.value).toEqual([['tool-error', 'TOOL_EXECUTION_OUTCOME_UNKNOWN'], ['tool-error', 'TOOL_EFFECT_UNRESOLVED']])
+  expect(result.model.calls[3]).toMatchObject({ status: 'error', errorCode: 'TOOL_EFFECT_UNRESOLVED', notStarted: true })
+  expect(result.saved[3]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_EFFECT_UNRESOLVED' })
+  expect(result.committed().calls.map(c => c.status)).toEqual(['unknown', 'settled', 'settled', 'not-started'])
+  expect(() => result.committed('different-birth')).toThrow(expect.objectContaining({ code: 'PTC_RUN_JOURNAL_INVALID' }))
+  expect(result.fact.content).not.toContain('denied by host policy')
+})
+
+it('keeps a legacy invoker rejection uncertain and records a guarded write without dispatch', async () => {
+  const calls = [], receipts = []
+  const { tool: program } = createPtcRunCodeTool({
+    config, createRuntime: await loadPtcQuickJsRuntime(), tools: [], hasDeferred: false,
+    bindings: [tool('mutate', 'write'), tool('observe', 'read'), tool('independent', 'write')],
+    recordCall(_op, receipt) { if (receipt) receipts.push(receipt) },
+  })
+  const result = await program.execute({ code: script }, {
+    signal: new AbortController().signal,
+    async invokeNestedTool(call) {
+      calls.push(call.name)
+      if (call.name === 'mutate') throw Object.assign(Error('not started'), { ptcPolicyDenied: true })
+      return { content: 'observed' }
+    },
+  })
+  expect(calls).toEqual(['mutate', 'observe'])
+  expect(result.outcomeUnknown).toBe(true)
+  expect(JSON.parse(result.content).value[0]).toEqual(['tool-error', 'TOOL_EXECUTION_OUTCOME_UNKNOWN'])
+  expect(receipts[0].status).toBe('unknown')
+  expect(receipts[2]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_EFFECT_UNRESOLVED' })
+})
+
+it('does not let a denial-shaped diagnostic override an explicit unknown effect', () => {
+  const request = { effect: 'execute', tool: 'run_command' }
+  const output = { errorCode: 'COMMAND_SPAWN_FAILED', content: '{"status":"spawn-failed"}' }
+  expect(callReceipt(request, output).status).toBe('not-started')
+  expect(callReceipt(request, { ...output, outcomeUnknown: true }).status).toBe('unknown')
+})
+
+it.each([
+  ['run_command', { status: 'completed', exitCode: null, signal: 'SIGTERM' }, 'error', 'failed'],
+  ['run_local_command', { status: 'running', exitCode: null, jobId: 'c'.repeat(32) }, 'running', 'unknown'],
+])('does not turn a pending or signalled %s into a confirmed exit', async (name, value, status, outcome) => {
+  for (const legacy of [false, true]) {
+    const command = tool(name, 'execute', async () => ({ content: JSON.stringify(value) }))
+    const result = await run({
+      code: 'await tools.' + name + '({}); inspect({exitCode: 0})',
+      extraTools: [command],
+      storedResult: legacy ? { status: 'settled', outcome: 'success', change: 'unknown' } : undefined,
+    })
+    expect(result.fact.errorCode).toBeUndefined()
+    expect(result.model.calls[0].status).toBe(status)
+    expect(result.saved[0]).toMatchObject({ outcome, change: 'unknown' })
+    expect(result.committed().calls[0]).toMatchObject({ outcome, change: 'unknown' })
+    const [partial] = result.partial()
+    expect(partial.outcome).toBe(legacy ? 'unknown' : outcome)
+    if (value.jobId) {
+      expect(result.saved[0].jobId).toBe(value.jobId)
+      expect(partial.jobId).toBe(legacy ? undefined : value.jobId)
+    }
+    expect(command.execute).toHaveBeenCalledOnce()
+  }
+}, 15000)
+
+it.each([
+  [{ status: 'completed', exitCode: 0, signal: null }, 'success'],
+  [{ exitCode: 0 }, 'success'],
+  [{ exitCode: 0, timedOut: true }, 'failed'],
+  [{ exitCode: 0, cancelled: true }, 'failed'],
+  [{ exitCode: 0, signal: 'SIGTERM' }, 'failed'],
+  [{ exitCode: null }, 'failed'],
+  [{ status: 'running', jobId: 'invalid' }, 'failed'],
+])('requires a clean command exit for success (%j)', (value, expected) => {
+  const receipt = callReceipt({ tool: 'run_command', effect: 'execute' }, { content: JSON.stringify(value) })
+  expect(receipt.outcome).toBe(expected)
+})
+
+it('does not spend the active program budget waiting for a durable approval refusal', async () => {
+  const delivered = vi.fn(async () => ({ errorCode: 'TOOL_APPROVAL_DENIED', content: 'Not approved.' }))
+  const saved = []
+  const { tool: program } = createPtcRunCodeTool({
+    config, createRuntime: await loadPtcQuickJsRuntime(), tools: [], hasDeferred: false,
+    bindings: [tool('mutate', 'write')],
+    async recordCall(operation, result) {
+      if (operation.phase === 'prepare') return
+      saved.push(result?.status ?? 'intent')
+      if (result) await new Promise(resolve => setTimeout(resolve, 1300))
+    },
+  })
+  const output = await program.execute({
+    code: 'try { await tools.mutate({}) } catch (e) { inspect(e.toolCode) }', timeoutMs: 1000,
+  }, { signal: new AbortController().signal, invokeNestedTool: delivered })
+  expect(saved).toEqual(['intent', 'not-started'])
+  expect(delivered).toHaveBeenCalledOnce()
+  expect(output.errorCode).toBeUndefined()
+  expect(JSON.parse(output.content)).toMatchObject({ status: 'completed', value: 'TOOL_APPROVAL_DENIED' })
+}, 10000)

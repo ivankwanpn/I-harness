@@ -285,7 +285,7 @@ function DirectoryEditSummary({ turn }) {
   const { ctx, anchor, data, live } = useSummary(turn)
   if (!isRecordedEdits(data) || !data.statistics?.files) return null
   const restored = data.files.filter((f) => f.restore === 'restored').length
-  const label = live ? uiText('本回合編輯') : restored === data.files.length
+  const label = live ? uiText('本回合編輯') : restored === data.files.length && !data.hasUnconfirmedWrites
     ? uiText('已復原 · 歷史差異')
     : restored ? uiText('最近編輯 · 部分已復原') : uiText('最近編輯')
   return (
@@ -513,6 +513,9 @@ function TurnReview({ turn, focus }) {
               <p role="alert">{file.error}</p>
             ) : file ? (
               <>
+                {recorded && entry?.unconfirmedWrite && (
+                  <p className="neo-turn-stat-note" role="note">這個檔案有未確認的寫入。請核對目前內容，暫不提供復原。</p>
+                )}
                 {file.truncated && <p className="neo-turn-stat-note">只顯示部分內容，請先核對完整檔案。</p>}
                 <ReviewDiff text={file.diff} />
               </>

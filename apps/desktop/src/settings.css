@@ -121,15 +121,30 @@
 .neo-chat-permissions .neo-preferences .neo-pref-facts dd {padding:10px 0 10px 18px;text-align:right}
 .neo-chat-permissions .neo-preferences .neo-pref-facts dd:nth-child(n+3) {border-top:1px solid var(--pref-rule)}
 .neo-chat-permissions .neo-sandbox-note {padding:10px 14px;border-top:1px solid var(--pref-rule);font-size:12.5px}
+.neo-chat-permissions .neo-sandbox-note:first-child,
+.neo-chat-permissions .neo-permission-sources + .neo-sandbox-note {border-top:0}
+.neo-chat-permissions .neo-sandbox-note small {display:block;margin-top:3px}
+.neo-chat-permissions .neo-pref-tag[data-full-access] {
+  color:var(--ih-warning);background:color-mix(in srgb,var(--ih-warning) 10%,transparent);
+}
 .neo-permission-sources {padding:10px 14px;border-block:1px solid var(--pref-rule);font-size:13px}
 .neo-permission-sources ul {display:grid;gap:6px;list-style:none;padding:6px 0 0}
 .neo-permission-sources li {display:flex;justify-content:space-between;gap:12px;align-items:baseline}
 .neo-permission-sources li span {overflow-wrap:anywhere;user-select:text}
 .neo-permission-sources small {flex:none;color:var(--ih-muted)}
+@container prefs (max-width:400px) {
+  .neo-chat-permissions .neo-preferences .neo-pref-facts {grid-template-columns:minmax(0,1fr)}
+  .neo-chat-permissions .neo-preferences .neo-pref-facts dt {padding:9px 0 3px}
+  .neo-chat-permissions .neo-preferences .neo-pref-facts dd,
+  .neo-chat-permissions .neo-preferences .neo-pref-facts dd:nth-child(n+3) {
+    text-align:start;padding:0 0 9px;border-top:0;
+  }
+  .neo-chat-permissions .neo-permission-sources li {flex-wrap:wrap;gap:2px 8px}
+  .neo-chat-permissions .neo-permission-sources small {max-width:100%}
+}
 .neo-preferences .neo-pref-review .neo-price-actions {justify-content:flex-end}
 .neo-preferences .neo-reviewer-controls {display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .neo-reviewer-controls>div {max-width:100%;min-width:0}
-.composer-approval-menu .composer-approval-manage {display:flex;align-items:center;gap:10px;margin-top:4px;width:100%;border-top:1px solid var(--ih-divider);padding:9px 11px;color:var(--ih-muted);font-size:13px;}
 .neo-preferences .neo-pref-review p {font-size:13px;}
 .neo-preferences .neo-work-route button {max-width:100%;}
 .neo-preferences .neo-work-route {min-width:0;max-width:100%;}
@@ -215,7 +230,49 @@
 .neo-preferences .neo-plan-context .neo-setting-row {padding-block:10px;}
 .neo-plan-context .neo-setting-row>span {overflow-wrap:anywhere;}
 .neo-plan-context button span {color:var(--ih-muted);}
-.composer-approval-trigger[data-full-access] {color:var(--ih-warning, #c98526);}
+/* The same glyph identifies the active policy when the composer collapses
+   its text. The portal inherits the theme from the document root. */
+.composer-approval-trigger {min-width:0;font-weight:500}
+.composer-approval-trigger > svg {flex:none}
+.composer-approval-trigger > span {min-width:0;overflow:hidden;text-overflow:ellipsis}
+.composer-approval-trigger[aria-expanded=true] > svg:last-child {transform:rotate(180deg)}
+.composer-approval-trigger[data-full-access] {color:var(--ih-warning)}
+.composer-approval-menu.ih-menu-surface {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-rows:max-content;
+  align-content:start;box-sizing:border-box;padding:6px;overflow-wrap:anywhere;
+  scroll-padding-block:6px;
+}
+.composer-approval-menu .composer-approval-heading {
+  grid-column:1;grid-row:1;align-self:center;margin:3px 8px;
+  font-size:12px;font-weight:500;line-height:1.5;
+}
+:root .composer-approval-menu .ih-menu-item.composer-approval-manage {
+  grid-column:2;grid-row:1;justify-self:end;min-height:26px;padding:2px 8px;
+  color:var(--ih-muted);font-size:12px;
+}
+.composer-approval-menu .composer-approval-note {
+  grid-column:1/-1;margin:3px 8px 5px;font-size:12px;color:var(--ih-muted);
+}
+.composer-approval-menu .ih-menu-item.composer-approval-option {
+  grid-column:1/-1;grid-template-columns:16px minmax(0,1fr) 15px;
+  padding:5px 8px;gap:8px;align-items:center;
+}
+.composer-approval-menu .composer-approval-option strong {font-size:13px;font-weight:600;line-height:1.45}
+.composer-approval-menu .composer-approval-option small {margin-top:1px;line-height:1.45;text-wrap:pretty}
+.composer-approval-menu .composer-approval-option [hidden] {display:none}
+.composer-approval-menu .composer-approval-manage:hover {text-decoration:underline;text-underline-offset:3px}
+:root .composer-approval-menu .ih-menu-item.composer-approval-option[aria-checked=true] {
+  background:color-mix(in srgb,var(--ih-text) 5%,transparent);
+}
+:root .composer-approval-menu .ih-menu-item.composer-approval-option[data-full-access]:enabled {
+  color:var(--ih-warning);
+}
+:root .composer-approval-menu .ih-menu-item.composer-approval-option[data-full-access]:enabled :is(svg,small) {
+  color:inherit;
+}
+:root .composer-approval-menu .ih-menu-item.composer-approval-option[data-full-access][aria-checked=true] {
+  background:color-mix(in srgb,var(--ih-warning) 9%,transparent);
+}
 .neo-plan-login {padding:18px 20px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;justify-items:start;}
 .neo-plan-login .neo-device-page {display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-width:0;}
 .neo-device-page span {user-select:all;overflow-wrap:anywhere;font-size:13px;color:var(--ih-text);}

@@ -12,7 +12,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-it('rejects a nested Neo home with localized recovery instructions and accepts a narrower project', async () => {
+it('limits a nested output location to the affected tool, rejects the state root itself, and accepts a narrower project', async () => {
   const base = await mkdtempDisposable(path.join(await realpath(tmpdir()), 'neo-output-location-'))
   onTestFinished(() => base.remove())
   const home = path.join(base.path, 'state')
@@ -24,7 +24,16 @@ it('rejects a nested Neo home with localized recovery instructions and accepts a
   vi.stubEnv('IH_NEO_HOME', home)
   vi.stubGlobal('localStorage', { setItem: vi.fn() })
   const open = (workspace) => createDesktopHost({ workspace, managedCommands: false }, vi.fn())
-  const failure = await open(base.path).then(async (host) => {
+  const broad = await open(base.path)
+  try {
+    const {sessionId} = await broad.request('create', {mode:'workspace'})
+    expect(await broad.request('open',{sessionId})).toMatchObject({
+      workspaceEdits: true, managedCommandIssue:'COMMAND_OUTPUT_LOCATION_INVALID',
+    })
+  } finally {
+    await broad.close()
+  }
+  const failure = await open(home).then(async (host) => {
     await host.close()
     throw Error('The desktop host accepted a nested state directory')
   }, publicFailure)
@@ -42,5 +51,7 @@ it('rejects a nested Neo home with localized recovery instructions and accepts a
     expect(message).toContain('IH_NEO_HOME')
   }
   const host = await open(project)
+  const {sessionId} = await host.request('create', {mode:'workspace'})
+  expect(await host.request('open',{sessionId})).not.toHaveProperty('managedCommandIssue')
   await host.close()
 })

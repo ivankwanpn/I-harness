@@ -40,7 +40,7 @@ function watch(...files) {
 // Do not intercept permission errors from any application operation.
 async function makeSymlink(skip, target, file, kind = 'file') {
   try {
-    await symlink(target, file, kind)
+    await symlink(target, file, process.platform === 'win32' && kind === 'dir' ? 'junction' : kind)
   } catch (error) {
     if (error.code === 'EPERM' || error.code === 'ENOSYS') return skip('Symbolic links unavailable on this host')
     throw error
@@ -251,13 +251,13 @@ it('keeps an in-workspace home guide out of tool context, the journal and the su
     expect(messages[0].content).toContain(preference)
     expect(JSON.stringify(messages).match(/OPERATOR_PREFERENCE_/g)).toHaveLength(1)
   }
-  expect(JSON.parse(requests[1].messages.at(-1).content).content).toBe('Nested note.')
+  expect(JSON.stringify(requests[1].messages)).not.toContain('Nested note.')
   const result = facts.find((f) => f.type === 'tool/result')
-  expect(result).toMatchObject({ callId: 'note', content: expect.stringContaining('Nested note.') })
+  expect(result).toMatchObject({ callId: 'note', errorCode: 'WORKSPACE_PATH_DENIED' })
   expect(result.modelContext).toBeUndefined()
-  expect(JSON.stringify(packet)).toContain('Nested note.')
   for (const data of [facts, records, packet]) {
     const text = JSON.stringify(data)
+    expect(text).not.toContain('Nested note.')
     expect(text).not.toContain(preference)
     expect(text).not.toContain(globalPath)
     expect(text).not.toContain('state/AGENTS.md')
@@ -265,7 +265,7 @@ it('keeps an in-workspace home guide out of tool context, the journal and the su
   expect(notices.map((notice) => notice.files.map((f) => f.path))).toEqual([[globalPath, 'AGENTS.md']])
 })
 
-it('reserves just the home file before assigning project bytes and selecting a fallback', async () => {
+it('keeps the nested operator home out of project guidance, including fallback names', async () => {
   const local = 'STATE_RULE'
   const { ws, home, globalFile, rootFile } = await fixture({
     homeInProject: 'state',
@@ -277,9 +277,8 @@ it('reserves just the home file before assigning project bytes and selecting a f
   await writeFile(join(home, 'note.txt'), 'Local note.')
   const preview = await ws.instructions(sessionId, ['state/'])
   expect(preview.files).toMatchObject([
-    { scope: '<global>', path: globalPath, status: 'omitted', bytes: 0 },
+    { scope: '<global>', path: globalPath, status: 'partial', bytes: Buffer.byteLength(local) },
     rootGuide,
-    { scope: 'state', path: 'state/CLAUDE.md', status: 'loaded', text: local },
   ])
   let probesAfterIssue
   const { requests, facts } = await run(ws, {
@@ -293,9 +292,9 @@ it('reserves just the home file before assigning project bytes and selecting a f
   expect(requests[0].messages[0].content).toContain(projectRule)
   expect(requests[1].messages[0]).toEqual(requests[0].messages[0])
   const result = facts.find((f) => f.type === 'tool/result')
-  expect(JSON.parse(result.modelContext).files).toEqual([
-    { scope: 'state', path: 'state/CLAUDE.md', text: local },
-  ])
+  expect(result.errorCode).toBe('WORKSPACE_PATH_DENIED')
+  expect(result.modelContext).toBeUndefined()
+  expect(JSON.stringify(requests)).not.toContain(local)
   expect(JSON.stringify(requests[1].messages)).not.toContain(replacement)
 })
 
@@ -324,7 +323,8 @@ it('recognizes the nested home when the host opened the workspace through a dire
   const { requests, facts } = await run(ws, { calls: [read('note', 'state/note.txt')] })
   expect(preview.files).toMatchObject([globalGuide])
   expect(requests[0].messages[0].content).toContain(preference)
-  expect(facts.find((f) => f.type === 'tool/result').content).toContain('Note via alias.')
+  expect(facts.find((f) => f.type === 'tool/result').errorCode).toBe('WORKSPACE_PATH_DENIED')
+  expect(JSON.stringify(facts)).not.toContain('Note via alias.')
   expect(JSON.stringify(facts)).not.toContain(preference)
 })
 
@@ -467,12 +467,8 @@ it('uses only the explicit home when neither it nor the workspace has a guide', 
   expect(lookedUp.size).toBe(0)
 })
 
-it('keeps a shared home and project AGENTS.md solely in project scope', async () => {
-  const { ws, rootFile } = await fixture({ homeInProject: '.' })
-  await writeFile(rootFile, projectRule)
-  expect((await ws.instructions(sessionId)).files).toMatchObject([rootGuide])
-  const { requests } = await run(ws, { approval: 'ask-all' })
-  expect(requests[0].messages).toEqual([{ role: 'user', content: question }])
+it('refuses to mount the entire operator home as a project even when commands are disabled', async () => {
+  await expect(fixture({ homeInProject: '.' })).rejects.toMatchObject({ code: 'COMMAND_OUTPUT_LOCATION_INVALID' })
 })
 
 it('disables both lookups and injection when instructionBytes is zero', async () => {

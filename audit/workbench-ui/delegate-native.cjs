@@ -255,11 +255,11 @@ function renderer(win, test, folder) {
     await wait(() => ui(() => document.querySelector('.neo-team-mode-toggle:enabled')?.getAttribute('aria-checked') === 'true'), 'Team is enabled')
     await ui(observe, sessionId)
     await tap('.session-composer .composer-approval-trigger')
-    await tap('.composer-approval-menu [role="menuitemradio"][aria-label="寫入或執行前詢問"]')
+    await tap('.composer-approval-menu [role="menuitemradio"][aria-label="要求核准"]')
     await wait(() => ui((question) => {
       const mode = document.querySelector('.session-composer .composer-approval-trigger:enabled')
       const input = document.querySelector('.session-composer .composer-input:enabled')
-      if (!input || mode?.ariaLabel !== '核準模式 · 寫入或執行前詢問') return false
+      if (!input || mode?.ariaLabel !== '核準模式 · 要求核准') return false
       input.focus()
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, question)
       input.dispatchEvent(new Event('input', { bubbles: true }))

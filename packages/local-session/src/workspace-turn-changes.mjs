@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { scheduler } from 'node:timers/promises'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
+import { isUnconfirmedToolCode } from '@ih-neo/core'
 import { localFailure } from './resource.mjs'
-import { programReceipts } from './ptc-receipts.mjs'
+import { programFailure, programReceipts } from './ptc-receipts.mjs'
+import { recoveryFileKey } from './tool-recovery.mjs'
 
 // Turn changes for workspace chats. Workspace edits change files in place and
 // leave no Git proposal, so the review is derived from the committed tool
@@ -407,10 +409,25 @@ function forEachStepRow(info, preview, limit, emit) {
   }
 }
 
+// A fresh read may authorize the next edit without proving what happened
+// before that read. Keep such gaps out of the diff but never undo just the
+// confirmed suffix of that file's changes. Refusals don't create gaps.
+function collectWrite(steps, unknownFiles, call, result) {
+  if (result.outcomeUnknown || isUnconfirmedToolCode(result.errorCode)) {
+    let path
+    try { path = JSON.parse(call.argumentsJson)?.path } catch { throw unconfirmed() }
+    const key = recoveryFileKey(call.name, { path })
+    if (!key) throw unconfirmed()
+    unknownFiles.add(key)
+  } else if (!result.errorCode) {
+    steps.push(readWorkspaceStep(call, result))
+  }
+}
+
 // Only broker receipts are evidence. A program's return value, inspected
 // data and text that merely mentions a tool must never authorize a restore.
 // A later exception or refusal does not undo earlier successful writes.
-function programWrites(call, result) {
+function programWrites(call, result, unknownFiles = new Set()) {
   const edits = programReceipts(call, result)
   if (!edits) {
     // Invalid or unconfirmed edit evidence blocks an undo, even if this
@@ -418,15 +435,18 @@ function programWrites(call, result) {
     let value
     try { value = JSON.parse(result.content) } catch { return [] }
     if (value?.type === 'ptc/run' && Array.isArray(value.calls) &&
-        value.calls.some((item) => workspaceWrites.has(item?.tool) && item.outcome?.kind === 'success'))
+        value.calls.some((item) => workspaceWrites.has(item?.tool) &&
+          (!item.outcome?.kind || item.outcome.kind === 'success' || programFailure(item, result).outcomeUnknown)))
       throw unconfirmed()
     return []
   }
-  return edits.flatMap((edit) => {
-    if (!workspaceWrites.has(edit.call.name) || edit.result.errorCode) return []
-    if (edit.effect !== 'write') throw unconfirmed()
-    return [readWorkspaceStep(edit.call, edit.result)]
-  })
+  const steps = []
+  for (const edit of edits) {
+    if (!workspaceWrites.has(edit.call.name)) continue
+    if (!edit.result.errorCode && edit.effect !== 'write') throw unconfirmed()
+    collectWrite(steps, unknownFiles, edit.call, edit.result)
+  }
+  return steps
 }
 
 export function hasWorkspaceProgramEdits(call, result) {
@@ -555,7 +575,9 @@ function renderFileDetail(steps, path) {
       stopped = true
       continue
     }
+    // Creating or removing an empty file has no text rows to omit.
     const info = analyzeStep(step)
+    if (info.totalRows === 0) continue
     const remainingRows = displayLines - rows
     const preview = info.totalRows > remainingRows
     const beforeContext = preview ? Math.min(info.head, previewContext) : 0
@@ -624,7 +646,7 @@ function renderFileDetail(steps, path) {
     if (stepStopped) stopped = true
   }
   if (truncated && bytes + truncationMarker.length + 1 <= displayBytes) lines.push(truncationMarker)
-  return { diff: lines.join('\n') + '\n', truncated }
+  return { diff: lines.length ? lines.join('\n') + '\n' : '', truncated }
 }
 
 export async function workspaceTurnEdits(log, { birth, start, inputId }, live, signal) {
@@ -635,6 +657,7 @@ export async function workspaceTurnEdits(log, { birth, start, inputId }, live, s
   const turn = history.entryAt(start)?.record.fact
   if (turn?.type !== 'turn/start' || turn.inputId !== inputId) throw invalid()
   const steps = []
+  const unknownFiles = new Set()
   let ended = false
   for (let i = start + 1; i <= history.headRevision; i++) {
     if ((i & 255) === 0) {
@@ -655,9 +678,9 @@ export async function workspaceTurnEdits(log, { birth, start, inputId }, live, s
     const call = origin.calls.find((c) => c.id === f.callId)
     if (!call) throw unconfirmed()
     if (call.name === 'run_code') {
-      for (const step of programWrites(call, f)) steps.push(step)
-    } else if (!f.errorCode && workspaceWrites.has(call.name)) {
-      steps.push(readWorkspaceStep(call, f))
+      for (const step of programWrites(call, f, unknownFiles)) steps.push(step)
+    } else if (workspaceWrites.has(call.name)) {
+      collectWrite(steps, unknownFiles, call, f)
     }
   }
   if (!live && !ended) throw invalid()
@@ -674,13 +697,19 @@ export async function workspaceTurnEdits(log, { birth, start, inputId }, live, s
       ]),
     )
     .digest('hex')
-  return { steps, version, history }
+  const hasUnconfirmedWrites = unknownFiles.size > 0
+  if (hasUnconfirmedWrites) {
+    for (const step of steps) {
+      if (unknownFiles.has(recoveryFileKey('edit_workspace_file', step))) step.unconfirmedWrite = true
+    }
+  }
+  return { steps, version, history, hasUnconfirmedWrites }
 }
 
 const recordedVersion = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
 export function canRestoreStep(step) {
-  if (!recordedVersion(step.version)) return false
+  if (step.unconfirmedWrite || !recordedVersion(step.version)) return false
   return step.kind === 'create' ||
     (recordedVersion(step.priorVersion) && recordedVersion(step.restore?.original) &&
       Number.isSafeInteger(step.restore?.offset) && step.restore.offset >= 0)
@@ -712,7 +741,7 @@ export function inversePreview(steps, filename) {
  */
 export async function workspaceTurnChanges(log, request, live, signal, restores) {
   const { path, version: requested } = request
-  const { steps, version } = await workspaceTurnEdits(log, request, live, signal)
+  const { steps, version, hasUnconfirmedWrites } = await workspaceTurnEdits(log, request, live, signal)
   if (path !== undefined) {
     if (steps.length === 0) throw unconfirmed()
     if (!steps.some((step) => step.path === path) || version !== requested) throw changed()
@@ -731,6 +760,7 @@ export async function workspaceTurnChanges(log, request, live, signal, restores)
     if (!file) {
       file = {
         path: step.path,
+        ...(step.unconfirmedWrite && { unconfirmedWrite: true }),
         status: step.kind === 'create' ? 'A' : 'M',
         insertions: 0,
         deletions: 0,
@@ -741,28 +771,21 @@ export async function workspaceTurnChanges(log, request, live, signal, restores)
     file.insertions += info.insertions
     file.deletions += info.deletions
   }
-  const rows = []
-  const restored = !live && restores ? await restores.completed(request) : new Set()
+  const rows = [...files.values()]
+  const restored = !live && restores ? await restores.completed({ ...request, version }) : new Set()
   const blocked = new Set(steps.filter((step) => !canRestoreStep(step)).map((step) => step.path))
-  for (const file of files.values())
-    rows.push({
-      path: file.path,
-      ...(!live && restores && !blocked.has(file.path) && {
-        restore: restored.has(file.path) ? 'restored' : 'preview',
-      }),
-      status: file.status,
-      insertions: file.insertions,
-      deletions: file.deletions,
-    })
   let insertions = 0,
     deletions = 0
   for (const row of rows) {
+    if (!live && restores && !blocked.has(row.path))
+      row.restore = restored.has(row.path) ? 'restored' : 'preview'
     insertions += row.insertions
     deletions += row.deletions
   }
   return {
     source: 'workspace',
     version,
+    ...(hasUnconfirmedWrites && { hasUnconfirmedWrites }),
     files: rows,
     statistics: { files: rows.length, insertions, deletions, binary: 0 },
     canRewind: false,

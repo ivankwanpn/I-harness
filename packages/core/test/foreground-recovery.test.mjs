@@ -154,13 +154,13 @@ it.each([1, 2])('a durable approval cannot override lost authority with dispatch
   expect(replayTextHistory(log)).toEqual(session.snapshot())
 })
 
-async function pendingAuthorization(guard) {
+async function pendingAuthorization(guard, options = {}) {
   const checking = Promise.withResolvers()
   const late = Promise.withResolvers()
   const write = tool('write', { effect: 'write' })
   const requestApproval = vi.fn(async () => 'allow')
   const fixture = await open([], {
-    tools: [write], requestApproval,
+    tools: [write], requestApproval, ...options,
     authorizeEffect(id, kind) {
       if (id !== 'run' || kind !== guard) return true
       checking.resolve()
@@ -196,6 +196,18 @@ it.each([
   await session.submit('next', 'report only', { origin: human })
   expect(await session.settled('next')).toMatchObject({ status: 'completed' })
   expect(replayTextHistory(log)).toEqual(session.snapshot())
+})
+
+it('does not launch after a redirect was withdrawn during the final ownership check', async () => {
+  const { session, facts, write, release } = await pendingAuthorization('tool', { yieldToSteering: { waits: [] } })
+  try {
+    expect(facts('tool/approval')).toMatchObject([{ decision: 'allow' }])
+    await session.steer('s', 'Wait', { origin: human })
+    await session.cancelSteer('s')
+  } finally { release(true) }
+  expect((await session.settled('run')).status).toBe('completed')
+  expect(facts('tool/result')).toMatchObject([{ errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' }])
+  expect(write.execute).not.toHaveBeenCalled()
 })
 
 it('never lends a prior approval across a policy switch and switch back during authorization', async () => {
@@ -335,6 +347,51 @@ it('ends an outstanding approval on a new direction and leaves later user work a
   expect((await session.settled('run')).status).toBe('completed')
   expect(publish.execute).not.toHaveBeenCalled()
   expect(facts('tool/result')[0].errorCode).toBe('TOOL_CANCELLED_BEFORE_DISPATCH')
+})
+
+it.each([1, 2])('a revoked approval stays revoked when steering is withdrawn before admission (cap %i)', async cap => {
+  const waiting = Promise.withResolvers(), late = Promise.withResolvers()
+  const publish = tool('publish', { effect: 'write' }), tail = tool('tail', { effect: 'write' })
+  const requestApproval = vi.fn(() => { waiting.resolve(); return late.promise })
+  const { session, facts, log } = await open([], {
+    tools: [publish, tail], maxParallelToolCalls: cap, requestApproval, yieldToSteering: { waits: [] },
+  }, batch('publish', 'tail'))
+  await session.submit('run', 'Publish', { origin: human, approval: 'ask-all' })
+  await waiting.promise
+  await Promise.all([session.steer('s', 'Wait', { origin: human }), session.cancelSteer('s')])
+  late.resolve('allow')
+  expect((await session.settled('run')).status).toBe('completed')
+  expect(session.steerState('s').status).toBe('cancelled')
+  expect(requestApproval).toHaveBeenCalledOnce()
+  expect(publish.execute).not.toHaveBeenCalled()
+  expect(tail.execute).not.toHaveBeenCalled()
+  expect(facts('tool/approval')).toEqual([])
+  expect(facts('tool/result').map(f => f.errorCode)).toEqual(Array(2).fill('TOOL_CANCELLED_BEFORE_DISPATCH'))
+  expect(replayTextHistory(log)).toEqual(session.snapshot())
+})
+
+it.each([1, 2])('distinguishes a closed approval from an audit failure (cap %i)', async cap => {
+  for (const code of ['APPROVAL_CLOSED', 'AUDIT_FAILED']) {
+    const publish = tool('publish', { effect: 'write' }), tail = tool('tail')
+    const { session, facts, log } = await open([], {
+      tools: [publish, tail], maxParallelToolCalls: cap,
+      requestApproval: async () => { throw Object.assign(Error('question lost'), { code }) },
+    }, batch('publish', 'tail'))
+    await session.submit('run', 'Publish', { origin: human, approval: 'ask-changes' })
+    const settled = await session.settled('run')
+    expect(publish.execute).not.toHaveBeenCalled()
+    expect(facts('tool/approval')).toEqual([])
+    if (code === 'APPROVAL_CLOSED') {
+      expect(settled.status).toBe('completed')
+      expect(facts('tool/result').map(f => f.errorCode)).toEqual(['TOOL_APPROVAL_UNAVAILABLE', undefined])
+      expect(tail.execute).toHaveBeenCalledOnce()
+    } else {
+      expect(settled).toMatchObject({ status: 'failed', code })
+      expect(facts('tool/result')).toEqual([])
+      expect(tail.execute).not.toHaveBeenCalled()
+    }
+    expect(replayTextHistory(log)).toEqual(session.snapshot())
+  }
 })
 
 it('does not treat an input admitted before a live interruption as a fresh recovery request', async () => {

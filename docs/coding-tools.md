@@ -40,11 +40,13 @@ pnpm neo acknowledge --workspace . --session review --input-id INPUT_ID --start 
 
 ## 受管理的本機指令（`@ih-neo/managed-command`）
 
-本機指令是與工作區檔案修改分開的授權。`localWorkspace(directory, { managedCommands: true })` 是唯一開關，預設 `false`，非布林值會以 `INVALID_MANAGED_COMMANDS` 拒絕；未開啟時不載入指令套件、不建立工具，`workspaceCommandTools()` 固定回傳空的凍結快照。開啟時只建立一個 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出目錄固定在工作區狀態根目錄下的 `managed-command-output`；套件會保留最近7日／最多32次執行原始輸出，並在每次新執行前清理過期目錄。每次呼叫 `workspaceCommandTools()` 都回傳新的凍結陣列，內含同一個工具實例；它不會出現在 `workspaceChatTools()`，所以既有 `workspaceEdits` 寫入授權和 PTC 的建立／編輯內建工具都不會順便取得執行能力。
+`localWorkspace(directory, { managedCommands: true })` 可啟用受管理的命令，預設關閉。傳入非布林值會回報 `INVALID_MANAGED_COMMANDS`。停用時 `workspaceCommandTools()` 回傳空的凍結陣列。啟用且輸出位置有效時，每次呼叫回傳新的凍結陣列，內含同一個 `run_command` 實例。這項工具與 `workspaceChatTools()` 分開，使用 `effect: 'execute'`、`confirmEachCall: true` 和 `requiresLiveAdmission: true`。每次呼叫都需主機核准，決定可來自人工、合格代審或已驗證的完整存取權。
 
-桌面主機在建立工作區時明確傳入 `managedCommands: true`，且只對普通工作區會話（標頭 `workspaceEdits === true`、沒有提案或預設角色）準備指令工具；實際授予仍以每次人類輸入的 `workspaceEdits` 為準，無輸入的隊友回退路徑、唯讀輸入、隊友角色代理、提案與預設角色都不包含。工具請求的 journal 仍以 `effect: 'execute'` 記錄，只有 `write` 的工作區工具和來源會被標成 `workspaceEdits`。完整存取權的自動核准分支明確排除 `run_command`，因此每次呼叫（包含同一回合的重試）都要新的真人核準；拒絕不會啟動程序。
+桌面主機明確啟用這項能力，只向本輪獲准寫入普通工作區的主代理提供指令。除了使用者輸入，符合條件的 Goal 自動回合及隊友回報喚醒的主代理也可取得。唯讀輸入、隊友角色代理、提案、預設角色和沒有本輪授權的回退路徑不會取得 `run_command`。預設「要求核准」每次詢問，拒絕不會啟動程序。即使透過 `run_code` 呼叫，外層核准也不涵蓋內層指令。
 
-[`managed-command-host.test.mjs`](../apps/desktop/test/managed-command-host.test.mjs) 覆蓋完整存取權下的拒絕不啟動、允許只啟動一次及第二次呼叫重新詢問；[`managed-command-approval.test.jsx`](../apps/desktop/test/managed-command-approval.test.jsx) 覆蓋卡片原文、目錄、逾時、警告、React 轉義與只限本次的按鈕；[`managed-commands.test.mjs`](../packages/local-session/test/managed-commands.test.mjs) 覆蓋 facade 預設關閉、選項驗證、工具形狀與凍結快照。套件本身的低階執行、逾時與程序樹清理由 `@ih-neo/managed-command` 自己的測試負責。[桌面說明](desktop.md#受管理的本機指令run_command) · [核準及沙箱次序](projects-and-approvals.md#沙箱與核準的執行次序)
+**工作區與私人資料目錄必須分開才能執行代理指令。** 若工作區包含 Neo 狀態目錄、`managed-command-output` 或供應商設定目錄，一般檔案工具會排除私人路徑。主機回報 `COMMAND_OUTPUT_LOCATION_INVALID`，停用 `run_command`、`run_local_command` 和完整存取權，也停用 `read_git_changes`、整個儲存庫的 Git 檢閱、提案與建立工作樹等功能。直接選取私人目錄或其子目錄作工作區通常會被拒絕，狀態目錄 `worktrees` 下有 `.git` 檔案的個別工作樹及其子目錄可例外開啟。請改開較小的專案資料夾。[私人路徑測試](../packages/local-session/test/workspace-private-paths.test.mjs)
+
+[`managed-command-host.test.mjs`](../apps/desktop/test/managed-command-host.test.mjs) 核對預設模式的逐次核准、拒絕不啟動和完整存取權的連續自動執行。[核准卡測試](../apps/desktop/test/managed-command-approval.test.jsx)核對指令原文、目錄、逾時、警告與單次決定。[工作區工具測試](../packages/local-session/test/managed-commands.test.mjs)核對預設關閉、選項驗證、輸出位置和工具清單。[執行器與輸出保留](../packages/managed-command/README.md) · [桌面說明](desktop.md#受管理的本機指令run_command) · [核准及沙箱次序](projects-and-approvals.md#沙箱與核準的執行次序)
 
 ## 依檔名探索工作區
 

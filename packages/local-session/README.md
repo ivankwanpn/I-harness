@@ -94,7 +94,13 @@ await withResource(await openLocalSettings({ home }), async ({ prices }) => {
 
 主機以 `ws.location(id, { workspaceEdits: true })` 將對話綁定至使用者選取的實體工作目錄。普通資料夾、Git 專案和已檢出的工作樹使用同一入口。`isWorkspaceSession(header)` 核對工作目錄能力，主機仍須在使用者發起的回合核對輸入和授權，透過 `operatorTools` 提供 `ws.workspaceChatTools()`。寫入工具依核准模式直接建立或編輯文字檔。Git 檢閱與明確指定的隔離快照均為選用操作。
 
-已完成回合的 `ws.turnChanges` 可在個別檔案標示 `restore: 'preview'` 或 `'restored'`。前者表示有足夠紀錄可嘗試核對。主機向 `ws.fileRestore.preview(sessionId, { birth, start, inputId, version, path }, signal)` 取得反向差異，只對完整且已由使用者核對的預覽呼叫 `ws.fileRestore.apply(sessionId, { ...request, digest }, signal)`。僅處理由此對話直接執行且有成功收據的檔案編輯。命令或外部編輯器的寫入不在範圍內。執行前會重新核對對話、工作目錄、歷次變更和磁碟版本。成功後另記復原收據，保留原對話與差異。若收到 `RESTORE_UNCONFIRMED`，請先檢查實際檔案。
+已完成回合的 `ws.turnChanges` 可在個別檔案標示 `restore: 'preview'` 或 `'restored'`。前者表示有足夠紀錄可嘗試核對，後者表示有同回合、同版本和同路徑的復原收據。主機向 `ws.fileRestore.preview(sessionId, { birth, start, inputId, version, path }, signal)` 取得反向差異，只對完整且已由使用者核對的預覽呼叫 `ws.fileRestore.apply(sessionId, { ...request, digest }, signal)`。新建空檔的預覽會標示移除，差異文字為空。
+
+單檔復原涵蓋有成功收據的工作區建立及編輯工具，包括 `run_code` 內由主機確認的呼叫。命令或外部編輯器的寫入不在範圍內。若有寫入結果未確認，摘要會標示 `hasUnconfirmedWrites`。同檔已有的成功差異仍可檢閱，該列標示 `unconfirmedWrite` 並停用復原，避免只撤回後續編輯。未派送的呼叫不影響復原，其他檔案仍可逐檔核對。
+
+執行前會重新核對對話、工作目錄、歷次變更和磁碟版本。成功後另記復原收據，保留原對話與差異。若收到 `RESTORE_UNCONFIRMED`，請先檢查實際檔案。
+
+若選取的工作區涵蓋 Neo 狀態、命令輸出或供應商設定目錄，`ws.managedCommandIssue` 會標明 `COMMAND_OUTPUT_LOCATION_INVALID`。仍可讀寫其他專案檔案。檔案工具與搜尋會排除私有位置，完整 Git 檢閱、提案及 `run_command` 停用。直接選取私有目錄會遭拒，Neo 在 `worktrees` 下另建的工作樹仍可單獨開啟。要使用受限功能，可改選較小的專案目錄，或在啟動前將 `IH_NEO_HOME` 與 `IH_CONFIG_DIR` 設在工作區外。
 
 `localWorkspace(directory, { managedCommands: true })` 是另一個明確的主機開關，預設關閉。開啟後 `ws.workspaceCommandTools()` 回傳凍結快照，內含獨立的 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`）。命令不是 `workspaceChatTools()` 的寫入工具，主機必須只對實際獲授權的輸入提供；命令以 canonical workspace 為 cwd、使用 scrubbed environment、有限 tail 輸出及狀態目錄下的 private spill（原始輸出最多保留7日、32次執行，之後在下次執行前清理），逾時／取消會嘗試終止程序樹，未能確認時回報不確定。這不是 OS sandbox，核准只涵蓋該次呼叫。
 
@@ -215,7 +221,7 @@ const tools = goalV3Tools({
 - 回傳三個 ordinary、非 deferred 工具：`get_goal`（唯讀、無參數）、`create_goal(objective, max_goal_rounds?)`、`update_goal(goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason?)`；描述、JSON Schema 與成功結果依 DSH 0.3.0-rc.3 目錄形狀。成功結果 content 是緊湊 JSON `{goal:null}` 或 `{goal:{id,revision,objective,phase,roundsStarted,maxGoalRounds,blockedReason?},activation}`；`phase` 對應 v3 `status`，不向模型暴露 `budgetTokens`／`usedTokens` 等 token 預算欄位。
 - 授權在執行時由注入的 `originFor(ctx.inputId)` 取得：缺失、未知、`host` 一律不能更動目標；只有 `human` 可 `create`／`edit`／`pause`／`resume`。`complete`／`blocked` 接受 `human`，或與當下 v3 目標完全相符（`goalId`、`revision`、`round === openRound === roundsStarted` 且 `active`）的 `goal` 回合。`get_goal` 不查來源、不產生副作用。輸入文字或工具參數都不能建立授權。
 - 聊天工具的 `create`、`edit`、`pause` 和 `resume` 記為 `user`。`complete` 和 `blocked` 記為 `model`。Desktop 另核對聊天接續指示對應的會話和送出時的版本。重新呼叫 `get_goal` 不能讓過期指示重新生效。`paused` 目標須由使用者從控制列恢復。
-- 建立時省略 `max_goal_rounds` 預設為 256。`edit` 保留未替換的欄位。`blocked` 須附非空的 `blocked_reason`。自動輪次須達 `blockedAfterConsecutiveRounds` 才能回報受阻，輪數不能證明同一阻礙一直存在。
+- 建立時省略 `max_goal_rounds` 不設輪數上限，預設也不設 Token 停止門檻。使用者可隨時暫停或停止。`edit` 保留未替換的欄位。`blocked` 須附非空的 `blocked_reason`。自動輪次須達 `blockedAfterConsecutiveRounds` 才能回報受阻，輪數不能證明同一阻礙一直存在。
 - [驗收](src/goal-v3-evidence.mjs)核對原人類要求、已套用的引導、工具與子回合收據、版本及檢查結果。改題才重新劃分範圍。明示跨輪版本未變時，各檔案在原基線回合和本回合均須完整讀取，保存 `baseline` 和 `read` 參照。模型的 `complete` 可省略證據或帶空陣列，必要證據不足時回 `GOAL_TOOL_VERIFICATION_REQUIRED`。
 - 命令 ID 由會話、輸入、回合起點、工具請求、呼叫 ID 和動作推導。相同命令重播不重複寫入，參數衝突回 `GOAL_TOOL_COMMAND_CONFLICT`，過期引用回 `GOAL_TOOL_STALE_REVISION`。建立或恢復須先通過 `canArm()`，無可用介面時回 `GOAL_ACTIVATION_UNAVAILABLE`。保存後若 `arm(request)` 未獲接受，回 `GOAL_TOOL_ACTIVATION_FAILED`，保留已提交命令。
 

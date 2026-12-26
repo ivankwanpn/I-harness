@@ -272,6 +272,75 @@ it.each(['scoped', 'ask-changes', 'delegate', 'full-access'])(
   },
 )
 
+it.each(['scoped', 'ask-all', 'delegate', 'full-access'])(
+  'a policy switch to %s cannot auto-approve an already pending nested call', async policy => {
+    const original = Promise.withResolvers(), entered = Promise.withResolvers()
+    const execute = vi.fn(async () => done)
+    const program = tool('program', async (_, ctx) => {
+      const old = await ctx.invokeNestedTool(call('pending', 'write'))
+      const next = await ctx.invokeNestedTool(call('fresh', 'write'))
+      return { content: JSON.stringify([old, next]) }
+    })
+    const questions = []
+    const { session, records } = await open({
+      nestedToolCalls: true, separateApprovalSignal: true, calls: [call('outer', 'program')],
+      tools: [program, tool('write', execute, { effect: 'write' })],
+      requestApproval(call, ctx, _effect, info, signal) {
+        questions.push([call.id, info.policy, info.reevaluated])
+        if (questions.length === 1) { entered.resolve(signal); return original.promise }
+        // Simulate a host that routes reevaluated calls to a person who declines.
+        return Promise.resolve(info.reevaluated ? 'deny' : 'allow')
+      },
+    })
+    await session.submit('a', 'task', { approval: 'ask-changes' })
+    const oldSignal = await entered.promise
+    await change(session, policy)
+    expect(oldSignal.aborted).toBe(true)
+    original.resolve('allow')
+    expect((await session.settled('a')).status).toBe('completed')
+    expect(questions).toEqual([
+      ['pending', 'ask-changes', false], ['pending', policy, true],
+      ...(policy === 'scoped' ? [] : [['fresh', policy, false]]),
+    ])
+    expect(execute.mock.calls.map(([, ctx]) => ctx.callId)).toEqual(['fresh'])
+    expect(JSON.parse(events(records, 'tool/result')[0].content)).toMatchObject([
+      { errorCode: 'TOOL_APPROVAL_DENIED' }, done,
+    ])
+    expect(events(records, 'tool/approval')).toEqual([])
+    expect(replayTextHistory(records)).toEqual(session.snapshot())
+  },
+)
+
+it('keeps a nested question on human review across successive revocations', async () => {
+  const first = Promise.withResolvers(), again = Promise.withResolvers()
+  const pending = [Promise.withResolvers(), Promise.withResolvers()]
+  const execute = vi.fn(async () => done)
+  const questions = []
+  const { session } = await open({
+    nestedToolCalls: true, calls: [call('outer', 'program')],
+    tools: [
+      tool('program', (_, ctx) => ctx.invokeNestedTool(call('inner', 'write'))),
+      tool('write', execute, { effect: 'write' }),
+    ],
+    requestApproval(_call, ctx, _effect, info) {
+      questions.push([info.policy, info.reevaluated])
+      if (questions.length === 1) { first.resolve(ctx); return pending[0].promise }
+      if (questions.length === 2) { again.resolve(ctx); return pending[1].promise }
+      return Promise.resolve('deny')
+    },
+  })
+  await session.submit('a', 'task', { approval: 'ask-changes' })
+  const original = await first.promise
+  await change(session, 'delegate')
+  const revised = await again.promise
+  await change(session, 'full-access')
+  for (const answer of pending) answer.resolve('allow')
+  expect((await session.settled('a')).status).toBe('completed')
+  expect(original.signal.aborted && revised.signal.aborted).toBe(true)
+  expect(questions).toEqual([['ask-changes', false], ['delegate', true], ['full-access', true]])
+  expect(execute).not.toHaveBeenCalled()
+})
+
 it('ignores a raced allow and a late rejection across repeated switches, and records only the last denial', async () => {
   const first = Promise.withResolvers()
   const second = Promise.withResolvers()

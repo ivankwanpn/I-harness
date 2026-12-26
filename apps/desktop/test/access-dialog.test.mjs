@@ -13,27 +13,30 @@ it.each([
   [
     'zh-Hant',
     /系統帳戶權限.*連網.*讀寫工作區外的檔案/,
-    '執行指令（run_command）和控制電腦（cua_control）仍會逐次詢問',
-    /run_local_command.*可自動執行.*安裝軟體.*變更系統設定/,
-    /提示注入.*遺失或洩露資料/,
+    /改檔.*執行指令.*控制電腦不再逐次詢問/,
+    /沒有沙箱隔離.*安裝軟體.*變更系統設定/,
+    /應用程式.*滑鼠.*鍵盤.*另行授權/,
+    /刪除或外傳資料.*本會話.*重開.*撤回/,
   ],
   [
     'zh-Hans',
-    /系统账户权限.*联网.*读写工作区外的文件/,
-    '执行命令（run_command）和控制电脑（cua_control）仍会逐次询问',
-    /run_local_command.*可自动执行.*安装软件.*更改系统设置/,
-    /提示注入.*数据丢失或泄露/,
+    /系统账户.*联网.*读写工作区外的文件/,
+    /修改文件.*执行命令.*控制电脑.*不再逐次询问/,
+    /没有沙箱隔离.*安装软件.*更改系统设置/,
+    /应用.*鼠标.*键盘.*另行授权/,
+    /删除或外传数据.*本会话.*重新打开.*撤回/,
   ],
   [
     'en',
-    /system account.*go online.*read or write files.*outside the workspace/,
-    'Shell commands (run_command) and computer control (cua_control) still need approval every time',
-    /run_local_command.*install software.*change system settings.*without prompting you/,
-    /Prompt injection.*data loss or exposure/,
+    /system account.*network.*files outside the workspace/i,
+    /edits.*commands.*computer control no longer require approval for each action/i,
+    /outside a sandbox.*install software.*change system settings/i,
+    /apps.*mouse.*keyboard.*separate consent/i,
+    /deleting or sharing data.*this chat.*reopening.*revoke/i,
   ],
 ])(
-  'distinguishes per-call approvals from automatic local commands before expanding details in %s',
-  (language, scope, approvals, local, risk) => {
+  'explains automatic commands, separate device consent and revocation before expanding details in %s',
+  (language, scope, approvals, local, consent, risk) => {
     const { window } = new JSDOM(html)
     const { document } = window
     try {
@@ -44,13 +47,18 @@ it.each([
       }
       runInNewContext(preload, { document, require: () => ({ ipcRenderer }) })
       const dialog = document.querySelector('[role="alertdialog"]')
-      expect(dialog.getAttribute('aria-describedby')).toBe('description warning-text')
-      expect(dialog.textContent).not.toMatch(/無須逐次|无需逐次|without asking each time|without additional prompts/)
-      for (const hidden of dialog.querySelectorAll('[hidden]')) hidden.remove()
+      expect(document.activeElement).toBe(dialog.querySelector('#cancel'))
+      expect(dialog.getAttribute('aria-describedby')).toBe('description control-consent warning-text')
+      expect(dialog.textContent).not.toMatch(/仍會逐次詢問|仍会逐次询问|still need approval every time/)
+      const more = dialog.querySelector('#more')
+      expect(more.hidden).toBe(true)
+      expect(more.textContent).toMatch(/run_command.*run_local_command.*cua_control/)
+      more.remove()
       const description = dialog.querySelector('#description').textContent
       expect(description).toMatch(scope)
-      expect(description).toContain(approvals)
+      expect(description).toMatch(approvals)
       expect(dialog.querySelector('ul').textContent).toMatch(local)
+      expect(dialog.querySelector('#control-consent').textContent).toMatch(consent)
       expect(dialog.querySelector('#warning-text').textContent).toMatch(risk)
     } finally {
       window.close()

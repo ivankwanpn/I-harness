@@ -12,7 +12,7 @@ import { localFailure } from './resource.mjs'
  * @property {string} directoryId
  * @property {string} name
  * @property {string} workspace
- * @property {import('node:fs').BigIntStats} identity
+ * @property {import('@ih-neo/workspace-tools').WorkspaceIdentity} identity
  * @property {import('@ih-neo/git-workspace').ProposalBinding | undefined} binding
  * @property {Awaited<ReturnType<typeof import('@ih-neo/git-workspace').openGitProposal>> | undefined} proposal
  */
@@ -118,7 +118,7 @@ function sourcePath(project, root) {
 
 /** The host supplies the catalog for the same session storage as owner. Only
  * the new journal writer calls capture. Reopening can never add a source. */
-export function projectSources({ owner, directoryId, workspace, lookup, assertWorkspace }) {
+export function projectSources({ owner, directoryId, workspace, lookup, assertWorkspace, fileScope }) {
   const secondary = (row) => row?.id !== owner && row?.directoryId !== directoryId
 
   async function current(projectId) {
@@ -182,8 +182,10 @@ export function projectSources({ owner, directoryId, workspace, lookup, assertWo
           root.membership = membership
         }
         if (!label(root.name)) continue
-        await physical(directory, directoryId)
+        const identity = await physical(directory, directoryId)
+        const scope = await fileScope?.(directory, identity)
         if (proposal) {
+          if (scope?.excludedRoots) continue
           const binding = await captureProposal(directory)
           if (binding) root.proposal = binding
           await physical(directory, directoryId)
@@ -236,8 +238,10 @@ export function projectSources({ owner, directoryId, workspace, lookup, assertWo
       const project = await (catalog ??= current(projectId))
       const directory = sourcePath(project, root)
       let identity = await physical(directory, directoryId)
+      const scope = await fileScope?.(directory, identity)
       let binding, proposal
       if (Object.hasOwn(root, 'proposal')) {
+        if (scope?.excludedRoots) throw unavailable()
         if (!Object.hasOwn(header, 'proposal')) throw unavailable()
         const parent = bindingOf(header.proposal)
         binding = bindingOf(root.proposal)
@@ -248,7 +252,7 @@ export function projectSources({ owner, directoryId, workspace, lookup, assertWo
         if (sourcePath(await current(projectId), root) !== directory) throw unavailable()
         identity = await physical(directory, directoryId)
       }
-      return { id, directoryId, name, workspace: directory, identity, binding, proposal }
+      return { id, directoryId, name, workspace: directory, identity: scope ?? identity, binding, proposal }
     }
     return { roots, open }
   }

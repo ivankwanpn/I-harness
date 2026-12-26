@@ -118,6 +118,10 @@ describe('confined snapshot check operator catalog and captured source', () => {
   it('rejects model-controlled fields in operator entries and pins the runtime/source kinds', async () => {
     const fixture = await gitFixture()
     const base = runtimeOptions(fixture, { runSnapshotCheck: async () => ({ verdict: 'passed' }) })
+    for (const node of ['node', 'D:node', '../bin/node']) {
+      await expect(createConfinedSnapshotCheckRuntime({ ...base, runtime: { ...base.runtime, node } }))
+        .rejects.toThrow(/absolute path/)
+    }
     await expect(createConfinedSnapshotCheckRuntime({ ...base, checks: [{ ...checks[0], argv: ['node', 'evil.mjs'] }] })).rejects.toThrow(/unsupported field "argv"/)
     await expect(createConfinedSnapshotCheckRuntime({ ...base, runtime: { ...base.runtime, sha256: 'abc' } })).rejects.toThrow(/sha256/)
     await expect(createConfinedSnapshotCheckRuntime({ ...base, source: { kind: 'mutable-workspace', revision: fixture.revision } })).rejects.toThrow(/git-committed-revision/)
@@ -190,7 +194,7 @@ describe('confined snapshot check model-facing actor pathway', () => {
     expect(toolMessages).toHaveLength(2)
     expect(JSON.parse(toolMessages[0])).toMatchObject({ kind: CONFINED_SNAPSHOT_CHECK_KIND, checkId: 'confined-fixture', verdict: 'passed', unconfined: false })
     expect(toolMessages[1]).not.toContain(CONFINED_SNAPSHOT_CHECK_KIND)
-    expect(toolMessages[1]).toMatch(/accepts exactly|deny|declined/i)
+    expect(toolMessages[1]).toMatch(/accepts exactly|deny|declined|not approved/i)
 
     const current = await supervisor.inspect()
     const impSpawn = await supervisor.dispatch(ROOT_ACTOR, spawnCommand({ expectedRevision: current.revision, operationId: 'spawn-confined-imp', name: 'imp', role: 'implementer', description: 'No confined tool.', brief: 'Inspect only.' }))

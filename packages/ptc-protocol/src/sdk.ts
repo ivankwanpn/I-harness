@@ -25,13 +25,15 @@ export type PtcGuestSendCall = (request: PtcGuestCallRequest) => Promise<PtcCall
 
 export class PtcToolCallError extends Error {
   readonly code: PtcToolErrorCode | PtcGuestSdkErrorCode | string
+  readonly toolCode?: string
   readonly tool: string
   readonly callId: string | null
 
-  constructor(code: string, message: string, tool: string, callId: string | null) {
+  constructor(code: string, message: string, tool: string, callId: string | null, toolCode?: string) {
     super(message)
     this.name = 'PtcToolCallError'
     this.code = code
+    if (toolCode !== undefined) this.toolCode = toolCode
     this.tool = tool
     this.callId = callId
   }
@@ -89,10 +91,11 @@ const JS_RUNTIME_PREFIX = String.raw`(function () {
   var MAX_SDK_DEPTH = 1024;
 
   class PtcToolCallError extends Error {
-    constructor(code, message, tool, callId) {
+    constructor(code, message, tool, callId, toolCode) {
       super(message);
       this.name = "PtcToolCallError";
       this.code = code;
+      if (typeof toolCode === "string") this.toolCode = toolCode;
       this.tool = tool;
       this.callId = callId;
     }
@@ -230,7 +233,7 @@ function jsTool(name: string): string {
         if (!error || typeof error !== "object" || typeof error.code !== "string" || typeof error.message !== "string" || error.message.length === 0) {
           throw new PtcToolCallError("protocol-error", "error call-result has an invalid error", ${literal}, callId);
         }
-        throw new PtcToolCallError(error.code, error.message, ${literal}, callId);
+        throw new PtcToolCallError(error.code, error.message, ${literal}, callId, error.toolCode);
       }
       throw new PtcToolCallError("protocol-error", "call-result has an unknown status", ${literal}, callId);
     };

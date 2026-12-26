@@ -1145,12 +1145,12 @@ export function evaluateGoal({
   let roundPromptCheck = null
   for (const input of normalizedInputs.filter((item) => item.inputId.startsWith('goal-v3-round:'))) {
     const text = inputs.find((raw) => raw.inputId === input.inputId)?.text ?? ''
-    const match = /Goal round (\d+) of (\d+)/.exec(text)
+    const match = /Goal round (\d+)(?: of (\d+))?/.exec(text)
     if (!match) continue
     roundPromptCheck = {
       inputId: input.inputId,
       round: Number(match[1]),
-      maxRounds: Number(match[2]),
+      maxRounds: match[2] === undefined ? null : Number(match[2]),
       mentionsAutomaticContinuation: /automatic continuation round/.test(text),
       mentionsGetGoal: /get_goal/.test(text),
       mentionsUpdateGoal: /update_goal/.test(text),
@@ -2273,7 +2273,7 @@ async function exerciseGoal({ host, record, observer, options, item, inputId }) 
     }
     if (
       read.goal?.status === 'active' &&
-      read.goal.maxGoalRounds > options.goalMaxRounds &&
+      (read.goal.maxGoalRounds == null || read.goal.maxGoalRounds > options.goalMaxRounds) &&
       !safety.capEditAttempted
     ) {
       safety.capEditAttempted = true
@@ -2305,7 +2305,7 @@ async function exerciseGoal({ host, record, observer, options, item, inputId }) 
     }
     if (
       read.goal?.status === 'active' &&
-      read.goal.maxGoalRounds > options.goalMaxRounds &&
+      (read.goal.maxGoalRounds == null || read.goal.maxGoalRounds > options.goalMaxRounds) &&
       read.goal.roundsStarted >= options.goalMaxRounds &&
       read.goal.openRound === null &&
       !safety.limitPause
@@ -2348,7 +2348,7 @@ async function exerciseGoal({ host, record, observer, options, item, inputId }) 
           observer.state.terminals.some((turn) => turn.inputId === input.inputId),
         )
         const stoppedOrBounded =
-          goal.status !== 'active' || goal.roundsStarted >= goal.maxGoalRounds || read.coordinator?.halted != null
+          goal.status !== 'active' || (goal.maxGoalRounds != null && goal.roundsStarted >= goal.maxGoalRounds) || read.coordinator?.halted != null
         settled = noOpenRound && everyInputTerminal && stoppedOrBounded
       }
     }

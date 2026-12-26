@@ -112,7 +112,7 @@ export const CONTROLLED_OBSERVE_DESCRIPTION =
   'getApp requests access to a new application and may prompt the operator for this session only. ' +
   'Use the returned opaque appHandle and windowId tokens in later calls. ' +
   'getScreenshot requires an appHandle and windowId and sends the authorized window PNG to the model; screen contents may be sensitive. ' +
-  'Observation never clicks, types, activates or restores windows; those actions are offered separately by cua_control with per-call confirmation and operator approval.'
+  'Observation never clicks, types, activates or restores windows. Use cua_control under the active approval policy. Application and system-input consent are checked separately.'
 
 /** Sanitized, display-ready application identity shown before access is asked. */
 export interface ApplicationAccessInfo {

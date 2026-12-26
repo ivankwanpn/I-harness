@@ -72,7 +72,8 @@ it('shows a cua_control action with opaque handles, typed text, warning and once
   expect(text).toContain('改動桌面上的前景應用程式')
   expect(text).toContain('把資料送出')
   expect(text).toContain('不再只是唯讀觀察')
-  expect(text).toContain('完整存取權也仍會詢問')
+  expect(text).toContain('應用程式、滑鼠和鍵盤仍須另行授權')
+  expect(text).not.toContain('完整存取權也仍會詢問')
   expect(text).toContain('只限本次操作')
   // Even if a caller marks the item repeatable, control never offers an always option.
   expect(text).not.toContain('展開可允許此會話')

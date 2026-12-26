@@ -508,8 +508,8 @@ export function timelineRows(records, steering = [], historical = false, pending
     }
     if (f.type === 'turn/approval-policy') {
       const name = {
-        'ask-all': '要求核准',
-        'ask-changes': '寫入或執行前詢問',
+        'ask-all': '逐次核准',
+        'ask-changes': '要求核准',
         scoped: '依已授權範圍執行',
         delegate: '代我核准',
         'full-access': '完整存取權',
@@ -551,7 +551,8 @@ export function timelineRows(records, steering = [], historical = false, pending
       Object.assign(row, {
         kind: 'other',
         label: '核準',
-        title: '已拒絕 · ' + toolLabel(row.name),
+        title: (approvalOrigin === 'delegate' ? '代審未核准' :
+          approvalOrigin === 'host' ? '操作未獲授權' : '已拒絕') + ' · ' + toolLabel(row.name),
         detail: row.args === undefined ? 'TOOL_APPROVAL_DENIED' : JSON.stringify(row.args, null, 2),
       })
     }
@@ -616,10 +617,12 @@ export function timelineRows(records, steering = [], historical = false, pending
       }
       if (outputRef) row.outputLink = { ref: outputRef, inputId: f.inputId, revision }
       if (f.errorCode === 'TOOL_APPROVAL_DENIED' || f.errorCode === 'TOOL_APPROVAL_UNAVAILABLE') {
+        const reason = f.errorCode === 'TOOL_APPROVAL_UNAVAILABLE' ? '無法取得核準' : '已拒絕'
         Object.assign(row, {
           kind: 'other',
           label: '核準',
-          title: (f.errorCode === 'TOOL_APPROVAL_DENIED' ? '已拒絕' : '無法取得核準') + ' · ' + toolLabel(row.name),
+          title: row.kind === 'other' && row.label === '核準' && row.title
+            ? row.title : reason + ' · ' + toolLabel(row.name),
           detail: [row.args === undefined ? undefined : JSON.stringify(row.args, null, 2), f.errorCode]
             .filter(Boolean)
             .join('\n'),

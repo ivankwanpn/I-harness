@@ -150,7 +150,9 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       )
     let host = await createDesktopHost(cfg, emit)
     const req = (op, p = {}) => host.request(op, { sessionId: 'main', ...p })
-    const submit = (inputId) => req('submit', { inputId, text: inputId, approval: 'ask-changes' })
+    const submit = (inputId) => req('submit', {
+      inputId, text: inputId === 'stop' ? 'Propose a change I can cancel.' : inputId, approval: 'ask-changes',
+    })
     try {
       await req('open')
       await submit('refuse')
@@ -172,6 +174,13 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       const receipt = await req('approval/decide', refuse)
       expect(await req('approval/decide', refuse)).toEqual(receipt)
       await end('refuse')
+      expect((await req('review')).files).toEqual([])
+      // A literal stop/status request must not let an unsolicited write reach approval.
+      await req('submit', { inputId: 'hold', text: '先不要動代碼', approval: 'ask-changes' })
+      await end('hold')
+      expect(messages.some(e => e.type === 'approval/pending' && e.item?.inputId === 'hold')).toBe(false)
+      expect(messages.some(e => e.record?.fact.inputId === 'hold' &&
+        e.record.fact.type === 'tool/result' && e.record.fact.errorCode === 'TOOL_EFFECT_UNRESOLVED')).toBe(true)
       expect((await req('review')).files).toEqual([])
       name = 'stopped.txt'
       await submit('stop')

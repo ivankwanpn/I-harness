@@ -23,6 +23,8 @@ export function computerStep(tool, args, value) {
 }
 
 function finishedState(fact) {
+  if (fact.outcomeUnknown) return 'unknown'
+  if (fact.errorCode === 'TOOL_EFFECT_UNRESOLVED' || fact.errorCode === 'TOOL_CANCELLED_BEFORE_DISPATCH') return 'disabled'
   if (!fact.errorCode) return 'success'
   if (fact.errorCode.includes('DENIED')) return 'denied'
   if (fact.errorCode.includes('CANCEL')) return 'cancelled'

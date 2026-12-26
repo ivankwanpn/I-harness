@@ -157,16 +157,16 @@ test.each(['read', 'control', 'system-input'])('localizes live %s consent withou
     ? ['Allow for this session', 'Deny', 'Cancel']
     : ['Allow for this session', 'Always allow this app', 'Deny', 'Always deny this app', 'Cancel'])
   if (system) {
-    expect(copy()).toContain('quiet wait')
+    expect(copy()).toContain('waits until you stop using the mouse and keyboard')
     expect(copy()).toContain('cannot be saved permanently')
   } else {
     expect(dialog.querySelector('h3').textContent).toBe(`Allow the model to ${mode === 'control' ? 'read and control' : 'read'} “${name}”?`)
     expect(dialog.querySelector('dd code').textContent).toBe(path)
     expect(copy()).toContain('send screenshots to the model. Screenshots may contain sensitive information.')
     expect(copy()).toContain('takes precedence over any approval')
-    expect(copy()).toContain(mode === 'control' ? 'separate “System input” permission' : 'cannot click, type')
+    expect(copy()).toContain(mode === 'control' ? 'separate system input consent' : 'cannot click, type')
   }
-  if (mode !== 'read') expect(copy()).toContain('confirm each action')
+  if (mode !== 'read') expect(copy()).not.toContain('confirm each action')
   await act(async () => ui.setLanguage('zh-Hans'))
   expect(dialog.getAttribute('aria-label')).toBe('电脑使用权限审批')
   expect(copy()).not.toMatch(/[電腦會權讀圖檔傳鍵應執無儲許認]/u)
@@ -175,7 +175,7 @@ test.each(['read', 'control', 'system-input'])('localizes live %s consent withou
     : ['仅本次会话允许', '始终允许此应用', '拒绝', '始终拒绝此应用', '取消'])
   if (system) {
     expect(copy()).toContain('控制鼠标和键盘')
-    expect(copy()).toContain('单独确认')
+    expect(copy()).toContain('停止使用鼠标和键盘')
   } else {
     expect(dialog.querySelector('h3').textContent).toBe(`允许模型${mode === 'control' ? '读取并控制' : '读取'}“${name}”吗？`)
     expect(dialog.querySelector('dd code').textContent).toBe(path)

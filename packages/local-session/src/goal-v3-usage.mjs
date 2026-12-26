@@ -146,13 +146,44 @@ export function withGoalV3Receipts(ledger, store, inputFor) {
   }
 }
 
-export async function readGoalV3TurnUsage(meter, ledger, sessionId, inputId) {
+async function turnEvidence(meter, ledger, sessionId, inputId) {
   const turn = (await meter.read()).get(inputId)
   const rows = []
   await ledger.visit(receipt => {
     if (receipt.purpose === 'turn' && receipt.inputId === inputId && receipt.sessionId === sessionId)
       rows.push(receipt)
   })
+  return { turn, rows }
+}
+
+export async function readGoalV3TurnUsage(meter, ledger, sessionId, inputId) {
+  return measureTurn(await turnEvidence(meter, ledger, sessionId, inputId))
+}
+
+// The open turn has reservations, but no charge until it settles. Read the
+// entire turn once per check, including earlier tool steps and failed calls.
+// A sealed transport prefix may be missing only its own terminal receipt.
+export async function allowGoalV3Retry(meter, ledger, view, request) {
+  if (view.goal.budgetTokens === null) return true
+  const prior = view.usage
+  if (prior?.pending !== 1 || prior.conflicts || prior.budget.exhausted) return false
+  const evidence = await turnEvidence(meter, ledger, view.sessionId, request.inputId)
+  const { turn, rows } = evidence
+  if (!turn?.attempts.size || turn.usage || turn.conflict) return false
+  const transport = request.outcome === 'retry-pending'
+  if (transport) {
+    if (!rows.some(row => isDeepStrictEqual(row, request))) return false
+  } else {
+    const original = usageId({ ...request, contextRetry: undefined })
+    if (!rows.some(row => usageId(row) === original && row.outcome === 'failed')) return false
+  }
+  const total = measureTurn(evidence)
+  return !total.conflict && !total.partialAttempts && total.missing === (transport ? 1 : 0) &&
+    total.attempts === turn.attempts.size - turn.released.size &&
+    total.knownTokens !== null && total.knownTokens < prior.budget.remainingTokens
+}
+
+function measureTurn({ turn, rows }) {
   if (!turn && !rows.length) return null
   const expected = new Map()
   const pending = new Map()

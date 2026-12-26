@@ -317,7 +317,7 @@ describe('confined snapshot shell command model-facing actor pathway', () => {
       expect(receipt.policyDigest).toBe(approvals[0].request.policyDigest)
     }
     expect(toolMessages[2]).not.toContain(CONFINED_SNAPSHOT_COMMAND_KIND)
-    expect(toolMessages[2]).toMatch(/accepts exactly|declined|denied/i)
+    expect(toolMessages[2]).toMatch(/accepts exactly|declined|denied|not approved/i)
 
     const current = await supervisor.inspect()
     const impSpawn = await supervisor.dispatch(ROOT_ACTOR, spawnCommand({ expectedRevision: current.revision, operationId: 'spawn-confined-shell-imp', name: 'imp', role: 'implementer', description: 'No confined shell tool.', brief: 'Inspect only.' }))

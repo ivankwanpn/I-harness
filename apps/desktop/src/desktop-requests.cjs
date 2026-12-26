@@ -225,6 +225,7 @@ const desktopRequestKinds = Object.freeze([
 const homeRequestKinds = Object.freeze([
   'bootstrap',
   'window/state',
+  'window/copy-text',
   'window/background',
   'window/control',
   'window/language',

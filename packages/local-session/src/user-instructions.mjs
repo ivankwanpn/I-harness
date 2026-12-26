@@ -8,7 +8,7 @@ import { guidanceSource } from './project-instructions.mjs'
 // parent directory, or tool argument can select additional user files.
 const displayPath = '$IH_NEO_HOME/AGENTS.md'
 const scope = '<global>'
-export function userInstructions(home, workspace) {
+export function userInstructions(home, workspace, workspaceIdentity) {
   // The host has already resolved the workspace. Normalize the configured
   // directory too, including when both were reached through a directory link.
   async function location() {
@@ -48,7 +48,7 @@ export function userInstructions(home, workspace) {
     for (const file of chain.files) {
       signal.throwIfAborted()
       if (!(await reserved(file.path, nestedFile))) continue
-      const identity = await lstat(workspace, { bigint: true })
+      const identity = workspaceIdentity ?? await lstat(workspace, { bigint: true })
       const source = await guidanceSource(workspace, identity, undefined, limit)(signal)
       const targets = chain.directories.map((path) => ({ path, directory: true }))
       return discoverGuides(projectSource(source, nestedFile), targets, { signal, maxBytes: limit })

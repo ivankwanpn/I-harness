@@ -322,6 +322,7 @@ it('previews the inverse before submitting one pinned restore and refreshes the 
   expect(wrap.closest('.neo-review-lines').dataset.wrap).toBe('false')
   await act(async () => action('預覽復原').click())
   expect(bridge.request).toHaveBeenLastCalledWith('turn/restore-preview', restorePath)
+  expect(document.querySelector('[role="dialog"]').textContent).toContain('命令和外部程式造成的變更不在復原範圍內')
   expect(document.querySelector('[role="dialog"] pre').textContent).toBe(preview.diff)
   expect(action('確認移除新檔')).toBeUndefined()
   await act(async () => {
@@ -332,8 +333,36 @@ it('previews the inverse before submitting one pinned restore and refreshes the 
   expect(bridge.request.mock.calls.filter(([kind]) => kind === 'turn/restore-file'))
     .toEqual([['turn/restore-file', { ...restorePath, digest: preview.digest }]])
   expect(document.querySelector('main').textContent).toContain('已復原 · 歷史差異')
+  expect(document.querySelector('[role="dialog"] [role="status"]').textContent).toContain('已復原預覽中的編輯')
   expect(action('預覽復原')).toBeUndefined()
   expect(document.querySelector('.neo-reviewed-diff pre').textContent).toBe('- a\n+ x')
+})
+
+it('keeps the recorded diff visible but withholds undo for an unconfirmed write to that file', async () => {
+  bridge.request.mockImplementation(async (_, p) => p.path
+    ? { path: p.path, version: summary.version, diff: '- a\n+ x' }
+    : { ...summary, hasUnconfirmedWrites: true, files: [{ ...summary.files[0], unconfirmedWrite: true }] })
+  await render(editView(), <TurnReviewPanel tab={tab} />)
+  expect(document.querySelector('.neo-reviewed-diff').textContent).toContain('這個檔案有未確認的寫入')
+  expect(document.querySelector('.neo-reviewed-diff pre').textContent).toBe('- a\n+ x')
+  expect(action('預覽復原')).toBeUndefined()
+})
+
+it('does not label the whole turn restored if an unconfirmed write has no successful diff', async () => {
+  bridge.request.mockResolvedValue({
+    ...summary, hasUnconfirmedWrites: true, files: [{ ...summary.files[0], restore: 'restored' }],
+  })
+  const view = editView()
+  await render(view, <RecentDirectoryEdits view={view} />)
+  expect(document.querySelector('.neo-recent-edits').textContent).toContain('部分已復原')
+})
+
+it('previews the removal of an empty file without inventing a diff', async () => {
+  restoreBridge({ ...preview, action: 'remove', currentBytes: 0, diff: '' })
+  await render(editView(), <TurnReviewPanel tab={tab} />)
+  await act(async () => action('預覽復原').click())
+  expect(document.querySelector('[role="dialog"]').textContent).toContain('這是空檔案。')
+  expect(action('確認移除新檔').disabled).toBe(false)
 })
 
 it('explains removal of a newly created file, disables the action while busy and drops it on view change', async () => {
@@ -350,7 +379,10 @@ it('explains removal of a newly created file, disables the action while busy and
   expect(bridge.request.mock.calls.some(([kind]) => kind === 'turn/restore-file')).toBe(false)
 })
 
-it.each([{ ...preview, truncated: true }, { ...preview, path: 'b' }, { ...preview, digest: '' }])(
+it.each([
+  { ...preview, truncated: true }, { ...preview, path: 'b' }, { ...preview, digest: '' },
+  { ...preview, diff: '' }, { ...preview, action: 'remove', currentBytes: 1, diff: '' },
+])(
   'keeps the file unchanged when the preview is incomplete or mismatched',
   async (invalid) => {
     restoreBridge(invalid)

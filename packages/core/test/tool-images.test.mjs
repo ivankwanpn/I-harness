@@ -334,7 +334,7 @@ it('never attaches images to provider refusals such as unavailable or denied cal
     await session.submit('first', 'change it', { approval: 'ask-all' })
     expect((await session.settled('first')).status).toBe('completed')
     const result = j.data.find((record) => record.fact.type === 'tool/result')
-    expect(result.fact).toMatchObject({ errorCode: 'TOOL_APPROVAL_DENIED', content: 'The user declined this tool call.' })
+    expect(result.fact).toMatchObject({ errorCode: 'TOOL_APPROVAL_DENIED', content: 'This tool call was not approved.' })
     expect(result.fact).not.toHaveProperty('images')
     expect(denied.execute).not.toHaveBeenCalled()
   } finally {

@@ -80,7 +80,7 @@ async function search(source, q, job) {
     ? await (await openGitProposal(workspace, source.binding)).contentSource(signal, q.revision)
     : source.initial
       ? await initialProposalContents(workspace, signal)
-      : await workspaceSearchSource(workspace, { dev, ino }, trackedAndUnignoredFiles, signal)
+      : await workspaceSearchSource(workspace, workerData, trackedAndUnignoredFiles, signal)
   if (q.revision && port.revision !== q.revision) throw fail('STALE_PROPOSAL', '檢索所選的提交已變更。')
   const prefix = q.directory ? q.directory + '/' : ''
   const paths = [...port.files].filter((p) => p.startsWith(prefix))

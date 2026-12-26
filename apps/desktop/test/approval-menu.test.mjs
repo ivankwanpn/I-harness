@@ -32,7 +32,7 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
             args: { revision: file.revision, input: patch, versions: { 'rate.mjs': file.version } },
           }
         }
-        const declined = result.content.includes('declined')
+        const declined = result.content.includes('TOOL_APPROVAL_DENIED')
         decisions.push(declined ? 'deny' : 'allow')
         if (!declined) expect(JSON.parse(result.content).changes).toHaveLength(4)
         return { text: declined ? 'Fixture declined.' : 'Fixture accepted.' }

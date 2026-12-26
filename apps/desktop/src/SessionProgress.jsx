@@ -11,7 +11,7 @@ import { uiText } from './ui-language.mjs'
 
 const states = {
   success: '已完成', running: '執行中', failed: '失敗', cancelled: '已取消',
-  unknown: '結果待確認', denied: '已拒絕', disabled: '未執行', 'timed-out': '等待逾時',
+  unknown: '未取得結果', denied: '已拒絕', disabled: '未執行', 'timed-out': '等待逾時',
 }
 
 export function SessionProgress({
@@ -66,7 +66,7 @@ export function SessionProgress({
                   onClick={() => { progress?.close?.(); openOutput(row.output) }}>
                   <Icon size={14} aria-hidden="true" />
                   <span dir="auto">{title}{row.action && <span> · {row.action}</span>}</span>
-                  <small data-state={row.state}>{uiText(states[row.state] ?? '結果待確認')}</small>
+                  <small data-state={row.state}>{uiText(states[row.state] ?? '未取得結果')}</small>
                 </button>
               )
             })}

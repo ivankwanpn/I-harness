@@ -1,15 +1,18 @@
-import { constants, type BigIntStats } from 'node:fs'
+import { constants } from 'node:fs'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { SessionTool, ToolContext } from '@ih-neo/contracts'
 import { runWithToolRetry } from '@ih-neo/tool-retry'
 import { workingFileNames } from './file-search.ts'
-import { changeWorkspaceFile, identity, nativeCode, version, type WorkspaceWritePhase } from './workspace-file.ts'
+import {
+  changeWorkspaceFile, excludedPath, identity, nativeCode, version,
+  type WorkspaceIdentity, type WorkspaceWritePhase,
+} from './workspace-file.ts'
 import type { ContentSink } from './content-search.ts'
 export { searchContent, searchTextTool, searchTextDefinition } from './content-search.ts'
 export { workingFileNames, indexFileNames, searchFileIndex, findFilesTool, findFilesDefinition } from './file-search.ts'
 export { indexSourceText } from './source-text.ts'
-export { prepareWorkspaceRestore, publishWorkspaceFile, workspaceConflictDiff, type WorkspaceEditStep } from './workspace-file.ts'
+export { prepareWorkspaceRestore, publishWorkspaceFile, workspaceConflictDiff, type WorkspaceEditStep, type WorkspaceIdentity } from './workspace-file.ts'
 export type { SourceRange, SourceTextIndex } from './source-text.ts'
 
 const MAX_PAGE = 64 * 1024
@@ -68,7 +71,7 @@ async function readPage(
   return text
 }
 
-async function workspaceAccess(workspace: string, original?: Pick<BigIntStats, 'dev' | 'ino'>) {
+async function workspaceAccess(workspace: string, original?: WorkspaceIdentity) {
   const root = await realpath(workspace),
     rootStat = await stat(root, { bigint: true })
   if (!rootStat.isDirectory()) throw Error('Workspace is not a directory')
@@ -96,10 +99,13 @@ async function workspaceAccess(workspace: string, original?: Pick<BigIntStats, '
     )
       throw denied()
     const named = path.resolve(root, requested)
-    if (!inside(root, named)) throw denied()
+    if (!inside(root, named) || excludedPath(original, named)) throw denied()
     const target = await realpath(named)
-    if (!inside(root, target) || (physical && path.relative(named, target) !== '')) throw denied()
+    if (!inside(root, target) || excludedPath(original, target) ||
+        (physical && path.relative(named, target) !== '')) throw denied()
     const seen = await stat(target, { bigint: true })
+    // realpath cannot distinguish a hard link from a second name in a private tree.
+    if (original?.excludedRoots?.length && seen.nlink !== 1n) throw denied()
     if (!seen.isFile()) throw new ReadRefusal('NOT_A_FILE', 'Select a regular text file.')
     if (seen.size > BigInt(Number.MAX_SAFE_INTEGER))
       throw new ReadRefusal('FILE_TOO_LARGE', 'The file exceeds the supported range.')
@@ -192,7 +198,7 @@ async function workspaceAccess(workspace: string, original?: Pick<BigIntStats, '
 
 export async function workspaceFileReader(
   workspace: string,
-  original?: Pick<BigIntStats, 'dev' | 'ino'>,
+  original?: WorkspaceIdentity,
   { physical = false } = {},
 ) {
   const withFile = await workspaceAccess(workspace, original)
@@ -234,7 +240,7 @@ export async function workspaceFileReader(
 
 export async function workspaceSearchSource(
   workspace: string,
-  original: Pick<BigIntStats, 'dev' | 'ino'>,
+  original: WorkspaceIdentity,
   gitNames: Parameters<typeof workingFileNames>[1],
   signal: AbortSignal,
 ) {
@@ -311,7 +317,7 @@ export const workspaceReadFileDefinition = Object.freeze({
 
 export async function workspaceReadTool(
   workspace: string,
-  original?: Pick<BigIntStats, 'dev' | 'ino'>,
+  original?: WorkspaceIdentity,
 ): Promise<SessionTool> {
   const read = await workspaceFileReader(workspace, original)
   return {
@@ -350,12 +356,12 @@ export async function workspaceReadTool(
 
 export function workspaceEditTools(
   workspace: string,
-  original: Pick<BigIntStats, 'dev' | 'ino'>,
+  original: WorkspaceIdentity,
   reviewedFile?: (path: string, version: string, ctx: ToolContext) => { content: string; totalBytes: number } | undefined,
   authorizeWrite?: (ctx: ToolContext, phase: WorkspaceWritePhase, path: string) => boolean | Promise<boolean>,
 ): SessionTool[] {
   const root = path.resolve(workspace),
-    bound = { dev: original.dev, ino: original.ino }
+    bound = { dev: original.dev, ino: original.ino, excludedRoots: original.excludedRoots?.slice() }
   function tool(
     name: string,
     description: string,

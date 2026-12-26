@@ -13,6 +13,15 @@ import { buildDesktop } from '../scripts/build.mjs'
 const code = '  const result = "中文 🧪"  \r\n\t// e\u0301\r\n\r\n'
 const reply = '原文\n\n~~~js\r\n' + code + '~~~\n\n結尾  \n'
 
+it('allows the same native text copy for a login URL on Home, without enabling workspace tools', () => {
+  const { desktopRequestKinds, homeRequestKinds } = createRequire(import.meta.url)('../src/desktop-requests.cjs')
+  expect(homeRequestKinds.filter(kind => kind === 'window/copy-text')).toHaveLength(1)
+  // Native main handles it before the workspace-worker allowlist.
+  expect(desktopRequestKinds).not.toContain('window/copy-text')
+  expect(homeRequestKinds).not.toContain('submit')
+  expect(homeRequestKinds).not.toContain('approval/native-full')
+})
+
 it('exposes only text writes and propagates the main process clipboard result', async () => {
   const invoke = vi.fn()
     .mockResolvedValueOnce({ ok: true })

@@ -225,14 +225,14 @@ async function exercise(win) {
     return g?.status === 'complete' && g.roundsClosed === 1 && !(await strip())
   })
   const completed = await goal()
-  assert.equal(completed.goal.maxGoalRounds, 256)
+  assert.equal(completed.goal.maxGoalRounds, null)
   assert.equal(completed.goal.budgetTokens, null)
   assert.equal(completed.goal.completion.actor, 'model')
   await capture('complete')
   await write(composer, '/goal')
   await click('[data-action="composer-primary"][type="submit"]')
   await wait('completed Goal keyboard focus', () => ui(() =>
-    document.activeElement?.closest('.neo-goal-details')?.textContent.includes('已啟動 1 輪，上限 256 輪')))
+    document.activeElement?.closest('.neo-goal-details')?.querySelector('.neo-goal-v3-progress')?.textContent === '已啟動 1 輪'))
   assert.deepEqual((await checkControls()).actions,['關閉','建立新目標'])
   await capture('completed-status')
   win.webContents.sendInputEvent({ type:'keyDown', keyCode:'Escape' })
@@ -294,7 +294,7 @@ async function run() {
         ordinaryRequests++
         return { text: '可以開始核對。' }
       }
-      if (!result) round = Number(/Goal round (\d+) of/.exec(body.messages.at(-1).content)?.[1])
+      if (!result) round = Number(/^Goal round (\d+)\b/.exec(body.messages.at(-1).content)?.[1])
       if (!result) resuming = body.messages.at(-1).content.includes(resumeSubject)
       if (resuming) {
         resumeRequests.push(round)

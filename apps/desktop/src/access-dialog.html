@@ -49,9 +49,10 @@
         color: var(--text);
       }
       section {
-        width: min(520px, calc(100% - 36px));
+        width: min(500px, calc(100% - 32px));
         padding: 20px;
-        border-radius: 21px;
+        border: 1px solid var(--line);
+        border-radius: 18px;
         background: var(--panel);
         max-height: calc(100vh - 32px);
         box-shadow: 0 12px 50px rgb(0 0 0 / 24%);
@@ -67,6 +68,9 @@
         line-height: 1.45;
         font-weight: 650;
       }
+      h1 svg {
+        color: var(--warn);
+      }
       svg {
         display: block;
         flex: none;
@@ -76,6 +80,9 @@
       p {
         margin: 12px 0 0;
         color: var(--muted);
+      }
+      #description {
+        color: var(--text);
       }
       section > div {
         min-height: 0;
@@ -103,6 +110,9 @@
       li svg {
         width: 23px;
         height: 23px;
+      }
+      li > div {
+        min-width: 0;
       }
       strong {
         font-size: 13.5px;
@@ -143,13 +153,14 @@
       }
       footer {
         display: flex;
+        flex-wrap: wrap;
         justify-content: flex-end;
         gap: 12px;
         padding-top: 14px;
       }
       footer button {
-        border-radius: 100px;
-        padding: 8px 20px;
+        border-radius: 10px;
+        padding: 8px 16px;
         font-weight: 550;
         font-size: 13.5px;
         background: var(--surface);
@@ -170,6 +181,20 @@
       #confirm svg {
         width: 15px;
         height: 15px;
+      }
+      @media (max-width: 400px) {
+        section {
+          padding: 14px;
+        }
+        h1 {
+          font-size: 17px;
+        }
+        footer {
+          gap: 8px;
+        }
+        footer button {
+          padding-inline: 12px;
+        }
       }
       @media (max-height: 520px) {
         section {
@@ -212,14 +237,14 @@
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="heading"
-      aria-describedby="description warning-text"
+      aria-describedby="description control-consent warning-text"
     >
       <h1 id="heading">
-        <svg aria-hidden="true"><use href="#warning" /></svg><span data-label>要開啟完整存取權限嗎？</span>
+        <svg aria-hidden="true"><use href="#warning" /></svg><span data-label>啟用完整存取權？</span>
       </h1>
       <div id="body">
         <p id="description" data-label>
-          I-Harness 可用你的系統帳戶權限直接連網、讀寫工作區外的檔案。執行指令（run_command）和控制電腦（cua_control）仍會逐次詢問。
+          I-Harness 可用你的系統帳戶權限直接連網、讀寫工作區外的檔案。改檔、執行指令和控制電腦不再逐次詢問。
         </p>
         <ul>
           <li>
@@ -246,29 +271,31 @@
             </svg>
             <div>
               <strong data-label>終端機指令</strong>
-              <small data-label>本機指令（run_local_command）可自動執行，包括安裝軟體或變更系統設定</small>
+              <small data-label>指令沒有沙箱隔離，可安裝軟體或變更系統設定</small>
             </div>
           </li>
           <li>
-            <svg viewBox="0 0 24 24" aria-hidden="true" stroke="#5cc8f4" stroke-width="2" fill="none">
-              <circle cx="12" cy="12" r="9.5" />
-              <ellipse cx="12" cy="12" rx="4.1" ry="9.5" />
-              <path d="M2.5 12h19" />
+            <svg viewBox="0 0 24 24" aria-hidden="true" stroke="var(--blue)" stroke-width="1.8" fill="none" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="3" />
+              <path d="M12 17v4m-5 0h10M9 7l6 3-3 1-1 3z" />
             </svg>
             <div>
-              <strong data-label>網際網路和外部服務</strong
-              ><small data-label>存取網站、下載資料或將資料傳送到外部服務</small>
+              <strong data-label>電腦控制</strong>
+              <small id="control-consent" data-label>應用程式、滑鼠和鍵盤仍須另行授權。</small>
             </div>
           </li>
         </ul>
         <p>
-          <span id="warning-text" data-label>提示注入可能導致遺失或洩露資料。重開後僅此對話保留授權，切換模式即可撤回。</span
+          <span id="warning-text" data-label>不受信任的內容可能誘使模型刪除或外傳資料。此授權只限本會話，重開後仍可能生效。切換核准模式即可撤回。</span
           ><button type="button" id="learn" aria-controls="more" aria-expanded="false" data-label>
             了解更多
           </button>
         </p>
         <div id="more" hidden>
           <p><span data-label>起始資料夾</span> · <bdi id="folder"></bdi></p>
+          <p data-label>
+            一般指令（run_command）與本機指令（run_local_command）都能自動執行，電腦控制（cua_control）也不會逐次詢問。
+          </p>
           <p data-label>
             授權僅適用於這個工作區的這段對話。確認後會重新判斷待核准的操作，指令與角色分工可能產生費用。
           </p>
@@ -280,7 +307,7 @@
       <footer>
         <button type="button" id="cancel" data-label>取消</button>
         <button type="button" id="confirm">
-          <svg aria-hidden="true"><use href="#warning" /></svg><span data-label>確認</span>
+          <svg aria-hidden="true"><use href="#warning" /></svg><span data-label>啟用完整存取權</span>
         </button>
       </footer>
     </section>

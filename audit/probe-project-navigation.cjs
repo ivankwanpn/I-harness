@@ -271,21 +271,28 @@ async function verifyPendingNavigation(win, peer) {
     'answered once',
   )
   assert.equal(peer.calls.length, calls + 1)
-  await click(win, '.session-composer .composer-approval-trigger')
-  await click(win, '.composer-approval-menu [aria-label=要求核准]')
+  // The two read-only CLI sessions share an ID. Seed a restrictive legacy
+  // preference only for A in the QA profile so a read still needs approval.
+  assert.equal(path.relative(path.join(path.dirname(resultFile), 'desktop'), app.getPath('userData')), '')
+  const scope = await folderIdFor(win, 'folder-a')
+  assert.equal(await ui(win, "window.neo.request('bootstrap').then(info => info.sessionScope)"), scope)
+  const key = JSON.stringify(['neo-workspace', scope, 'approval', 'reference'])
+  await ui(win, `(() => {
+    const key = ${JSON.stringify(key)}
+    const newValue = JSON.stringify({ policy: 'ask-all', at: Date.now() })
+    localStorage.setItem(key, newValue)
+    window.dispatchEvent(new StorageEvent('storage', {key, newValue}))
+  })()`)
   await until(
-    () =>
-      ui(
-        win,
-        "document.querySelector('.session-composer .composer-approval-trigger')?.textContent.includes('要求核准')",
-      ),
-    'chose ask-all',
+    () => ui(win, "document.querySelector('.composer-approval-trigger:enabled')?.ariaLabel.includes('讀取專案時也會詢問')"),
+    'restored ask-all for the first folder only',
   )
   await turn('驗收待審提示')
   await until(() => ui(win, elementVisible('.neo-approval-request')), 'approval pending in A')
   const awaiting = peer.calls.length
   await selectConversation(win, 'folder-b')
   await openSidebar(win)
+  assert.equal(await ui(win, "document.querySelector('.composer-approval-trigger')?.ariaLabel.includes('讀取專案時也會詢問')"), false)
   await until(
     () => ui(win, elementVisible('.neo-nav-sessions [aria-label=待核準]')),
     'A still awaiting approval',
@@ -295,9 +302,16 @@ async function verifyPendingNavigation(win, peer) {
   assert.equal(peer.calls.length, awaiting)
   await click(win, '.neo-approval-request button', '拒絕')
   await until(
-    () => ui(win, "document.querySelector('.timeline')?.textContent.includes('待審驗收完成')"),
+    () => ui(win, "document.querySelector('.timeline')?.textContent.includes('待審驗收完成') && !!document.querySelector('.session-composer button[aria-label=送出訊息]')"),
     'denied once',
   )
+  await click(win, '.session-composer .composer-approval-trigger')
+  await click(win, '.composer-approval-menu [role=menuitemradio][aria-label=要求核准]')
+  await until(
+    () => ui(win, "document.querySelector('.composer-approval-trigger:enabled')?.textContent === '要求核准'"),
+    'explicitly replaced ask-all with ask-changes',
+  )
+  assert.equal(await ui(win, `JSON.parse(localStorage.getItem(${JSON.stringify(key)})).policy`), 'ask-changes')
   const count = peer.calls.length
   assert.equal(count, awaiting + 1)
   await selectConversation(win, 'folder-b')
@@ -867,6 +881,7 @@ import('./local-model-server.mjs')
         }
         if (prompt.includes('驗收待審提示')) {
           if (!result) return { tool: 'read_file', id: 'request', args: { path: 'README.md' } }
+          assert.match(result.content, /TOOL_APPROVAL_DENIED/)
           return { text: '待審驗收完成' }
         }
         return { text: 'navigation-stream-marker' }

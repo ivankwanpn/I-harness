@@ -77,7 +77,12 @@ export interface ToolContext {
    */
   readonly invokeNestedTool?: (
     call: ToolCall,
-    options?: { readonly signal?: AbortSignal },
+    options?: {
+      readonly signal?: AbortSignal
+      /** The host may distinguish admission from actual target invocation. An
+       * older invoker can omit both notifications, which proves neither state. */
+      readonly onDispatch?: (phase: 'pending' | 'started') => void
+    },
   ) => Promise<ToolOutput>
 }
 

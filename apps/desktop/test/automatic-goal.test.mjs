@@ -530,7 +530,7 @@ it.skipIf(!runtime)(
   25000,
 )
 it.skipIf(!runtime)(
-  'delegated goal metadata stays local while the selected file and ask-all reporting keep their human gates',
+  'delegated goal reads need neither a card nor a second model, while legacy ask-all retains its human gate',
   async () => {
     const f = await setup((p) => {
       if (!p.result) return { tool: 'read_goal_evidence', id: 'facts', args: {} }
@@ -538,24 +538,16 @@ it.skipIf(!runtime)(
         return { tool: 'tool_search', id: 'catalog', args: { names: ['ask_user_questions'] } }
       if (p.result.id === 'catalog') return { tool: 'read_file', id: 'date', args: { path: 'calendar.txt' } }
       if (p.result.id === 'date')
-        return report({ status: 'blocked', reason: 'The operator declined the file read.' })
+        return report({ status: 'blocked', reason: 'The next month is missing.' })
       return { text: 'Waiting for the operator.' }
     })
     try {
       const g = await f.create()
       await f.start(g, { approval: 'delegate' })
-      await vi.waitFor(
-        () =>
-          expect(
-            f.events.find((e) => e.type === 'approval/pending' && e.item?.tool === 'read_file'),
-          ).toBeTruthy(),
-        { timeout: 8000 },
-      )
-      const card = f.events.find((e) => e.type === 'approval/pending' && e.item?.tool === 'read_file').item
-      await f.rpc('approval/decide', { token: card.token, decision: 'deny' })
       await f.poll('blocked')
+      expect(f.packets.find(p => p.result?.id === 'date')?.result.content).toContain('The April books close on day 30.')
       const cards = f.events.filter((e) => e.type === 'approval/pending' && e.item).map((e) => e.item.tool)
-      expect(cards).toEqual(['read_file'])
+      expect(cards).toEqual([])
       expect(f.packets.filter((p) => p.judge)).toHaveLength(0)
     } finally {
       await f.close()

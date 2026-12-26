@@ -4,34 +4,46 @@ import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } f
 import { ChangePreview, fileAction, TodoPreview, UnavailablePreview } from './ApprovalPreview.jsx'
 import { RenameWarnings } from './RenameWarnings.jsx'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, FileText, Shield, ShieldAlert, ShieldCheck, MessagesSquare } from 'lucide-react'
+import { Check, ChevronDown, FileText, Hand, MessagesSquare, Shield, ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import { isApprovalPolicy } from '@ih-neo/core'
 import { listenForegroundEscape } from '../build/retained.mjs'
 import { preferenceKey, savedApproval, loggedApproval, rememberedPolicy } from './workspace-preferences.mjs'
 
 const choices = {
   'ask-changes': {
-    label: '寫入或執行前詢問',
-    description: '讀取操作、內建會話待辦更新（todo_write）可免問。其他寫入或執行前會先詢問。',
-    Icon: ShieldAlert,
+    label: '要求核准',
+    summary: '改檔或執行指令前先問我',
+    description: '讀取專案、更新進度免問。改檔或執行指令前會先問你。',
+    Icon: Hand,
   },
-  'ask-all': { label: '要求核准', description: '每次工具操作都先請你核准。', Icon: Shield },
   delegate: {
     label: '代我核准',
-    description: '由你選定的模型審查工作區操作。需要人工決定時仍會詢問你。',
+    summary: '由 AI 代審，必要時再問我',
+    description: 'AI 只審查需要額外核准的操作，必要時會問你。',
     Icon: ShieldCheck,
   },
   'full-access': {
     label: '完整存取權',
-    description: '可用你的帳戶權限直接改檔、連網。執行指令（run_command）和控制電腦（cua_control）仍會逐次詢問。',
+    summary: '可直接改檔、連網及執行指令',
+    description: '改檔、執行指令與控制電腦免逐次核准。應用程式、滑鼠和鍵盤仍須另行授權。',
     Icon: ShieldAlert,
   },
-  scoped: {
-    label: '依已授權範圍執行',
-    description: '允許代理直接使用這個會話已授權的工具。',
-    Icon: ShieldCheck,
-  },
 }
+
+// A legacy policy stays in force until a user picks a replacement. Do not
+// check a different option or write back a new preference just to show it.
+export function approvalDisplay(value, restorePending = false) {
+  if (restorePending) return { label: '完整存取權 · 待驗證', Icon: ShieldQuestion }
+  return choices[value] ?? {
+    label: '核准模式',
+    description: value === 'ask-all'
+      ? '此會話沿用逐次核准，讀取專案時也會詢問。'
+      : '此會話只允許先前授權的操作。',
+    Icon: Shield,
+    legacy: true,
+  }
+}
+
 /**
  * The mode in force for this window. A remembered full-access choice is only a
  * preference until native confirmation grants it; scope labels must not claim
@@ -129,13 +141,18 @@ export function useApprovalPolicy(info, id, workspaceEdits = false, remembered) 
   ]
 }
 
-export function ApprovalSelect({ value, choose, disabled, compact = false, fullAccess = false, manage }) {
+export function ApprovalSelect({
+  value, choose, disabled, compact = false, fullAccess = false, restorePending = false, manage,
+}) {
   const id = useId()
   const trigger = useRef(null)
   const panel = useRef(null)
   const [initialFocus, open] = useState(null)
   const visible = Boolean(initialFocus && !disabled)
-  const label = choices[value].label
+  const { label, description, Icon: ModeIcon, legacy } = approvalDisplay(value, restorePending)
+  const checked = restorePending ? null : value
+  const note = restorePending ? label : legacy ? description : null
+  const accessibleLabel = '核準模式 · ' + (note ?? label)
   useLayoutEffect(() => {
     if (!visible) {
       if (disabled) open(null)
@@ -151,7 +168,7 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
       }
       const above = rect.top - 20
       const below = window.innerHeight - rect.bottom - 20
-      const upwards = compact || above >= menu.scrollHeight || above > below
+      const upwards = above >= menu.scrollHeight || above >= below
       menu.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 12)) + 'px'
       menu.style.bottom = upwards ? window.innerHeight - rect.top + 8 + 'px' : 'auto'
       menu.style.top = upwards ? 'auto' : rect.bottom + 8 + 'px'
@@ -159,7 +176,7 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
     }
     position()
     const options = menu.querySelectorAll('[role="menuitemradio"]:not(:disabled)')
-    const selected = menu.querySelector('[aria-checked="true"]')
+    const selected = menu.querySelector('[aria-checked="true"]:not(:disabled)') ?? options[0]
     const focused =
       initialFocus === 'first' ? options[0] : initialFocus === 'last' ? options[options.length - 1] : selected
     focused?.focus({ preventScroll: true })
@@ -187,16 +204,16 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('focusin', outside)
     }
-  }, [visible, initialFocus, compact, disabled])
+  }, [visible, initialFocus, disabled, fullAccess, checked])
   const control = (
     <>
       <button
         ref={trigger}
         type="button"
         className="composer-approval-trigger"
-        data-full-access={value === 'full-access' || undefined}
-        title={'核準模式 · ' + label}
-        aria-label={'核準模式 · ' + label}
+        data-full-access={checked === 'full-access' || undefined}
+        title={accessibleLabel}
+        aria-label={accessibleLabel}
         aria-haspopup="menu"
         aria-expanded={visible}
         aria-controls={visible ? id : undefined}
@@ -208,7 +225,7 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
           open(e.key === 'ArrowDown' ? 'first' : 'last')
         }}
       >
-        <Shield size={15} aria-hidden="true" />
+        <ModeIcon size={16} aria-hidden="true" />
         <span>{label}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </button>
@@ -219,6 +236,7 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
             ref={panel}
             role="menu"
             aria-label="核準模式"
+            aria-describedby={note ? id + '-note' : undefined}
             className="composer-approval-menu ih-menu-surface"
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key))
@@ -234,14 +252,16 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
               items[(next + items.length) % items.length].focus()
             }}
           >
-            <p className="composer-approval-heading">核準模式</p>
-            {Object.entries(choices).map(([mode, { label: name, description, Icon }]) => (
+            <p className="composer-approval-heading">如何核准操作？</p>
+            {note && <p id={id + '-note'} className="composer-approval-note">{note}</p>}
+            {Object.entries(choices).map(([mode, { label: name, description, summary, Icon }]) => (
               <button
                 type="button"
                 key={mode}
                 role="menuitemradio"
                 tabIndex={-1}
-                aria-checked={mode === value}
+                aria-checked={mode === checked}
+                data-full-access={mode === 'full-access' || undefined}
                 disabled={mode === 'full-access' && !fullAccess}
                 aria-label={name}
                 aria-describedby={id + '-' + mode}
@@ -252,16 +272,19 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
                   trigger.current?.focus({ preventScroll: true })
                 }}
               >
-                <Icon size={18} aria-hidden="true" />
+                <Icon size={16} aria-hidden="true" />
                 <span>
                   <strong>{name}</strong>
-                  <small id={id + '-' + mode}>
-                    {mode === 'full-access' && !fullAccess
-                      ? '此執行主機未提供可驗證的全機存取。'
-                      : description}
+                  <small aria-hidden="true">
+                    {mode === 'full-access' && !fullAccess ? '這個會話無法啟用完整存取權。' : summary}
                   </small>
+                  <span id={id + '-' + mode} hidden>
+                    {mode === 'full-access' && !fullAccess
+                      ? '這個會話無法啟用完整存取權。'
+                      : description}
+                  </span>
                 </span>
-                {mode === value && <Check size={16} aria-hidden="true" />}
+                {mode === checked && <Check size={15} aria-hidden="true" />}
               </button>
             ))}
             {manage && (
@@ -276,7 +299,7 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
                   manage()
                 }}
               >
-                <Shield size={15} /> 會話權限
+                會話權限
               </button>
             )}
           </div>,
@@ -680,7 +703,7 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
               這項操作會控制滑鼠、鍵盤或 UI Automation
               控制項，<strong>可以改動桌面上的前景應用程式，或把資料送出</strong>，不再只是唯讀觀察。
             </p>
-            <p>每次控制都只限本次操作，必須逐次核准；即使使用完整存取權也仍會詢問。</p>
+            <p>應用程式、滑鼠和鍵盤仍須另行授權。</p>
             {typeof args.observeAfter?.query === 'string' && (
               <p>操作後會在同一個視窗查找控制項，並將相符的名稱與角色傳給模型。
                 <code dir="auto">{truncateControlValue(args.observeAfter.query)}</code>
@@ -942,7 +965,7 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
             <>
               <p>這條指令會以你目前的 Windows/POSIX 使用者帳戶執行，可以讀寫其他可存取的檔案並使用網路。工作區只是起始目錄，不是沙箱。</p>
               <p>標準輸入已關閉；逾時或停止時會嘗試終止整個程序樹，但不保證能終止惡意逃脫的子程序。</p>
-              <p>核准只適用於這一次呼叫，授權不會被記住，也不能設定為永遠允許；即使使用完整存取權也仍會逐次詢問。</p>
+              <p>核准只適用於這一次呼叫，授權不會被記住，也不能設定為永遠允許。</p>
             </>
           )}
           <dl className="neo-approval-source">
@@ -1034,11 +1057,9 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
         <small>
           {work
             ? '每次請求都可能產生模型費用。'
-            : command
-              ? '只限本次，每次都會詢問。'
-              : repeatable
-                ? '展開可允許此會話持續使用相同操作。'
-                : '只限本次操作。'}
+            : repeatable
+              ? '展開可允許此會話持續使用相同操作。'
+              : '只限本次操作。'}
         </small>
         <div>
           <button type="button" disabled={busy} onClick={() => respond('deny')}>

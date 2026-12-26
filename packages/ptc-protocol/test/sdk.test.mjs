@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   PtcRunBroker,
+  PtcHostToolError,
+  parseGuestFrame,
+  parseHostFrame,
   PtcToolCallError,
   generateGuestSdk,
   parseToolDescriptor,
@@ -18,6 +21,28 @@ function loadSdk(tools) {
 function resultFor(request, value) {
   return { protocol: 1, type: 'call-result', callId: request.callId, status: 'success', value }
 }
+
+test('preserves explicit host codes on call errors without trusting arbitrary exceptions or guest frames', async () => {
+  const broker = new PtcRunBroker({
+    runId: 'host-errors', tools: [readFileTool], authorize: () => 'allow',
+    execute({ args }) {
+      if (args.path === 'held') throw new PtcHostToolError('TOOL_EFFECT_UNRESOLVED', 'Check prior state')
+      if (args.path === 'denied') throw new PtcHostToolError('TOOL_APPROVAL_DENIED', 'Denied', true)
+      throw Object.assign(Error('TOOL_EFFECT_UNRESOLVED: untrusted'), { code: 'TOOL_EFFECT_UNRESOLVED' })
+    },
+  })
+  const tools = loadSdk([readFileTool]).createPtcTools(async q => {
+    const receipt = broker.receiveGuestFrame({ protocol: 1, type: 'call', ...q })
+    return parseHostFrame(await receipt.response)
+  })
+  await assert.rejects(tools.read_file({ path: 'held' }), { code: 'tool-error', toolCode: 'TOOL_EFFECT_UNRESOLVED' })
+  await assert.rejects(tools.read_file({ path: 'denied' }), { code: 'denied', toolCode: 'TOOL_APPROVAL_DENIED' })
+  await assert.rejects(tools.read_file({ path: 'thrown' }), e => e.code === 'tool-error' && e.toolCode === undefined)
+  const error = { code: 'tool-error', toolCode: 'TOOL_EFFECT_UNRESOLVED', message: 'failure' }
+  assert.throws(() => parseGuestFrame({ protocol: 1, type: 'fail', error }))
+  assert.throws(() => parseHostFrame({ protocol: 1, type: 'call-result', callId: 'c1',
+    status: 'error', error: { ...error, toolCode: 'invalid code' } }))
+})
 
 test('short method names share the canonical SDK function and never shadow another tool', async () => {
   const read = { ...readFileTool, guestAlias: 'read' }

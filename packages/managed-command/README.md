@@ -1,6 +1,6 @@
 # @ih-neo/managed-command
 
-Neo 普通工作區使用的前景命令生命週期。套件只負責**啟動一次命令、收集有限輸出、處理期限和取消**；operator approval、journal、政策與 UI 由主機／core 擁有。
+Neo 普通工作區使用的前景命令套件。套件只負責**啟動一次命令、收集有限輸出、處理期限和取消**。主機和核心負責每次操作的授權、日誌與介面。
 
 > **唔係 sandbox。** 指令以目前登入使用者的 Windows/POSIX 權限執行，可以讀寫其他可存取檔案、啟動網絡連線及子程序。`cwd` 只係起始目錄。環境清理只減少意外傳承憑證，不能當成秘密隔離；原始 stdout/stderr 亦可能含秘密並會交給模型。
 
@@ -9,7 +9,7 @@ Neo 普通工作區使用的前景命令生命週期。套件只負責**啟動�
 - `managedCommandTool({workspace, identity, assertWorkspace?, outputDir?, env?, platform?})` 回傳一個獨立 `SessionTool`：
   - 名稱 `run_command`，schema `{command, timeoutMs?}`，封閉欄位。
   - `effect:'execute'`, `confirmEachCall:true`, `requiresLiveAdmission:true`，不宣告 `concurrencySafe`。
-  - 每次呼叫都須 operator 重新核准；套件本身唔會記住或頒發授權。
+  - 每次呼叫都由主機核對權限。桌面的「要求核准」交由使用者逐次決定，「代我核准」可將合格指令交給指定模型審查，已驗證的「完整存取權」可由主機自動核准。套件本身不記住或授予權限。
 - `runManagedCommand(args, options & {signal?})` 低階 API，給獨立消費者直接使用，不經 approval。
 - `validateManagedCommandRequest(args)` 可獨立驗證 schema。
 

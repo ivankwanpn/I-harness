@@ -89,7 +89,7 @@ describe('session goal lifecycle v3 creation and revisions', () => {
     expectRejected(restored, { ...command, commandId: 'stale-clear' }, 'stale-ref')
   })
 
-  it('creates a goal with the DSH-aligned default cap and a lifecycle revision of one', () => {
+  it('creates a goal without round or token limits at lifecycle revision one', () => {
     const initial = empty()
     expect(initial.goal).toBeNull()
     expect(Object.keys(initial)).toEqual(['sessionId', 'goal'])
@@ -107,7 +107,7 @@ describe('session goal lifecycle v3 creation and revisions', () => {
         maxGoalRounds: DEFAULT_MAX_GOAL_ROUNDS,
       },
     })
-    expect(DEFAULT_MAX_GOAL_ROUNDS).toBe(256)
+    expect(DEFAULT_MAX_GOAL_ROUNDS).toBeNull()
     expect(created.state.goal).toEqual({
       ref: { sessionId, id: 'goal-1', revision: 1 },
       objective,
@@ -115,7 +115,7 @@ describe('session goal lifecycle v3 creation and revisions', () => {
       roundsStarted: 0,
       roundsClosed: 0,
       openRound: null,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
       budgetTokens: null,
       usedTokens: 0,
     })
@@ -137,7 +137,7 @@ describe('session goal lifecycle v3 creation and revisions', () => {
     for (const value of ['', '   ', undefined, 42]) {
       expectRejected(initial, create({ objective: value }), 'invalid-command')
     }
-    for (const maxGoalRounds of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, null, '5']) {
+    for (const maxGoalRounds of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, '5']) {
       expectRejected(initial, create({ maxGoalRounds }), 'invalid-command')
     }
     for (const budgetTokens of [0, -1, 1.5, Infinity, null, '50']) {
@@ -183,7 +183,7 @@ describe('session goal lifecycle v3 creation and revisions', () => {
       roundsStarted: 0,
       roundsClosed: 0,
       openRound: null,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
       budgetTokens: null,
       usedTokens: 0,
     })
@@ -301,7 +301,7 @@ describe('session goal lifecycle v3 edit, pause, resume, blocked, and complete',
       ref: { revision: 3 },
       objective,
       roundsStarted: 0,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
     })
     const rearmed = apply(resumed.state, user(resumed.state, 'resume', 'resume-active'))
     expect(rearmed.state.goal).toMatchObject({ status: 'active', ref: { revision: 4 } })
@@ -541,7 +541,7 @@ describe('session goal lifecycle v3 metering and round bookkeeping', () => {
       exhausted: true,
       overBy: 10,
     })
-    expect(goalRoundStateV3(over.goal)).toMatchObject({ canAdmit: false, limitReached: false, remaining: 255 })
+    expect(goalRoundStateV3(over.goal)).toMatchObject({ canAdmit: false, limitReached: false, remaining: null })
     expectRejected(over, admit(over, 'admit-over-budget'), 'budget-exhausted')
     expectRejected(over, user(over, 'resume', 'resume-over-budget'), 'budget-exhausted')
 
@@ -592,6 +592,44 @@ describe('session goal lifecycle v3 metering and round bookkeeping', () => {
     const nextBudget = apply(late, user(late, 'edit', 'edit-over-budget', { budgetTokens: 80 })).state
     expect(nextBudget.goal).toMatchObject({ status: 'complete', budgetTokens: 80, usedTokens: 55 })
     expect(goalBudgetStateV3(nextBudget.goal).exhausted).toBe(false)
+  })
+
+  it('admits round 257 with no limit, but honors a recorded 256 and an explicit stop', () => {
+    const created = apply(empty(), create())
+    const events = [created.event]
+    let state = created.state
+    for (let i = 1; i <= 256; i++) {
+      const admitted = apply(state, admit(state, 'start-' + i))
+      const closed = apply(admitted.state, close(admitted.state, 'close-' + i))
+      events.push(admitted.event, closed.event)
+      state = closed.state
+    }
+    const restored = replaySessionGoalV3(sessionId, JSON.parse(JSON.stringify(events)))
+    expect(goalRoundStateV3(restored.goal)).toEqual({
+      roundsStarted: 256, roundsClosed: 256, openRound: null,
+      maxGoalRounds: null, remaining: null, limitReached: false, canAdmit: true,
+    })
+    expect(goalRoundLimitBlockV3(restored.goal, 'limit')).toBeUndefined()
+    expectRejected(restored, user(restored, 'blocked', 'force-limit', {
+      actor: 'host', reason: { code: 'round-limit' },
+    }), 'invalid-transition')
+    const next = apply(restored, admit(restored, 'start-257')).state
+    expect(next.goal.openRound).toBe(257)
+    const stopped = apply(next, user(next, 'pause', 'stop')).state
+    expect(goalRoundStateV3(stopped.goal).canAdmit).toBe(false)
+
+    const legacyCreate = { ...created.event, command: create({ maxGoalRounds: 256 }) }
+    const previous = replaySessionGoalV3(sessionId, [legacyCreate, ...events.slice(1)])
+    expect(goalRoundStateV3(previous.goal)).toMatchObject({ limitReached: true, remaining: 0, canAdmit: false })
+    expectRejected(previous, admit(previous, 'start-257'), 'round-limit')
+    expect(transitionSessionGoalV3(previous, create())).toEqual({ kind: 'duplicate', seq: 1, revision: 1 })
+    expectRejected(previous, create({ maxGoalRounds: null }), 'command-conflict')
+    expectRejected(previous, create({ objective: 'New work' }), 'command-conflict')
+    const blocked = apply(previous, goalRoundLimitBlockV3(previous.goal, 'limit')).state
+    const uncapped = apply(blocked, user(blocked, 'edit', 'remove-cap', { maxGoalRounds: null })).state
+    expect(uncapped.goal).toMatchObject({ status: 'blocked', maxGoalRounds: null, roundsClosed: 256 })
+    const resumed = apply(uncapped, user(uncapped, 'resume', 'continue')).state
+    expect(apply(resumed, admit(resumed, 'start-257')).state.goal.openRound).toBe(257)
   })
 
   it('admits and closes rounds without changing lifecycle revision', () => {

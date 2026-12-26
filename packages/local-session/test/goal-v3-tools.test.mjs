@@ -238,8 +238,8 @@ describe('goal v3 model-facing tools', () => {
     )
     expect(CREATE_GOAL_DESCRIPTION).toBe(
       'Create a persisted goal that keeps this session working across automatic continuation rounds. ' +
-        'Use it when the direct human request is a long-running objective, even if the user did not say "goal"; ' +
-        'not for single-turn work.',
+        'Use it for a long-running direct human request, even if the user did not say "goal". Skip it for single-turn work. ' +
+        'Leave automatic rounds unlimited unless the user explicitly sets a limit.',
     )
     expect(UPDATE_GOAL_DESCRIPTION).toBe('Update the current goal.')
     expect(getGoal.definition.inputSchema).toEqual({ type: 'object', properties: {} })
@@ -252,7 +252,7 @@ describe('goal v3 model-facing tools', () => {
         },
         max_goal_rounds: {
           type: 'number',
-          description: 'Optional positive safe-integer limit on automatic continuation rounds.',
+          description: 'Omit unless the user explicitly requested a positive integer round limit. Use 0 if the schema requires a value and no limit was requested.',
         },
       },
       required: ['objective'],
@@ -270,7 +270,10 @@ describe('goal v3 model-facing tools', () => {
             'during an automatic continuation of this goal; blocked is rejected before the configured minimum round count.',
         },
         objective: { type: 'string', description: 'Replacement objective; valid only with action edit.' },
-        max_goal_rounds: { type: 'number', description: 'Replacement cap; valid only with action edit.' },
+        max_goal_rounds: {
+          type: 'number',
+          description: 'For edit only. Use a positive integer only when the user explicitly changes the limit. Omit or use 0 to keep the current setting.',
+        },
         blocked_reason: {
           type: 'string',
           description:
@@ -447,7 +450,7 @@ describe('goal v3 model-facing tools', () => {
     expect(stored).not.toHaveProperty('budgetTokens')
   })
 
-  it('create defaults max_goal_rounds to the domain 256 and fails closed without direct human authority', async () => {
+  it('defaults to unlimited rounds and requires direct human authority', async () => {
     const f = await setup({ defaultOrigin: undefined })
     const args = { objective: 'Default cap goal' }
     const missing = await f.run('create_goal', args, context('input-missing', 'call-missing'))
@@ -477,7 +480,7 @@ describe('goal v3 model-facing tools', () => {
     f.origins.set(humanCtx.inputId, human)
     const created = await f.run('create_goal', args, humanCtx)
     expect(created.result.errorCode).toBeUndefined()
-    expect(created.value.goal.maxGoalRounds).toBe(256)
+    expect(created.value.goal.maxGoalRounds).toBeNull()
     expect(created.value.goal.maxGoalRounds).toBe(DEFAULT_MAX_GOAL_ROUNDS)
     expect(created.value.activation).toBe('armed')
     expect(f.activation.requests).toHaveLength(1)
@@ -488,7 +491,6 @@ describe('goal v3 model-facing tools', () => {
       { objective: 'x', budgetTokens: 100 },
       { objective: '   ' },
       { objective: 42 },
-      { objective: 'x', max_goal_rounds: 0 },
       { objective: 'x', max_goal_rounds: -1 },
       { objective: 'x', max_goal_rounds: 1.5 },
       { objective: 'x', max_goal_rounds: '2' },
@@ -511,6 +513,35 @@ describe('goal v3 model-facing tools', () => {
     expect(second.result.errorCode).toBe('GOAL_TOOL_GOAL_EXISTS')
     expect((await f.store.state()).seq).toBe(1)
     expect(f.activation.requests).toHaveLength(1)
+  })
+
+  it('treats a strict schema zero as an omitted create limit and keeps the stored value null', async () => {
+    const f = await setup()
+    const ctx = context('strict-schema')
+    const goal = await createGoal(f, ctx, { max_goal_rounds: 0 })
+    expect(goal.maxGoalRounds).toBeNull()
+    expect(await f.store.lookup(goal.id)).toMatchObject({ maxGoalRounds: null })
+    expect(await createGoal(f, ctx)).toEqual(goal)
+    expect(await f.store.state()).toMatchObject({
+      seq: 1, budget: { budgetTokens: null }, rounds: { remaining: null, canAdmit: true },
+    })
+  })
+
+  it.each([256, 3])('does not re-arm a previous capped create on an omitted-limit retry (%s)', async maxGoalRounds => {
+    const f = await setup()
+    const ctx = context('previous')
+    const commandId = expectedCommandId('create', ctx.inputId, ctx.callId)
+    const args = { objective: 'Original' }
+    await f.store.apply({ type: 'create', commandId, actor: 'user', expected: null, ...args, maxGoalRounds })
+    const retry = await f.run('create_goal', args, ctx)
+    if (maxGoalRounds === 256) {
+      expect(retry.result.errorCode).toBeUndefined()
+      expect(retry.value).toMatchObject({ goal: { id: commandId, maxGoalRounds }, activation: 'disarmed' })
+    } else expect(retry.result.errorCode).toBe('GOAL_TOOL_COMMAND_CONFLICT')
+    const changed = await f.run('create_goal', { ...args, max_goal_rounds: 0 }, ctx)
+    expect(changed.result.errorCode).toBe('GOAL_TOOL_COMMAND_CONFLICT')
+    expect(f.activation.requests).toEqual([])
+    expect(await f.store.state()).toMatchObject({ seq: 1, goal: { maxGoalRounds } })
   })
 
   it('create_goal fails GOAL_ACTIVATION_UNAVAILABLE before writing when no coordinator can arm', async () => {
@@ -561,7 +592,7 @@ describe('goal v3 model-facing tools', () => {
       objective: 'Arm failure goal',
       phase: 'active',
       roundsStarted: 0,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
     })
     expect(failed.value.activation).toBe('disarmed')
     const goalId = failed.value.goal.id
@@ -1370,7 +1401,7 @@ describe('goal v3 model-facing tools', () => {
         objective: 'Test goal',
         phase: 'blocked',
         roundsStarted: 0,
-        maxGoalRounds: 256,
+        maxGoalRounds: null,
         blockedReason: { code: 'model-reported', message: 'Waiting on external API' },
       },
       activation: 'disarmed',
@@ -1397,7 +1428,7 @@ describe('goal v3 model-facing tools', () => {
       objective: 'Test goal',
       phase: 'active',
       roundsStarted: 0,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
     })
     expect(resumed.value.activation).toBe('armed')
     expect(resumed.value.goal).not.toHaveProperty('blockedReason')
@@ -1664,7 +1695,7 @@ describe('goal v3 model-facing tools', () => {
       revision: 3,
       phase: 'blocked',
       roundsStarted: 0,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
     })
     expect(observed.value.goal).not.toHaveProperty('budgetTokens')
     expect(observed.value.goal).not.toHaveProperty('usedTokens')
@@ -1748,7 +1779,7 @@ describe('goal v3 model-facing tools', () => {
       objective: 'Test goal',
       phase: 'active',
       roundsStarted: 0,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
     })
     expect(activeResumed.value.activation).toBe('armed')
     expect(active.activation.requests).toHaveLength(2)
@@ -1787,7 +1818,7 @@ describe('goal v3 model-facing tools', () => {
       objective: 'Test goal',
       phase: 'active',
       roundsStarted: 0,
-      maxGoalRounds: 256,
+      maxGoalRounds: null,
     })
     expect(failed.value.activation).toBe('disarmed')
     expect((await second.store.state()).seq).toBe(3)

@@ -20,6 +20,10 @@ const release = Promise.withResolvers()
 const labels = []
 const calls = []
 const failures = []
+// Reading a project file via read_file no longer needs a decision. A managed
+// command that reads the same fixture still exercises the live approval gate.
+const readCommand = process.platform === 'win32' ? 'Get-Content -LiteralPath ./README.md' : 'cat ./README.md'
+const readLedger = (id) => ({ id, tool: 'run_command', args: { command: readCommand } })
 async function wait(fn, label) {
   const end = Date.now() + 20000
   do {
@@ -51,9 +55,13 @@ async function start() {
       const local = offered.includes('run_local_command')
       calls.push({ local, after: result?.id })
       if (phase !== 'verified') return { text: '已用原會話核對。' }
-      if (!result) return { id: 'read-initial', tool: 'read_file', args: { path: 'README.md' } }
+      if (!result) {
+        assert(offered.includes('run_command'))
+        return readLedger('read-initial')
+      }
       if (result.id === 'read-initial') {
-        if (!local || !result.content.includes('Monthly ledger')) throw Error('Missing read or local command')
+        if (!local || !JSON.parse(result.content).stdout.includes('Monthly ledger'))
+          throw Error('Missing read or local command')
         return {
           id: 'host',
           tool: 'run_local_command',
@@ -66,8 +74,10 @@ async function start() {
         if (!JSON.parse(result.content).stdout.includes('April ledger'))
           throw Error('Unexpected command receipt')
         await release.promise
-        return { id: 'read-final', tool: 'read_file', args: { path: 'README.md' } }
+        return readLedger('read-final')
       }
+      assert.equal(result.id, 'read-final')
+      assert.match(JSON.parse(result.content).stdout, /Monthly ledger/)
       return { text: '已核對四月帳本。' }
     },
   })
@@ -120,6 +130,8 @@ async function start() {
         plain:!window.neo && !document.querySelector('[type=checkbox]'),
         focus:document.activeElement.id,more:document.querySelector('#more').hidden,
         folder:document.querySelector('#folder').textContent,
+        description:document.querySelector('#description').textContent,
+        consent:document.querySelector('#control-consent').textContent,
         warning:document.querySelector('#warning-text').textContent,
         overflow:document.body.scrollWidth>innerWidth || document.body.scrollHeight>innerHeight
       })`)
@@ -129,14 +141,16 @@ async function start() {
       assert.equal(description.overflow, false)
       assert.equal(path.basename(description.folder), 'books')
       assert.equal(await read('document.documentElement.lang'), language)
-      assert.match(description.warning, /遺失或洩露資料|数据丢失或泄露|data loss or exposure/)
-      assert.match(description.warning, /重開後|重启后|after restart/)
+      assert.match(description.description, /不再逐次詢問|不再逐次询问|no longer require approval for each action/)
+      assert.match(description.consent, /滑鼠和鍵盤仍須另行授權|鼠标和键盘仍须另行授权|mouse and keyboard require separate consent/)
+      assert.match(description.warning, /刪除或外傳資料|删除或外传数据|deleting or sharing data/)
+      assert.match(description.warning, /重開後.*撤回|重新打开后.*撤回|after reopening.*revoke/)
       assert.deepEqual(
         description.items,
         {
-          'zh-Hant': ['檔案和資料夾', '終端機指令', '網際網路和外部服務'],
-          'zh-Hans': ['文件和文件夹', '终端命令', '互联网和外部服务'],
-          en: ['Files and folders', 'Terminal commands', 'Internet and external services'],
+          'zh-Hant': ['檔案和資料夾', '終端機指令', '電腦控制'],
+          'zh-Hans': ['文件和文件夹', '终端命令', '电脑控制'],
+          en: ['Files and folders', 'Terminal commands', 'Computer control'],
         }[language],
       )
       if (language === 'en')
@@ -168,7 +182,8 @@ async function start() {
               ui(
                 (sel, name) => {
                   const el = document.querySelector(sel)
-                  return el && !el.disabled && el.textContent.includes(name)
+                  return el && !el.disabled && el.textContent.trim() === name &&
+                    el.hasAttribute('data-full-access') === (name === '完整存取權')
                 },
                 trigger,
                 label,
@@ -188,7 +203,19 @@ async function start() {
           )
         const pick = async (name) => {
           await click(trigger)
-          await click('.composer-approval-menu button[aria-label="' + name + '"]')
+          const options = await wait(() => ui(() => {
+            const menu = document.querySelector('.composer-approval-menu')
+            if (!menu) return
+            const rect = menu.getBoundingClientRect()
+            return {
+              labels: [...menu.querySelectorAll('[role=menuitemradio]')].map(el => el.ariaLabel),
+              fits: rect.top >= 0 && rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight &&
+                menu.scrollWidth <= menu.clientWidth + 1,
+            }
+          }), 'approval options')
+          assert.deepEqual(options.labels, ['要求核准', '代我核准', '完整存取權'])
+          assert(options.fits)
+          await click('.composer-approval-menu [role=menuitemradio][aria-label="' + name + '"]')
         }
         try {
           if (phase !== 'verified') {
@@ -196,7 +223,11 @@ async function start() {
             const saved = await fs.readdir(receiptFolder)
             if (phase === 'reopened') {
               assert.equal(saved.length, 1)
-              await visible('完整存取權')
+              await visible('完整存取權 · 待驗證')
+              await click(trigger)
+              await wait(() => ui(() => document.querySelector('.composer-approval-note')?.textContent === '完整存取權 · 待驗證'), 'pending verification')
+              assert.equal(await ui(() => document.querySelectorAll('.composer-approval-menu [aria-checked=true]').length), 0)
+              await click(trigger)
               await ui(() => {
                 const field = document.querySelector('.composer-input')
                 Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, '重開後核對。')
@@ -205,6 +236,7 @@ async function start() {
               await click('.session-composer [aria-label="送出訊息"]')
               await wait(() => ui(() => document.body.innerText.includes('已用原會話核對。')), 'reused native consent')
               await wait(() => ui(() => !!document.querySelector('[data-action="composer-primary"][type="submit"]')), 'restored turn ended')
+              await visible('完整存取權')
               assert.deepEqual(calls.map(c => c.local), [true])
               assert.equal(webContents.getAllWebContents().some(c => c.getURL().endsWith('/access-dialog.html')), false)
               await pick('要求核准')
@@ -225,7 +257,7 @@ async function start() {
             return
           }
           // New workspace conversations ask before writes or execution.
-          await visible('寫入或執行前詢問')
+          await visible('要求核准')
           const identity = await ui(() => window.neo.request('bootstrap'))
           assert.equal(identity.fullAccessAvailable, true)
           const blocked = await ui(async (sessionId) => {
@@ -250,7 +282,10 @@ async function start() {
           })
           await click('.session-composer [aria-label="送出訊息"]')
           const card = () =>
-            wait(() => ui(() => !!document.querySelector('.neo-approval-request')), 'approval card')
+            wait(() => ui((command) =>
+              document.querySelector('.neo-command-approval .neo-permission-command')?.textContent === command &&
+              !!document.querySelector('.neo-approval-request .neo-permission-allow:enabled') &&
+              !document.querySelector('.neo-approval-request .neo-repeat-trigger'), readCommand), 'managed command approval')
           await card()
           const initialSize = win.getSize()
           for (const [action, language] of [
@@ -295,6 +330,7 @@ async function start() {
               )
               await press('learn')
               await wait(() => read("!document.getElementById('more').hidden"), 'expanded risk details')
+              assert.match(await read("document.getElementById('more').innerText"), /run_command.*run_local_command.*cua_control/)
               await press('cancel')
             } else if (action === 'cancel') await press('cancel')
             else if (action === 'escape') {
@@ -348,16 +384,16 @@ async function start() {
           )
           assert.deepEqual(
             facts.filter((f) => f.type === 'turn/approval-policy').map((f) => f.policy),
-            ['full-access', 'ask-all'],
+            ['full-access', 'ask-changes'],
           )
           assert.equal(facts.filter((f) => f.type === 'turn/start').length, 1)
           assert.equal(facts.filter((f) => f.type === 'tool/result').length, 3)
           assert.equal(view.fullAccessActive, false)
           assert.deepEqual(labels, [
-            '要開啟完整存取權限嗎？',
+            '啟用完整存取權？',
             'Enable full access?',
-            '要开启完全访问权限吗？',
-            '要開啟完整存取權限嗎？',
+            '启用完整访问权限？',
+            '啟用完整存取權？',
           ])
           // Retain an explicit idle confirmation for a real second process.
           await click('[aria-label="重新讀取對話"]')

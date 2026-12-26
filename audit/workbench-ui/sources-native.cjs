@@ -216,13 +216,13 @@ async function start() {
           assert.equal(path.relative(notes, sources[0].workspace), '')
           assert.equal(calls.length, 0)
           await click('.session-composer .composer-approval-trigger')
-          await click('.composer-approval-menu [aria-label="寫入或執行前詢問"]')
+          await click('.composer-approval-menu [role=menuitemradio][aria-label="要求核准"]')
           await wait(
             () =>
               ui(() =>
                 document
                   .querySelector('.composer-approval-trigger:enabled')
-                  ?.textContent.includes('寫入或執行前詢問'),
+                  ?.textContent.trim() === '要求核准',
               ),
             'ask before changes',
           )

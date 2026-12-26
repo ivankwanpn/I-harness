@@ -77,7 +77,7 @@ it('declares one execute tool requiring fresh per-call approval and an honest au
   expect(tool.definition.inputSchema).toMatchObject({ type: 'object', required: ['command'], additionalProperties: false })
   expect(Object.keys(tool.definition.inputSchema.properties)).toEqual(['command', 'timeoutMs'])
   expect(tool.definition.inputSchema.properties.timeoutMs.type).toBe('integer')
-  expect(tool.definition.description).toMatch(/fresh operator approval/)
+  expect(tool.definition.description).toMatch(/active approval policy.*Full access permits automatic execution/)
   expect(tool.definition.description).toMatch(/not a sandbox/)
   expect(tool.definition.description).toMatch(/network/)
   expect(Object.isFrozen(tool)).toBe(true)

@@ -41,7 +41,7 @@ const commandItem = (args, extra = {}) => ({
   tool: 'run_command',
   effect: 'execute',
   argumentsJson: JSON.stringify(args),
-  source: { workspace: 'C:\\work\\project', policy: 'full-access', confirmEachCall: true },
+  source: { workspace: 'C:\\work\\project', policy: 'ask-changes', confirmEachCall: true },
   repeatable: true,
   ...extra,
 })
@@ -60,7 +60,7 @@ it('shows the exact raw command, working directory, default timeout, honest warn
   expect(card().querySelector('.neo-command-time').textContent).toBe('逾時：2 分鐘')
   expect(card().querySelector('.neo-permission-detail').textContent).toContain('120000')
   expect(card().querySelector('.neo-command-impact').textContent).toContain('工作區外')
-  expect(card().querySelector('footer').textContent).toContain('每次都會詢問')
+  expect(card().querySelector('footer').textContent).toContain('只限本次操作')
   expect(text).toContain('Windows/POSIX')
   expect(text).toContain('使用者帳戶')
   expect(text).toContain('其他可存取的檔案')
@@ -73,7 +73,7 @@ it('shows the exact raw command, working directory, default timeout, honest warn
   expect(text).toContain('只適用於這一次呼叫')
   expect(text).toContain('不會被記住')
   expect(text).toContain('永遠允許')
-  expect(text).toContain('完整存取權也仍會逐次詢問')
+  expect(text).not.toMatch(/每次都會詢問|完整存取權也仍會逐次詢問/)
   // A repeatable flag from any caller must not expose an always/session option.
   expect(buttons().map((el) => el.textContent.trim())).toEqual(['拒絕', '允許一次'])
   expect(text).not.toContain('展開可允許此會話')

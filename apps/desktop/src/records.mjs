@@ -148,11 +148,13 @@ export function programActivity(content) {
     // Stopping the observer cancels the wait, not the child. A dispatched
     // write with no receipt must still be presented as unknown.
     const stoppedWait = tool === 'wait_agent' && run.status === 'cancelled' && call.started && outcome.kind === 'abandoned'
-    const state = outcome.kind === 'denied' ? 'denied'
+    const state = call.outcomeUnknown === true ? 'unknown'
+      : outcome.kind === 'denied' || call.errorCode === 'TOOL_APPROVAL_DENIED' ? 'denied'
+      : call.notStarted === true ? 'disabled'
       : stoppedWait ? run.reason === 'timeout' ? 'timed-out' : 'cancelled'
       : outcome.kind === 'abandoned' ? call.started ? 'unknown' : 'disabled'
       : outcome.kind === 'cancelled' || process?.cancelled ? 'cancelled'
-      : outcome.kind !== 'success' || (exit !== undefined && exit !== 0) || process?.timedOut ? 'failed'
+      : outcome.kind !== 'success' || (exit !== undefined && exit !== 0) || process?.timedOut || process?.signal ? 'failed'
       : process?.status === 'running' ? 'running' : 'success'
     if (state !== 'success' && state !== 'running') issues++
     if (total > 40 && i >= 20 && i < total - 20) continue

@@ -312,6 +312,7 @@ function createWindow() {
 async function startHost(key, folder, folderIdentity, directoryId, initial = false, bookmarked = false) {
   const home = key === homeKey
   const consent = accessConsent(app.getPath('userData'), key, safeStorage)
+  const changingGrants = new Set()
   const channel = randomUUID()
   let instance, browsers
   const unwritten = new Set()
@@ -823,12 +824,22 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           throw failure('WORKSPACE_OPENING', '正在開啟工作區，請稍後再試。')
         if (['open', 'side/open', 'side/leave', 'approval/change', 'approval/reset'].includes(kind)) accessDialog?.abort()
         if (['approval/reset', 'approval/change'].includes(kind) && params?.policy !== 'full-access') {
-          // Remove authority before applying the downgrade. Racing dialog
-          // completions must not re-create a receipt after a mode switch.
+          // Change the live policy even when the old encrypted receipt is
+          // locked. If the worker rejects a stale change, do not erase the
+          // newer selection. Block reactivation while the change is pending.
+          const id = params?.sessionId
+          if (changingGrants.has(id)) throw failure('APPROVAL_REVISION_CONFLICT', text('核准方式已變更，請重新核對。'))
+          changingGrants.add(id)
           try {
-            consent.forget(instance.scope, params?.sessionId, params?.birth)
-          } catch {
-            throw failure('ACCESS_REVOKE_FAILED', text('無法移除已記住的完整存取權，請檢查儲存權限後再試。'))
+            const value = await rpc(kind, params)
+            try {
+              consent.forget(instance.scope, id, params?.birth)
+            } catch {
+              return { ok: true, value: { ...(typeof value === 'object' ? value : { cleared: value }), revokeNotSaved: true } }
+            }
+            return { ok: true, value }
+          } finally {
+            changingGrants.delete(id)
           }
         }
         if (kind === 'approval/enable-full') {
@@ -837,6 +848,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
             quitting ||
             stopped ||
             accessDialog ||
+            changingGrants.has(params?.sessionId) ||
             params?.policy !== 'full-access' ||
             typeof params.sessionId !== 'string' ||
             !Number.isSafeInteger(params.selectionVersion)
