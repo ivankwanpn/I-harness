@@ -5,6 +5,7 @@ import { asideReplyId } from '@ih-neo/core'
 import { SideQuestionList, SideQuestionPage } from '../src/SideQuestions.jsx'
 import { sideAnchor, sideChats, sideTab } from '../src/side-chat.mjs'
 import { sidebarTabs } from '../src/sidebar-tabs.mjs'
+import { conversationDrafts } from '../src/composer-recovery.mjs'
 import { applyNotice } from '../src/view.mjs'
 
 vi.mock('../build/retained.mjs', () => ({ listenForegroundEscape: () => () => {} }))
@@ -132,6 +133,36 @@ it('only sends an explicit question, binds the original turn and preserves the s
   expect(bridge.deliver.mock.calls[1]).toEqual(first)
   expect(find('textarea').value).toBe('')
   expect(bridge.request).not.toHaveBeenCalled()
+})
+
+it('restores an unsent side question across recreated conversation tabs and only sends on the manual click', async () => {
+  const drafts = conversationDrafts()
+  const open = session => sidebarTabs(window.localStorage, session, drafts, 'this-workspace')
+  store = open('demo')
+  await show(A, [a])
+  await type('Private question A')
+  store = open('other')
+  await show(B, [], { sessionId: 'other' })
+  expect(find('textarea').value).toBe('')
+  await type('Private question B')
+  store = open('demo')
+  await show(A, [a])
+  expect(find('textarea').value).toBe('Private question A')
+  expect(bridge.deliver).not.toHaveBeenCalled()
+  bridge.deliver.mockImplementationOnce(async (_kind, payload) => ({
+    ok: true, value: { ...payload, inputId: 'active', start: 2, status: 'asking' },
+  }))
+  await click('button[type=submit]')
+  expect(bridge.deliver).toHaveBeenCalledTimes(1)
+  expect(bridge.deliver.mock.calls[0][1]).toMatchObject({ sessionId: 'demo', text: 'Private question A' })
+  store = open('other')
+  await show(B, [], { sessionId: 'other' })
+  expect(find('textarea').value).toBe('Private question B')
+  store = open('demo')
+  await show(A, [a])
+  expect(find('textarea').value).toBe('')
+  expect(bridge.deliver).toHaveBeenCalledTimes(1)
+  for (const id of ['demo', 'other']) expect(window.localStorage.getItem(id)).not.toContain('Private question')
 })
 
 it('can draft on idle and refuses to redirect an expired side question into a new foreground turn', async () => {

@@ -6,7 +6,10 @@ import { asideThreadId } from '@ih-neo/core'
 export function sideTab(birth, id) {
   if (!/^[a-f0-9]{64}$/.test(birth ?? '') || typeof id !== 'string' || !id.length ||
       id.length > 200 || /[\x00-\x1f\x7f]/u.test(id)) return
-  return 'aside:' + JSON.stringify([birth, asideThreadId(id)])
+  const thread = asideThreadId(id)
+  const parent = sideParent(thread)
+  if (parent && parent !== birth) return
+  return 'aside:' + JSON.stringify([birth, thread])
 }
 
 export function sideAnchor(key) {

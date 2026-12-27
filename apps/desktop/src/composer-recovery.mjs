@@ -14,20 +14,30 @@ const identityFields = { submit: 'inputId', steer: 'steerId', aside: 'asideId' }
 // in this window only. Disk recovery below still excludes attachment data.
 export function conversationDrafts() {
   const drafts = new Map()
+  const sidebars = new Map()
   const key = (folder, id) => JSON.stringify([folder, id])
+  // A newly opened conversation may not have a writer yet. An empty
+  // generation matches only another verified open without a writer.
+  const valid = (folder, id, birth) => folder && id && (birth === undefined || !!birth)
   function get(folder, id, birth) {
-    if (!folder || !id || !birth) return
+    if (!valid(folder, id, birth)) return
     const entry = drafts.get(key(folder, id))
-    return entry?.birth === birth ? entry.state : undefined
+    return entry && entry.birth === birth ? entry.state : undefined
   }
   function put(folder, id, birth, state) {
-    if (!folder || !id || !birth) return
+    if (!valid(folder, id, birth)) return
     const owner = key(folder, id)
     drafts.delete(owner)
     if (state.draft.text || state.draft.references?.length || state.attachments?.length || state.attempt)
       drafts.set(owner, { birth, state })
   }
-  return { get, put }
+  function sideTabs(folder, scope) {
+    if (!folder || !scope) return
+    const owner = key(folder, scope)
+    if (!sidebars.has(owner)) sidebars.set(owner, { drafts: new Map(), choices: new Map() })
+    return sidebars.get(owner)
+  }
+  return { get, put, sideTabs }
 }
 
 export function composerRecoveryKey(scope, id) {

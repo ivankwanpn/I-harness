@@ -60,10 +60,11 @@ export function sidebarKey(info, sessionId) {
 }
 
 /** Only navigation is stored. File contents, tool grants and running operations have their own owners. */
-export function sidebarTabs(storage, scope) {
+export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
+  const memory = windowDrafts?.sideTabs(sessionScope, scope)
   let saved
   try {
-    if (scope) saved = JSON.parse(storage.getItem(scope))
+    if (scope) saved = memory?.unsavedNavigation ?? JSON.parse(storage.getItem(scope))
   } catch {}
   const tabs = Array.isArray(saved?.tabs) ? [...new Set(saved.tabs.filter(validTab))] : []
   let recent = Array.isArray(saved?.recent)
@@ -89,8 +90,31 @@ export function sidebarTabs(storage, scope) {
   const labels = new Map()
   const sources = new Map()
   const turnPaths = new Map()
-  const sideDrafts = new Map()
-  const sideChoices = new Map()
+  const sideDrafts = memory?.drafts ?? new Map()
+  const sideChoices = memory?.choices ?? new Map()
+  // Only the controller that received a direct /btw submission may send it.
+  // Reopening a tab, including a recent tab, restores the editable draft.
+  let delivery
+  function dropDelivery() {
+    if (delivery) delivery.seed.deliver = false
+    delivery = undefined
+  }
+  function rememberDraft(key, value, opening = false) {
+    if (delivery?.key === key && (!value || value.draft !== delivery.seed.draft ||
+        value.attachments !== delivery.seed.attachments || value.attempt || value.birth))
+      dropDelivery()
+    if (!value) return sideDrafts.delete(key)
+    if (!Object.hasOwn(value, 'deliver')) {
+      sideDrafts.set(key, value)
+      return
+    }
+    const { deliver, ...draft } = value
+    sideDrafts.set(key, draft)
+    if (opening && deliver === true && draft.draft && !draft.attempt && !draft.birth) {
+      dropDelivery()
+      delivery = { key, seed: { ...draft, deliver: true } }
+    }
+  }
   const offsets = new Map()
   const expandedLogs = new Set()
   for (const key of [...tabs, ...recent.map((r) => r.key)]) {
@@ -108,20 +132,21 @@ export function sidebarTabs(storage, scope) {
     for (const key of sideDrafts.keys()) if (!kept.has(key)) sideDrafts.delete(key)
     for (const key of offsets.keys()) if (!kept.has(key)) offsets.delete(key)
     for (const key of expandedLogs) if (!kept.has(key)) expandedLogs.delete(key)
+    const navigation = {
+      ...state, recent,
+      ...(sources.size && { sources: Object.fromEntries(sources) }),
+      ...(turnPaths.size && { turnPaths: Object.fromEntries(turnPaths) }),
+    }
     try {
-      storage.setItem(
-        scope,
-        JSON.stringify({
-          ...state,
-          recent,
-          ...(sources.size && { sources: Object.fromEntries(sources) }),
-          ...(turnPaths.size && { turnPaths: Object.fromEntries(turnPaths) }),
-        }),
-      )
-    } catch {}
+      storage.setItem(scope, JSON.stringify(navigation))
+      if (memory) delete memory.unsavedNavigation
+    } catch {
+      if (memory) memory.unsavedNavigation = navigation
+    }
   }
   function set(next) {
     if (!scope) return
+    if (delivery && (!next.visible || next.current !== delivery.key)) dropDelivery()
     state = next
     persist()
     for (const notify of listeners) notify()
@@ -134,11 +159,10 @@ export function sidebarTabs(storage, scope) {
       if (choice) sideChoices.set(key, choice)
       else sideChoices.delete(key)
     },
-    sideDraft: (key) => sideDrafts.get(key),
+    sideDraft: (key) => delivery && delivery.key === key && delivery.seed.deliver ? delivery.seed : sideDrafts.get(key),
     saveSideDraft(key, draft) {
       if (!sideAnchor(key) || !state.tabs.includes(key)) return
-      if (draft) sideDrafts.set(key, draft)
-      else sideDrafts.delete(key)
+      rememberDraft(key, draft)
     },
     agentOffset: (key) => offsets.get(key) ?? 0,
     agentLogExpanded: (key) => expandedLogs.has(key),
@@ -221,9 +245,14 @@ export function sidebarTabs(storage, scope) {
       if (!state.current) return this.newTab()
       if (!state.visible) set({ ...state, visible: true })
     },
-    show(key) {
-      if (!validTab(key) || (state.visible && state.current === key)) return
-      const tabs = state.tabs.includes(key) ? state.tabs : [...state.tabs, key]
+    show(key, seed) {
+      if (!scope || !validTab(key) || (state.visible && state.current === key)) return
+      const existing = state.tabs.includes(key)
+      // Publish the initial draft and locator together. Focusing or reopening
+      // an existing side conversation never arms another delivery.
+      if (seed?.draft && !existing && !sideDrafts.has(key) && !recent.some(r => r.key === key) && sideAnchor(key))
+        rememberDraft(key, seed, true)
+      const tabs = existing ? state.tabs : [...state.tabs, key]
       recent = recent.filter((r) => r.key !== key)
       set({ tabs: ordered(tabs), current: key, visible: true })
     },
