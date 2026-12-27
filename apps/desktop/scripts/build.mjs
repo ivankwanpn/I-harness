@@ -74,6 +74,7 @@ export async function buildDesktop() {
         "export { NavigationRail } from './shell/NavigationRail.tsx'",
         "export { SettingsDialog } from './settings/SettingsDialog.tsx'",
         "export { LightweightDiffPreview } from './vendor/zcode/LightweightDiffPreview.tsx'",
+        "export { parseUnifiedDiff } from './review/unified-diff.ts'",
         "export { ComposerSurface } from './vendor/zcode/ComposerSurface.tsx'",
         "export { SearchInput } from './vendor/zcode/SearchInput.tsx'",
         "export { listenForegroundEscape } from './design/foreground-escape.ts'",

@@ -1,0 +1,42 @@
+.neo-review-lines {container:review-lines / inline-size}
+.neo-review-lines:focus-visible {outline:2px solid var(--ih-accent);outline-offset:-2px}
+.neo-review-lines-actions .neo-diff-find {margin-inline-end:auto}
+.neo-review-lines-actions .neo-diff-step {
+  display:flex;align-items:center;gap:2px;min-width:0;max-width:100%;
+  font-size:12px;line-height:1.4;color:var(--ih-muted);font-variant-numeric:tabular-nums;
+}
+.neo-review-lines-actions .neo-diff-step button {padding:5px;flex:none}
+.neo-review-lines-actions .neo-diff-step button:disabled {cursor:default;opacity:.45}
+.neo-diff-step[data-search=true] {
+  flex:1 0 100%;flex-wrap:wrap;padding:2px 3px;box-sizing:border-box;
+  background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:var(--ih-radius-control);
+}
+.neo-diff-step[data-search=true]:focus-within {border-color:var(--ih-accent)}
+.neo-diff-step input[type=search] {
+  flex:1 1 70px;min-width:0;border:none;background:none;color:var(--ih-text);
+  font:inherit;font-size:13px;padding:4px;outline:none;
+}
+.neo-diff-position {
+  display:flex;align-items:baseline;justify-content:space-between;gap:6px;
+  font-size:12px;line-height:1.5;color:var(--ih-muted);font-variant-numeric:tabular-nums;
+}
+.neo-diff-position bdi {min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.neo-diff-position span {flex:none;max-width:100%;overflow-wrap:anywhere}
+.neo-review-lines .zc-diff.neo-diff-location {
+  overflow:auto;max-height:min(50vh,38rem);margin-top:6px;
+  font:12px/1.65 var(--ih-font-mono,monospace);user-select:text;
+}
+.neo-diff-location > div {width:max-content;min-width:100%}
+.neo-diff-location .flex {display:flex;min-height:1lh}
+.neo-diff-location .flex > code {flex:1;white-space:pre}
+.neo-diff-location [data-kind=added] {--line-color:var(--ih-success)}
+.neo-diff-location [data-kind=removed] {--line-color:var(--ih-danger)}
+.neo-diff-location :is([data-kind=added],[data-kind=removed]) {
+  background:color-mix(in srgb,var(--line-color) 14%,transparent);
+  box-shadow:inset 3px 0 0 var(--line-color);
+}
+.neo-diff-location [data-current] {outline:1px solid var(--ih-accent);outline-offset:-1px}
+.neo-diff-location mark {background:var(--ih-accent);color:var(--ih-bg)}
+@container review-lines (max-width:360px) {
+  .neo-review-lines .neo-diff-wrap-label {display:none}
+}
