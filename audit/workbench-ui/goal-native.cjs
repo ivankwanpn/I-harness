@@ -1,4 +1,6 @@
 const { app } = require('electron')
+const assert = require('node:assert/strict')
+const { once } = require('node:events')
 const fs = require('node:fs/promises'),
   path = require('node:path'),
   { pathToFileURL } = require('node:url')
@@ -138,10 +140,15 @@ const wait = async (fn, ms, label) => {
           await new Promise((r) => setTimeout(r, 110))
           await fs.writeFile(path.join(folder, name + '.png'), (await win.webContents.capturePage()).toPNG())
         }
-        const panel = async () => {
-          await tap('document.querySelector(\'[aria-label="工作台工具"]\')')
-          await tap(el('.neo-tools-menu [role=menuitem]', '會話目標'))
-          await wait(() => ui("!!document.querySelector('.neo-goal-panel')"), 8000, 'goal panel')
+        const action = (label, scope = '.neo-goal-strip') => 'document.querySelector(' +
+          JSON.stringify(scope + ' button[aria-label="' + label + '"]:enabled') + ')'
+        const proof = async () => {
+          // After completion the menu can start a new draft. A bare /goal
+          // explicitly opens the existing goal, including its source receipts.
+          await set('.composer-input', '/goal')
+          await tap('document.querySelector(\'[data-action="composer-primary"][aria-label="查看會話目標"]:enabled\')')
+          await wait(() => ui("!!document.querySelector('.neo-goal-details .neo-goal-proof')"), 8000, 'completion proof')
+          await tap(el('.neo-goal-proof summary', '查看完成依據'))
         }
         try {
           await wait(
@@ -149,35 +156,40 @@ const wait = async (fn, ms, label) => {
             20000,
             'composer',
           )
-          // Only this isolated fixture starts with a previously saved, paused
-          // goal. Opening or editing it must neither change its cap nor run it.
+          // Git proposals retain the original goal runner and its verified citations.
+          // The ordinary workspace uses Goal v3 (goal-strip-native.cjs).
           const previous = await rpc('goal/edit', { command: {
             type: 'create', expected: null, objective: '讀取月結帳本說明，以可核對的來源回報。',
             budgetTokens: 50000, actor: 'user', commandId: 'earlier-goal',
           } })
-          await rpc('goal/edit', { command: {
+          const paused = await rpc('goal/edit', { command: {
             type: 'pause', expected: previous.ref, actor: 'user', commandId: 'earlier-pause',
           } })
-          const action = (label) => 'document.querySelector(' +
-            JSON.stringify('.neo-goal-strip button[aria-label="' + label + '"]:enabled') + ')'
-          const hide = () => tap("document.querySelector('[aria-label=收合右側欄]')")
           await wait(() => ui("document.querySelector('.neo-goal-overview strong')?.textContent==='已暫停的目標'"),6000,'pause bar')
           if (packets.length) throw Error('Opening a paused goal caused model dispatch')
           await cap('goal-paused')
-          await tap(action('移除目標'))
-          await tap(el('.neo-goal-confirm button','取消'))
-          await tap(action('修改目標'))
-          await wait(() => ui("document.querySelector('.neo-goal-panel textarea')?.value.includes('月結帳本')"),6000,'edit loaded')
-          if (await ui("!!document.querySelector('.neo-goal-panel input,.neo-goal-panel select')"))
-            throw Error('Unexpected budget or verification route editor')
-          await set('.neo-goal-panel textarea', '讀取月結帳本說明，以可核對的來源回報。請附上引文。')
-          await tap(el('.neo-goal-panel button','儲存修改'))
+          const edit = async () => {
+            await tap(action('修改目標'))
+            await wait(() => ui("document.querySelector('.neo-goal-editor textarea')?.value === " +
+              JSON.stringify(paused.objective)),6000,'edit loaded')
+            if (await ui("!!document.querySelector('.neo-goal-editor input,.neo-goal-editor select')"))
+              throw Error('Unexpected budget or verification route editor')
+          }
+          await edit()
+          await set('.neo-goal-editor textarea', '取消這份未儲存的草稿。')
+          await tap(action('取消', '.neo-goal-editor'))
+          await wait(() => ui("document.querySelector('.neo-goal-overview span')?.textContent === " +
+            JSON.stringify(paused.objective)),6000,'original objective after cancel')
+          assert.deepEqual(await rpc('goal/read'), paused)
+          assert.equal(packets.length, 0)
+          await edit()
+          await set('.neo-goal-editor textarea', paused.objective + '請附上引文。')
+          await tap(action('儲存修改', '.neo-goal-editor'))
           await wait(() => ui("document.querySelector('.neo-goal-overview span')?.textContent.endsWith('請附上引文。')"),6000,'edited bar')
           const edited = await rpc('goal/read')
           if (packets.length || edited.status !== 'paused' || edited.budgetTokens !== previous.budgetTokens)
             throw Error('Editing a paused goal changed its limit or started work')
-          await hide()
-          await tap(action('恢復持續工作'))
+          await tap(action('繼續目標'))
           await wait(() => packets.some((p) => p.round === 1), 10000, 'first goal model request')
           await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=暫停持續工作]')"), 5000, 'running control')
           if (await ui("!!document.querySelector('.neo-goal-strip time')")) throw Error('Unexpected elapsed clock')
@@ -187,9 +199,13 @@ const wait = async (fn, ms, label) => {
           if (!(gap >= 6 && gap <= 12)) throw Error('Unexpected goal to composer spacing ' + gap)
           await fs.writeFile(path.join(folder, 'goal-spacing.json'), JSON.stringify({ gap }))
           if (await ui("!!document.querySelector('button.neo-goal-overview')")) throw Error('Goal title handles clicks')
-          await panel()
+          await tap('document.querySelector(\'button[aria-label="工作台工具"]\')')
+          await tap(el('.neo-tools-menu [role=menuitem]', '會話目標'))
+          await wait(() => ui("document.querySelector('.neo-goal-details header strong')?.textContent === '進行中的目標'"),
+            8000, 'running goal details')
           await cap('goal-running')
-          await set('.composer-input', '先回答這一筆人工訊息。')
+          await tap(action('關閉', '.neo-goal-details'))
+          await set('.composer-input', '/queue 先回答這一筆人工訊息。')
           await tap('document.querySelector(\'[aria-label="加入下一回合佇列"]:not(:disabled)\')')
           await wait(
             () => ui("document.querySelector('.composer-input').value===''"),
@@ -218,12 +234,9 @@ const wait = async (fn, ms, label) => {
             throw Error('Priority or verification failure')
           if (g.usedTokens !== (packets.length - 1) * 262)
             throw Error('Goal cost included unrelated input or lost an attempt')
-          await wait(
-            () => ui("document.querySelector('.neo-goal-panel')?.textContent.includes('查看完成依據')"),
-            10000,
-            'completion proof UI',
-          )
-          await tap(el('.neo-goal-panel summary', '查看完成依據'))
+          assert.equal(completed.anchor.mode, 'proposal')
+          assert.equal(g.completion.actor, 'host')
+          await proof()
           await cap('goal-complete')
           const related = '.neo-proof-related'
           await wait(
@@ -244,16 +257,8 @@ const wait = async (fn, ms, label) => {
             8000,
             'Wrong full receipt opened',
           )
-          await tap(
-            "document.querySelector('[role=tab][data-tool-tab=goal]') || [...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.includes('會話目標'))",
-          )
-          await wait(
-            () => ui("!!document.querySelector('.neo-goal-proof')"),
-            8000,
-            'Goal proof did not reopen',
-          )
-          if (!(await ui("document.querySelector('.neo-goal-proof').open")))
-            await tap(el('.neo-goal-panel summary', '查看完成依據'))
+          await tap(action('關閉', '.neo-goal-details'))
+          await proof()
           await tap(el('.neo-goal-proof button', '定位這段引文'))
           const originalText = await wait(
             () =>
@@ -267,7 +272,9 @@ const wait = async (fn, ms, label) => {
             throw Error('Focused source differs from the model evidence')
           await cap('goal-source')
           const before = packets.length
+          const loaded = once(win.webContents, 'did-finish-load')
           win.webContents.reload()
+          await loaded
           await wait(
             () => ui("!!document.querySelector('.composer-input:not(:disabled)')"),
             16000,
@@ -290,12 +297,11 @@ const wait = async (fn, ms, label) => {
             (r) => r.fact.type === 'input/admitted' && r.origin?.kind === 'goal',
           ).length
           if (originCount !== 2) throw Error('Missing originally verified input provenance')
-          await panel()
-          await wait(() => ui("!!document.querySelector('.neo-goal-proof')"), 6000, 'completion proof restored')
+          await proof()
+          assert.equal(await ui("document.querySelector('.neo-proof-quote')?.textContent"), sourceQuote.quote)
           if (await ui("!!document.querySelector('.neo-goal-overview')")) throw Error('Completed goal still docked')
-          await tap(el('.neo-goal-panel button', '移除目標'))
-          await tap(el('.neo-goal-confirm button','移除'))
-          await wait(() => ui("!document.querySelector('.neo-goal-proof,.neo-goal-confirm')"),6000,'goal removed')
+          await tap(el('.neo-goal-details footer button', '清除目標'))
+          await wait(() => ui("!document.querySelector('.neo-goal-dock')"),6000,'goal removed')
           if (await rpc('goal/read') || packets.length !== before) throw Error('Clear left active goal or sent a request')
           await fs.writeFile(
             path.join(folder, 'verified.json'),
@@ -308,6 +314,7 @@ const wait = async (fn, ms, label) => {
                 normalInputBeforeSecondRound: human < second,
                 usage: completed.usage,
                 passiveReopen: true,
+                cancelledEditUnchanged: true,
                 preservedExistingLimit: true,
                 completedStripHidden: true,
                 originCount,

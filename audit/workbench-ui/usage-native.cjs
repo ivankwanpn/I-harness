@@ -18,6 +18,7 @@ const wait = async (fn, msg, ms = 14000) => {
 ;(async () => {
   const { startLocalModels } = await import(pathToFileURL(path.join(repo, 'audit/local-model-server.mjs')))
   let calls = 0
+  const packets = []
   const peer = await startLocalModels({
     usage() {
       calls++
@@ -27,7 +28,15 @@ const wait = async (fn, msg, ms = 14000) => {
           ? { prompt_tokens: 200, prompt_tokens_details: { cached_tokens: 120 }, completion_tokens: 12 }
           : undefined
     },
-    handleTool({ result }) {
+    handleTool({ result, body }) {
+      // Keep the actual wire inputs in this fixture only. Persist just the
+      // comparison, never the instructions or schemas themselves.
+      packets.push({
+        model: body.model,
+        tools: JSON.stringify(body.tools),
+        instructions: body.messages.filter(m => m.role === 'system' || m.role === 'developer')
+          .map(m => m.content).join('\n'),
+      })
       if (calls === 1) return { tool: 'read_file', id: 'ledger_file', args: { path: 'README.md' } }
       if (calls === 2 && result?.id !== 'ledger_file') throw Error('Missing read result')
       return { text: calls === 2 ? '已讀取月結原文。' : '第二筆收據保留未回報的數值。' }
@@ -196,9 +205,29 @@ const wait = async (fn, msg, ms = 14000) => {
               JSON.stringify(table + ' > tbody > tr') +
               ')].find(row=>row.cells[2]?.textContent.trim()==="120")?.querySelector("button")',
           )
+          const [initial, afterRead] = packets
+          const comparison = known.inputComparison
+          const wire = {
+            sameModel: initial.model === afterRead.model,
+            sameTools: initial.tools === afterRead.tools,
+            firstStepGoalHint: initial.instructions.includes('proactively call create_goal') &&
+              !afterRead.instructions.includes('proactively call create_goal'),
+            stableBase: Boolean(afterRead.instructions) && initial.instructions.startsWith(
+              afterRead.instructions + '\n\nIf the user asks for new work that needs sustained effort'),
+          }
+          if (!Object.values(wire).every(Boolean) || comparison.instructionsChanged !== true ||
+            comparison.toolsChanged !== false || comparison.route !== 'same' ||
+            !['inputId', 'step', 'start'].every(key => comparison.previous[key] === first[key]) ||
+            comparison.previousMessages !== 1 || comparison.commonMessages !== comparison.previousMessages ||
+            comparison.messages !== comparison.previousMessages + 2)
+            throw Error('Wire and comparison mismatch ' + JSON.stringify({ wire, sameRoute: comparison.route,
+              common: comparison.commonMessages, count: comparison.messages, prior: comparison.previousMessages }))
           await wait(
-            () =>
-              ui("document.querySelector('.neo-request-comparison')?.textContent.includes('系統指令相同')"),
+            () => ui(`(() => {
+              const text = document.querySelector('.neo-request-comparison')?.textContent
+              return ['保留上筆的全部 1 則訊息，續加 2 則','系統指令有變更','提供的工具相同','模型路由相同']
+                .every(term => text?.includes(term))
+            })()`),
             'Missing selected comparison',
           )
           if (
@@ -228,7 +257,7 @@ const wait = async (fn, msg, ms = 14000) => {
             JSON.stringify(
               {
                 build: await rpc('bootstrap').then((b) => b.build),
-                wireCalls: calls,
+                wireCalls: calls, wire,
                 overview,
                 actualRequests: seen.totalRequests,
                 knownZero: first.totals.cacheRead,

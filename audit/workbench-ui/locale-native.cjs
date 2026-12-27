@@ -183,7 +183,9 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
       requireMatch(rows.length === 1 && [rows[0], ...rows[0].querySelectorAll('*')].some(
         (el) => visible(el) && el.textContent.trim() === text), role + ' message changed or duplicated')
     }
-    requireMatch(visible(one(choice)) && one(choice).textContent.trim() === fixture.modelName, 'model name changed')
+    const name = one(choice + ' .neo-model-name')
+    requireMatch(visible(name) && direct(name) === fixture.modelName, 'model name changed')
+    expect(name?.querySelector('small'), 'model identifier', 'book')
     requireMatch(one(choice)?.title === pickerLabel, 'model option identity changed')
   } else {
     const section = one('section[data-settings-page]')

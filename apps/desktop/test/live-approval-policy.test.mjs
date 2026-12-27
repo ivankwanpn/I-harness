@@ -293,6 +293,7 @@ it.skipIf(!runtime)(
     expect(records(active, 'turn/approval-policy')).toEqual([
       {
         revision,
+        historyAnchor: expect.stringMatching(new RegExp('^' + revision + '[.][a-f0-9]{64}$')),
         fact: { type: 'turn/approval-policy', inputId, start, previousRevision: start, policy: 'ask-all' },
       },
     ])

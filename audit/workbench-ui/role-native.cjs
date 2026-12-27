@@ -247,6 +247,8 @@ function renderer(win, test) {
   }, selector, value), selector)
   async function pick(parent, route) {
     await tap(parent + ' button[aria-label^="工作模型"]')
+    // A reused choice can be in Recent. Search restores grouping by provider.
+    await fill('.neo-model-search input[type=search]', route.model)
     await tap('.model-picker-group[aria-label="' + providers[route.profile] + '"] button[data-option]', route.model)
   }
   async function capture(name, selector) {
@@ -433,7 +435,7 @@ async function progress(page, baseline, completed, reviewing) {
     const panel = document.getElementById('neo-session-team')
     const tasks = panel?.querySelectorAll('.neo-team-run button.neo-member')
     if (tasks?.length !== 2 || panel.querySelector('.neo-team-run .neo-team-kicker span')?.textContent.trim() !==
-      '已完成 ' + completed + ' / 2 項任務' ||
+      (completed < 2 ? '進行中 ' + (2 - completed) + ' / 2 · ' : '') + '已完成 ' + completed + ' / 2 項任務' ||
       panel.querySelector('form, .neo-team-change, .neo-manual-team, .neo-member-body, .neo-member-result')) return false
     const review = [...document.querySelectorAll('.neo-agent-page [role=status]')]
       .some((el) => el.textContent.includes('主代理評估中 · 原工作繼續執行'))

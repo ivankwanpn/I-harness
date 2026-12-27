@@ -37,7 +37,8 @@ async function exercise(win) {
   }
   const click = async (selector, text) => wait(text || selector, () => ui((s, label) => {
     const el = [...document.querySelectorAll(s)].find(b => !b.disabled && b.getClientRects().length &&
-      (!label || b.ariaLabel === label || b.textContent.trim() === label))
+      (!label || b.ariaLabel === label || b.textContent.trim() === label ||
+        b.querySelector(':scope[role=menuitem] > span')?.textContent === label))
     if (!el) return false
     el.click()
     return true
@@ -73,14 +74,16 @@ async function exercise(win) {
     assert.doesNotMatch(info.body, /調整限制|標記完成|標記受阻|確認完成|確認受阻|完成依據|僅儲存目標|上次未能結案|tokens|用量待核對/i)
     return info
   }
+  const composer = 'textarea.composer-input'
   async function create(objective) {
-    await wait('empty prompt', () => ui(() => document.querySelector('textarea.composer-input')?.value === ''))
-    await write('textarea.composer-input', '/goal ' + objective)
-    await click('[data-action="composer-primary"]')
-    await wait('pre-filled goal', () => ui(t => document.querySelector('.neo-goal-v3-form textarea')?.value === t, objective))
-    assert.deepEqual((await checkControls()).actions, ['取消', '建立並開始'])
+    await wait('empty prompt', () => ui(s => document.querySelector(s)?.value === '', composer))
+    await write(composer, '/goal ' + objective)
+    const submit = '[data-action="composer-primary"][type="submit"][aria-label="建立並開始"]:enabled'
+    await wait('single Goal submit', () => ui(s => !!document.querySelector(s), submit))
+    assert.equal(await ui(() => !!document.querySelector('.neo-goal-v3-form')), false)
     await capture('create')
-    await action('建立並開始')
+    await click(submit)
+    await wait('accepted Goal clears its own draft', () => ui(s => document.querySelector(s)?.value === '', composer))
   }
   const dimensions = []
   async function measure(width) {
@@ -113,26 +116,32 @@ async function exercise(win) {
   }
   await wait('ready input', () => ui(() => !!document.querySelector('textarea.composer-input:not(:disabled)')))
   await wait('eligible conversation', async () => (await goal()).supported)
-  const composer = 'textarea.composer-input'
   const draft = '這個草稿不應被目標選單清除。'
-  await write(composer, draft)
   for (const entry of ['add', 'tools']) {
-    if (entry === 'add') {
-      await click('button.composer-add')
-      await click('.neo-composer-add-menu [role=menuitem]', '目標')
-    } else {
-      await click('[aria-label="工作台工具"]')
-      await click('.neo-tools-menu [role=menuitem]', '會話目標')
+    const open = async () => {
+      if (entry === 'add') {
+        await click('button.composer-add')
+        await click('.neo-composer-add-menu [role=menuitem]', '目標')
+      } else {
+        await click('button[aria-label="工作台工具"]')
+        await click('.neo-tools-menu [role=menuitem]', '會話目標')
+      }
     }
-    await wait('same inline Goal editor via ' + entry, () => ui(() =>
-      !!document.querySelector('.neo-goal-v3-form textarea') && !document.querySelector('.neo-goal-panel')))
-    assert.deepEqual((await checkControls()).actions, ['取消', '建立並開始'])
-    assert(await ui(() => document.querySelector('.neo-goal-v3-form button[type=submit]').disabled))
-    await action('取消')
+    await write(composer, draft)
+    await open()
+    await wait('draft-safe status via ' + entry, () => ui(() =>
+      document.querySelector('.neo-goal-details header strong')?.textContent === '尚未設定目標'))
+    assert.deepEqual((await checkControls()).actions, ['關閉', '建立新目標'])
+    await action('關閉')
     assert.equal(await ui(s => document.querySelector(s).value, composer), draft)
+    await write(composer, '')
+    await open()
+    await wait('empty composer Goal shortcut via ' + entry, () => ui(s =>
+      document.activeElement === document.querySelector(s) && document.activeElement.value === '/goal ' &&
+      !!document.querySelector('.neo-goal-hint') && !document.querySelector('.neo-goal-v3-form'), composer))
+    await write(composer, '')
     assert.equal(seen.length + ordinaryRequests, 0)
   }
-  await write(composer, '')
   // Simulate a previously saved two-round Goal. Limits are part of the
   // host record, never an input supplied by the user in the editor.
   const initial = await goal()
@@ -142,7 +151,7 @@ async function exercise(win) {
   }), sessionId, initial.birth, initial.seq, subject)
   await wait('saved inactive goal', async () => (await strip()) === '待繼續的目標')
   assert.equal(seen.length,0)
-  await click('[aria-label="工作台工具"]')
+  await click('button[aria-label="工作台工具"]')
   await click('.neo-tools-menu [role=menuitem]', '會話目標')
   await wait('same objective in Tools', () => ui(t => document.querySelector('.neo-goal-details')?.innerText.includes(t), subject))
   await action('關閉')
@@ -162,8 +171,11 @@ async function exercise(win) {
   for (const width of [1160,740,660,1160]) await measure(width)
   await action('修改目標')
   assert.equal(await ui(() => document.querySelector('.neo-goal-editor textarea').value),subject)
+  const saved = (await goal()).goal
+  await write('.neo-goal-editor textarea', '未儲存的修改')
   await capture('edit')
   await action('取消')
+  assert.deepEqual((await goal()).goal, saved)
   await action('繼續目標')
   await wait('first request', () => seen.length === 1)
   assert.deepEqual((await checkControls()).actions, ['修改目標','清除目標','暫停持續工作'])
@@ -202,7 +214,7 @@ async function exercise(win) {
   const status = await checkControls()
   assert.deepEqual(status.actions, ['關閉', '修改目標', '清除目標', '恢復目標'])
   assert.match(status.body,/已達輪數上限/)
-  assert.match(status.body,/已啟動 2 輪，上限 2 輪/)
+  assert.match(status.body,/已啟動 2 個自動回合，上限 2 個/)
   assert.doesNotMatch(status.body,/Goal reached its configured limit/)
   await capture('status')
   await action('關閉')
@@ -232,7 +244,7 @@ async function exercise(win) {
   await write(composer, '/goal')
   await click('[data-action="composer-primary"][type="submit"]')
   await wait('completed Goal keyboard focus', () => ui(() =>
-    document.activeElement?.closest('.neo-goal-details')?.querySelector('.neo-goal-v3-progress')?.textContent === '已啟動 1 輪'))
+    document.activeElement?.closest('.neo-goal-details')?.querySelector('.neo-goal-v3-progress')?.textContent === '已啟動 1 個自動回合'))
   assert.deepEqual((await checkControls()).actions,['關閉','建立新目標'])
   await capture('completed-status')
   win.webContents.sendInputEvent({ type:'keyDown', keyCode:'Escape' })

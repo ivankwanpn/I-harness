@@ -290,7 +290,9 @@ async function progress(page, statuses) {
   await page.wait(() => page.ui((routes, done) => {
     const panel = document.querySelector('.neo-team-run')
     const rows = panel?.querySelectorAll('button.neo-member')
-    return panel?.querySelector('.neo-team-kicker span')?.textContent.trim() === '已完成 ' + done + ' / 3 項任務' &&
+    const active = routes.filter(([, status]) => status === '執行中').length
+    const expected = (active ? '進行中 ' + active + ' / 3 · ' : '') + '已完成 ' + done + ' / 3 項任務'
+    return panel?.querySelector('.neo-team-kicker span')?.textContent.trim() === expected &&
       rows.length === routes.length && routes.every(([name, status], i) =>
         rows[i].querySelector('.neo-agent-label')?.textContent === name &&
         rows[i].querySelector('.neo-agent-state')?.textContent === status)

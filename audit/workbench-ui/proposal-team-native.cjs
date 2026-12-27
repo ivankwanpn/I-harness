@@ -162,7 +162,7 @@ async function result({ ui, tap, wait }, parent, pending) {
       if (cards.length !== 1 || !card.getClientRects().length || card.querySelector('form, .neo-member-result')) return false
       const rows = card.querySelectorAll('button.neo-member')
       return rows.length === 2 && card.querySelector('.neo-team-kicker span')?.textContent.trim() ===
-          '已完成 ' + (pending ? 1 : 2) + ' / 2 項任務' &&
+          (pending ? '進行中 1 / 2 · 已完成 1 / 2 項任務' : '已完成 2 / 2 項任務') &&
         members.every(({ label, model }, i) => {
           const row = rows[i]
           return row.querySelector('.neo-agent-label')?.textContent === label + ' · ' + model &&
@@ -261,7 +261,9 @@ async function revoke({ tap, ui, wait, request }, preview) {
   }, box), 'enabled proposal permission')
   await wait(() => ui((box) => [...document.querySelectorAll(box)].some((el) =>
     el.closest('label')?.textContent.includes('允許後續訊息編輯此提案') && !el.checked && !el.disabled &&
-    el.closest('.neo-pref-group').querySelector('.neo-pref-tag')?.textContent === '唯讀'), box), 'revocation')
+    [...el.closest('.neo-pref-group').querySelectorAll('.neo-pref-facts dt')].some(label =>
+      label.textContent.trim() === '模型寫入範圍' && label.nextElementSibling?.textContent.trim() === '唯讀')),
+    box), 'revocation')
   await tap('.neo-chat-permissions header button')
   const refused = await request('team/start', preview).then(() => false,
     (error) => error.message.includes('PROPOSAL_WRITES_DISABLED'))

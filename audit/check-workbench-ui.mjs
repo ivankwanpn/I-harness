@@ -11,11 +11,11 @@ import { buildDesktop } from '../apps/desktop/scripts/build.mjs'
 const exec = promisify(execFile),
   repo = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
-const requested = args.at(-1)?.startsWith('--only=') ? args.pop().slice(7) : undefined
+const requested = args.at(-1)?.startsWith('--only=') ? args.pop().slice(7).split(',') : undefined
 const [output, runtime, portable] = args
 if (!output || !runtime)
   throw Error(
-    'Usage: node audit/check-workbench-ui.mjs QA_OUTPUT INSTALLED_GATEWAY [PORTABLE_FOLDER] [--only=CASE]',
+    'Usage: node audit/check-workbench-ui.mjs QA_OUTPUT INSTALLED_GATEWAY [PORTABLE_FOLDER] [--only=CASE[,CASE...]]',
   )
 const stage = await fs.mkdtemp(path.join(await fs.realpath(output), 'neo-workbench-ui-')),
   project = path.join(stage, 'books')
@@ -34,7 +34,7 @@ async function commitBooks(folder) {
     'commit', '-qm', 'Synthetic monthly ledger')
 }
 await initializeBooks(project)
-const testPlugins = !!process.env.IH_NEO_QUALIFY_NODE && (!requested || requested === 'settings')
+const testPlugins = !!process.env.IH_NEO_QUALIFY_NODE && (!requested || requested.includes('settings'))
 if (testPlugins) {
   const root = path.join(project, 'tools/ledger')
   await fs.mkdir(path.join(root, '.claude-plugin'), { recursive: true })
@@ -84,9 +84,11 @@ const available = [
     'repeat-native.cjs',
   ],
   scripts = path.join(repo, 'audit/workbench-ui')
-const names = requested === undefined ? available
-  : available.filter(name => requested === 'ux' ? name.startsWith('ux-') : name === requested + '-native.cjs')
-if (!names.length) throw Error('Unknown workbench test')
+const names = requested === undefined ? available : [...new Set(requested.flatMap(name => {
+  if (name === 'ux') return available.filter(file => file.startsWith('ux-'))
+  if (!available.includes(name + '-native.cjs')) throw Error('Unknown workbench test ' + name)
+  return [name + '-native.cjs']
+}))]
 // The acceptance harness drives the renderer, never the user's keyboard.
 // Keep the same window behaviour for the development and packaged fixtures.
 const quietWindows = `
@@ -196,7 +198,10 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
       mixed ? 'local-a' : delivery ? 'main' : conversation ? 'ledger' : 'control',
       '--model',
       file === 'video-native.cjs' ? 'gpt-6.3-astra' : mixed ? 'cedar' : pricing ? 'deepseek-flash' : delivery ? 'qa' : conversation ? 'fixture' : 'book',
-      ...(review || conversation || delivery || file === 'settings-native.cjs' || file === 'proposal-team-native.cjs' ? ['--propose'] : []),
+      // The completed legacy Goal belongs to the proposal UI. Ordinary
+      // workspace goals are covered by goal-strip-native.cjs.
+      ...(review || conversation || delivery || file === 'settings-native.cjs' ||
+        file === 'proposal-team-native.cjs' || file === 'goal-native.cjs' ? ['--propose'] : []),
       ...(file === 'settings-native.cjs' && testPlugins
         ? ['--verify-node', process.env.IH_NEO_QUALIFY_NODE]
         : []),

@@ -137,15 +137,14 @@ const wait = async (fn, name, ms = 14000) => {
             type: 'create', actor: 'user', expected: null, commandId: 'legacy-repeat',
             objective: '核對帳本變更與可驗證的來源。',
           } })
-          await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=移除目標]')"), 'Earlier Goal')
+          await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=清除目標]')"), 'Earlier Goal')
           await tap('[aria-label="工作台工具"]')
           await tap('.neo-tools-menu [role=menuitem]', '會話目標')
-          await wait(() => ui("!!document.querySelector('.neo-goal-panel')"), 'Legacy Goal panel')
-          await tap('.neo-goal-strip [aria-label=移除目標]')
-          await tap('.neo-goal-confirm button', '移除')
-          await wait(() => ui("!!document.querySelector('.neo-goal-panel textarea')"), 'Legacy Goal editor')
-          await fill('.neo-goal-panel textarea', '核對帳本變更與可驗證的來源。')
-          await tap('.neo-goal-panel button', '建立並開始')
+          await wait(() => ui("document.querySelector('.neo-goal-details')?.textContent.includes('核對帳本變更')"),
+            'Earlier Goal details')
+          await tap('.neo-goal-details [aria-label=關閉]')
+          if (automatic || workspaceRequests) throw Error('Viewing the earlier Goal started a request')
+          await tap('.neo-goal-strip [aria-label=繼續目標]:enabled')
           const result = await wait(
             () => rpc('goal-run/read').then((r) => (r?.phase === 'blocked' && !r.owned ? r : null)),
             'Goal did not stop',
@@ -160,12 +159,13 @@ const wait = async (fn, name, ms = 14000) => {
             throw Error('Goal stop or exact metering mismatch')
           if (goalNotices.length !== 1 || goalNotices[0].count !== 3 || !goalNotices[0].sourceAlsoPresent)
             throw Error('Other tool metadata was lost')
+          await tap('[aria-label="工作台工具"]')
+          await tap('.neo-tools-menu [role=menuitem]', '會話目標')
           await wait(
-            () =>
-              ui("document.querySelector('.neo-goal-panel')?.textContent.includes('同一批唯讀工具連續五次')"),
+            () => ui("document.querySelector('.neo-goal-details .neo-goal-v3-reason')?.textContent.includes('同一批唯讀工具連續五次')"),
             'No operator explanation',
           )
-          await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=恢復持續工作]:enabled')"),
+          await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=恢復目標]:enabled')"),
             'No recovery control for a blocked legacy Goal')
           await ph('repeat-goal')
           const calls = peer.calls.length
@@ -202,9 +202,9 @@ const wait = async (fn, name, ms = 14000) => {
           })()`), 'Fresh workspace chat')
           await tap('[aria-label="工作台工具"]')
           await tap('.neo-tools-menu [role=menuitem]', '會話目標')
-          await wait(() => ui("!!document.querySelector('.neo-goal-v3-form textarea')"), 'Missing workspace Goal editor')
-          await fill('.neo-goal-v3-form textarea', '核對帳本變更與可驗證的來源。')
-          await tap('.neo-goal-v3-form button', '建立並開始')
+          await wait(() => ui("document.querySelector('.composer-input')?.value==='/goal '"), 'Workspace Goal shortcut')
+          await fill('.composer-input', '/goal 核對帳本變更與可驗證的來源。')
+          await tap('[data-action="composer-primary"][aria-label="建立並開始"]:enabled')
           const stopped = await wait(() => rpc('goal-v3/read', { sessionId: current })
             .then(v => v.goal?.roundsClosed && v.activation === 'disarmed' && v.goal), 'Repeated Goal did not stop')
           const saved = await rpc('open', { sessionId: current })
