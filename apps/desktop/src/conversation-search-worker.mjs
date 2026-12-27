@@ -106,6 +106,30 @@ function snippet(text, found, local) {
     after: after + (end < text.length && after.length === end - found.index - found[0].length ? '…' : ''),
   }
 }
+
+// Only a complete opening ATX heading from this public passage can label a
+// later match. Keep the scan bounded even for a single very long line.
+let graphemes
+function passageHeading(text) {
+  const first = /^\uFEFF?(?:[ \t]*(?:\r\n?|\n))* {0,3}#{1,6}[ \t]+([^\r\n]+)(?:\r\n?|\n)/u.exec(text.slice(0, 256))
+  if (!first || /[`<>\\]|!\[/u.test(first[1])) return null
+  // Keep simple link labels. Skip ambiguous markup instead of displaying
+  // destinations, image descriptions, embedded HTML or code.
+  let heading = first[1].trim().replace(/[ \t]+#+$/u, '')
+    .replace(/\[([^\[\]]+)\]\([^()\s]+\)/gu, '$1')
+    .replace(/^(\*\*|__)(.+)\1$/u, '$2')
+    .replace(/[ \t]+/gu, ' ').trim()
+  if (!heading.isWellFormed() || !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(heading) ||
+      /[\[\]\x00-\x1f\x7f]|:\/\/|\b(?:mailto:|www\.)/iu.test(heading)) return null
+  if (heading.length > 56) {
+    graphemes ??= new Intl.Segmenter('und')
+    const end = graphemes.segment(heading).containing(55).index
+    if (!end) return null
+    heading = heading.slice(0, end).trimEnd() + '…'
+  }
+  return { heading, after: first[0].length }
+}
+
 async function* matches(search, folders, query, target) {
   const signal = search.controller.signal,
     jobs = []
@@ -157,9 +181,11 @@ async function* matches(search, folders, query, target) {
           lastYield = performance.now()
         }
         signal.throwIfAborted()
+        let title
         for (const found of entry.text.matchAll(pattern)) {
           signal.throwIfAborted()
           if (entry.role === 'session') named = true
+          if (target && title === undefined) title = passageHeading(entry.text)
           yield {
             folderId: folder.id,
             workspace: ws.workspace,
@@ -171,6 +197,7 @@ async function* matches(search, folders, query, target) {
             anchor: entry.anchor,
             role: entry.role,
             ...snippet(entry.text, found, target),
+            ...(title && found.index >= title.after && { heading: title.heading }),
           }
           // A workspace result represents one passage. Within the selected
           // conversation, each occurrence is individually navigable.

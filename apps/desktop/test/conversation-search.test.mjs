@@ -69,6 +69,87 @@ it('finds individual occurrences only in the selected generation and verifies th
   }
 }, 30000)
 
+it('distinguishes repeated local snippets using only a short heading from the same public passage', async () => {
+  const root = await mkdtempDisposable(path.join(tmpdir(), 'neo-find-heading-'))
+  const config = { workspace: path.join(root.path, 'project'), home: path.join(root.path, 'state') }
+  const body = '本項佐證紀錄已覆核，請繼續。'
+  const repeatedBody = Array(100).fill(body).join('\n')
+  const long = '甲'.repeat(54)
+  const samples = [
+    ['## 四月結帳\n' + repeatedBody + '\n' + body, '四月結帳'],
+    [' \r\n  ###  **五月結帳**  ###\r\n\r\n' + repeatedBody, '五月結帳'],
+    ['# [六月結帳](https://fixture.invalid/private-target)\n' + repeatedBody, '六月結帳'],
+    ['###### ' + long + '👩‍💻覆核\n' + repeatedBody, long + '…'],
+    [body],
+    ['Introduction\n## Not at the start\n' + body],
+    ['    # Indented code\n' + body],
+    ['```sh\n# A code comment\n```\n' + body],
+    ['## `inline code`\n' + body],
+    ['## Hidden <!-- not visible -->\n' + body],
+    ['## ![image](private-image.png)\n' + body],
+    ['## https://fixture.invalid/target\n' + body],
+    ['## ' + 'x'.repeat(100000) + '\n' + body],
+  ]
+  const passages = new Map()
+  await mkdir(config.workspace)
+  let host
+  try {
+    const birth = await withResource(await localWorkspace(config.workspace, config), async ws => {
+      let selected
+      for (const sessionId of ['selected', 'other']) {
+        await withResource(await ws.location(sessionId).writer(false), async log => {
+          const own = sessionId === 'selected'
+          const input = own ? samples : [['## Other session\n' + body]]
+          let revision = 0
+          for (const [answer, heading] of input) {
+            const inputId = 'q-' + revision, start = revision + 2
+            for (const neoTextFact of [
+              { type: 'input/admitted', inputId, text: '## Adjacent question\nRequest', origin: { kind: 'human' } },
+              { type: 'turn/start', inputId },
+              { type: 'turn/end', inputId, start, answer },
+            ]) await log.append({ ops: [{ kind: 'meta', patch: { neoTextFact } }] })
+            revision += 3
+            if (own) passages.set(revision, { answer, heading })
+          }
+          if (own) selected = log.records()[0].digest
+        })
+      }
+      return selected
+    })
+    host = await createDesktopHost(config, () => {})
+    const query = '佐證紀錄', context = { dialog: 'find', id: 'local-headings' }
+    const params = { ...context, query, limit: 100, scope: 'session', sessionId: 'selected', birth }
+    let page = await host.request('search/start', params)
+    const hits = [...page.hits]
+    while (page.next) {
+      page = await host.request('search/more', { ...context, cursor: page.next })
+      hits.push(...page.hits)
+    }
+    expect(hits).toHaveLength(410)
+    for (const hit of hits) {
+      const { answer, heading } = passages.get(hit.revision)
+      expect(hit).toMatchObject({ sessionId: 'selected', birth, role: 'assistant', before: '本項', match: query, after: '已覆核，' })
+      expect(answer.slice(hit.offset, hit.offset + hit.length)).toBe(query)
+      if (heading) expect(hit.heading).toBe(heading)
+      else expect(hit).not.toHaveProperty('heading')
+    }
+    expect(hits.at(-1).anchor).toBe(hits.at(-2).anchor)
+    expect(hits.at(-1).offset).toBeGreaterThan(hits.at(-2).offset)
+    const title = await host.request('search/start', { ...params, id: 'in-heading', query: '四月結帳' })
+    expect(title.hits).toHaveLength(1)
+    expect(title.hits[0]).not.toHaveProperty('heading')
+    const broad = await host.request('search/start', { ...context, id: 'all-headings', query, limit: 100, scope: 'workspace' })
+    expect(broad.hits).toHaveLength(samples.length + 1)
+    expect(broad.hits.every(hit => !Object.hasOwn(hit, 'heading'))).toBe(true)
+    const repeated = await host.request('search/start', { ...params, id: 'warm-headings' })
+    expect(repeated.reused).toBe(1)
+    expect(repeated.hits).toEqual(hits.slice(0, params.limit))
+  } finally {
+    await host?.close()
+    await root.remove()
+  }
+}, 30000)
+
 it.skipIf(!runtime)('keeps actor-only transcripts out of navigation and search without hiding human sessions', async () => {
   const root = await mkdtemp(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-search-team-'))
   const config = { runtime, workspace: path.join(root, 'work'), home: path.join(root, 'state') }
@@ -201,8 +282,8 @@ it.skipIf(!runtime)(
       })
       return ws
     }
-    const aw = await seed(a, 'first title', 'First 工作區 · Needle[42]'),
-      bw = await seed(b, 'other title', 'Second 工作區 · needle[42]')
+    const aw = await seed(a, 'first title', '## First heading\nFirst 工作區 · Needle[42]'),
+      bw = await seed(b, 'other title', '## Second heading\nSecond 工作區 · needle[42]')
     const h = await createDesktopHost({ ...config, workspace: a }, () => {}),
       other = await createDesktopHost({ ...config, workspace: b }, () => {})
     const find = (query, scope = 'workspace', id = crypto.randomUUID()) =>
@@ -220,9 +301,11 @@ it.skipIf(!runtime)(
         match: 'Needle[42]',
       })
       expect(only.next).toBeNull()
+      expect(only.hits[0]).not.toHaveProperty('heading')
       const warm = await find('工作區')
       expect(warm).toMatchObject({ scanned: 0, reused: 1 })
       expect((await find('TOOL_ONLY_PRIVATE_MARK', 'all')).hits).toEqual([])
+      expect((await find('needle[42]', 'all')).hits[0]).not.toHaveProperty('heading')
       const ids = await find('same', 'all')
       expect(ids.hits[0].role).toBe('session')
       expect(ids.next).toBeTruthy()
@@ -239,6 +322,7 @@ it.skipIf(!runtime)(
       })
       const both = await find('needle[42]', 'project', 'paged')
       const more = await h.request('search/more', { dialog: 'find', id: 'paged', cursor: both.next })
+      for (const hit of [...both.hits, ...more.hits]) expect(hit).not.toHaveProperty('heading')
       expect(await h.request('search/more', { dialog: 'find', id: 'paged', cursor: both.next })).toEqual(more)
       const hit = [...both.hits, ...more.hits].find((x) => x.folderId === bw.sessionScope)
       const selection = {

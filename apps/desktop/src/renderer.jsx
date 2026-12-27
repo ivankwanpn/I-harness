@@ -587,7 +587,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     const saved = searchMemory.current
     if (!(scope === 'session' && historical && !jump.reading && saved?.scope === scope &&
         saved.sessionScope === info?.sessionScope && saved.sessionId === id && saved.birth === view?.birth &&
-        saved.positions?.[saved.index]?.anchor === jump.anchor && !query)) {
+        saved.origin === jump.anchor && !query)) {
       searchMemory.current = { scope, query, sessionScope: info?.sessionScope, sessionId: id, birth: view?.birth }
     }
     requestSearch((previous) => previous + 1)
@@ -2261,6 +2261,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     bridge={bridge}
                     sessionId={id}
                     sessionScope={info.sessionScope}
+                    birth={view.birth}
+                    suspended={Boolean(page)}
                     reading={!!jump.reading}
                     openFile={offline ? undefined : openWorkspaceFile}
                     memory={jump.reading ? undefined : searchMemory}

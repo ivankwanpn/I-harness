@@ -234,6 +234,176 @@ it('can land on a stop notice that is outside ordinary text search', async () =>
   expect(find('[data-search-target]')).not.toBeNull()
 })
 
+it('keeps an editable query and restores the selected hit after loading more than one page', async () => {
+  const a = { ...first, heading: '期末備註 0001' }
+  const b = { ...second, heading: '期末備註 0001' }
+  const later = hit(0, { revision: 3, anchor: '3.sample', heading: '期末備註 0002' })
+  respond = async kind => kind === 'search/start' ? page([a, b], 'next') :
+    kind === 'search/more' ? page([later]) : undefined
+  await search()
+  await type(query)
+  await tick()
+  expect(find('.neo-hit-heading').textContent).toBe(a.heading)
+  await click(find('.neo-search-footer button'))
+  await key(find('input'), 'ArrowDown')
+  await key(hits()[0], 'End')
+  expect(document.activeElement).toBe(hits()[2])
+  await key(hits()[2], 'Home')
+  expect(document.activeElement).toBe(hits()[0])
+  await key(hits()[0], 'f', { ctrlKey: true })
+  expect(document.activeElement).toBe(find('input'))
+  expect(find('input').selectionEnd).toBe(query.length)
+  await click(hits()[0])
+  expect(JSON.stringify(memory)).not.toContain('期末備註')
+  await history()
+  await key(find('section'), 'Escape')
+  await search()
+  await tick()
+  expect(hits()).toHaveLength(3)
+  expect(document.activeElement).toBe(hits()[0])
+})
+
+it('uses a single revalidation for 100 → 101 and 200 → 201, keeping the journal origin', async () => {
+  const hits = Array.from({ length: 201 }, (_, i) => hit(first.offset, {
+    revision: 603 - 3 * i, anchor: (603 - 3 * i) + '.item',
+  }))
+  const firstPage = () => page(hits.slice(0, 100), 'more1')
+  const pass = item => ({ ...passage(item.revision), anchor: item.anchor })
+  const read = (kind, args) => {
+    if (kind === 'search/start') return firstPage()
+    if (kind === 'search/more') return args.cursor === 'more1'
+      ? page(hits.slice(100, 200), 'more2') : page([hits[200]])
+    if (kind === 'history/window') return pass(hits.find(x => x.anchor === args.anchor))
+  }
+  respond = async (kind, args) => read(kind, args)
+  await search()
+  await type(query)
+  await tick()
+  await click(find('[data-hit]:last-child'))
+  const oldAnchor = hits[99].anchor
+  await history(here, pass(hits[99]))
+  bridge.request.mockClear()
+  const next = () => find('[aria-label="下一個搜尋結果"]')
+  const counter = () => find('.neo-conversation-find [role=status]').textContent
+  expect(counter()).toBe('100 / 100+')
+  expect(next().disabled).toBe(false)
+  await key(find('section'), 'F3')
+  expect(counter()).toBe('101 / 200+')
+  await key(find('section'), 'F3', { shiftKey: true })
+  expect(counter()).toBe('100 / 200+')
+  for (let i = 100; i < hits.length; i++) await click(next())
+  expect(next().disabled).toBe(true)
+  expect(counter()).toBe('201 / 201')
+  expect(memory.current).toMatchObject({ origin: oldAnchor, index: 200, loaded: 201, more: false })
+  expect(JSON.stringify(memory)).not.toContain('Private excerpt')
+  const calls = kind => bridge.request.mock.calls.filter(([name]) => name === kind).map(([,args]) => args)
+  expect(calls('search/start')).toEqual([expect.objectContaining({ scope: 'session', sessionId, birth, query, limit: 100 })])
+  expect(calls('search/more').map(x => x.cursor)).toEqual(['more1', 'more2'])
+  expect(calls('search/close')).toEqual([{ dialog: calls('search/start')[0].dialog }])
+  expect(calls('history/window').every(x => x.origin === oldAnchor)).toBe(true)
+  expect(calls('history/window').at(-1).anchor).toBe('3.item')
+})
+
+it('finds the original selection even after more than a page of newer matches arrived', async () => {
+  const pageOf = (n, base) => Array.from({ length: n }, (_, i) => hit(i * 10, { revision: base, anchor: base + '.sample' }))
+  const original = pageOf(100, 6)
+  const added = pageOf(101, 9)
+  let count = 0
+  respond = async (kind, args) => {
+    if (kind === 'search/start') return ++count === 1 ? page(original) : page(added.slice(0, 100), 'second')
+    if (kind === 'search/more') return args.cursor === 'second'
+      ? page([added[100], ...original.slice(0, 99)], 'third') : page([original[99]])
+  }
+  await search()
+  await type(query)
+  await tick()
+  await click(hits().at(-1))
+  await history()
+  await key(find('section'), 'Escape')
+  await search()
+  await tick()
+  expect(hits()).toHaveLength(201)
+  expect(document.activeElement).toBe(hits()[200])
+  expect(find('[role=alert]')).toBeNull()
+})
+
+it('advances past the exact offset even if new hits shifted the page, without rereading a shared message', async () => {
+  const newer = hit(0, { revision: 9, anchor: '9.sample' })
+  let count = 0
+  respond = async kind => {
+    if (kind === 'search/start') return page(count++ ? [newer] : [first], 'next')
+    if (kind === 'search/more') return page([first, second])
+  }
+  await search()
+  await type(query)
+  await tick()
+  await click(hits()[0])
+  await history()
+  await key(find('section'), 'F3')
+  expect(find('.neo-conversation-find [role=status]').textContent).toBe('2 / 2')
+  expect(memory.current.positions.map(x => x.offset)).toEqual([first.offset, second.offset])
+  expect(bridge.request.mock.calls.some(([method]) => method === 'history/window')).toBe(false)
+})
+
+it.each(['other workspace', 'other birth', 'other chat', 'old offset', 'stale window'])(
+  'does not move the current hit or keep a cursor after %s', async cause => {
+    const later = hit(1, { anchor: '3.sample', revision: 3 })
+    let reads = 0
+    respond = async kind => {
+      if (kind === 'history/window') return passage(9)
+      if (kind !== 'search/start') return
+      if (!reads++) return page([first], 'older')
+      if (cause === 'other workspace') later.directoryId = 'replacement'
+      if (cause === 'other birth') later.birth = 'b'.repeat(64)
+      if (cause === 'other chat') later.sessionId = 'another'
+      return page([cause === 'old offset' ? second : first, later])
+    }
+    await search()
+    await type(query)
+    await tick()
+    await click(hits()[0])
+    await history()
+    bridge.request.mockClear()
+    await key(find('section'), 'F3')
+    expect(memory.current.index).toBe(0)
+    expect(memory.current.positions).toHaveLength(1)
+    expect(find('[role=alert]').textContent).toContain('重新搜尋')
+    expect(bridge.request.mock.calls.filter(([name])=>name==='search/close')).toHaveLength(1)
+    expect(bridge.request.mock.calls.filter(([name])=>name==='history/window')).toHaveLength(cause === 'stale window' ? 1 : 0)
+  },
+)
+
+it('cancels a deferred page as soon as the historical view becomes hidden and ignores its late reply', async () => {
+  const pause = Promise.withResolvers()
+  let starts = 0
+  respond = async method => {
+    if (method === 'search/start') return ++starts === 1 ? page([first], 'more') :
+      starts === 2 ? pause.promise : page([first, second])
+    if (method === 'search/more') throw Error('Unexpected request after dismissal')
+  }
+  await search()
+  await type(query)
+  await tick()
+  await click(hits()[0])
+  await history()
+  bridge.request.mockClear()
+  const renderHistory = suspended => render(<HistoricalConversation bridge={bridge} {...here} sessionId={sessionId}
+    initial={passage()} memory={memory} onResults={back} suspended={suspended} />)
+  await key(find('section'), 'F3')
+  expect(find('[aria-label="下一個搜尋結果"]').disabled).toBe(true)
+  await key(find('section'), 'Escape')
+  expect(back).toHaveBeenCalledOnce()
+  await renderHistory(true)
+  expect(bridge.request.mock.calls.map(([name])=>name)).toEqual(['search/start', 'search/close'])
+  await renderHistory(false)
+  await act(async () => pause.resolve(page([first], 'old')))
+  expect(memory.current.index).toBe(0)
+  expect(find('[role=alert]')).toBeNull()
+  await key(find('section'), 'F3')
+  expect(memory.current.index).toBe(1)
+  expect(bridge.request.mock.calls.some(([name])=>name==='search/more')).toBe(false)
+})
+
 it('tracks rendered text across Markdown nodes without changing markup or guessing a hidden occurrence', () => {
   const row = document.createElement('div')
   row.innerHTML = '<p>🙂 One <strong>Need</strong><code>le</code> and needle</p><button>needle</button>'

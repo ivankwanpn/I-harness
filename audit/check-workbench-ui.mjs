@@ -55,6 +55,7 @@ const available = [
     'interaction-native.cjs',
     'ux-queue-native.cjs',
     'ux-navigation-native.cjs',
+    'ux-history-native.cjs',
     'ux-reading-native.cjs',
     'ux-review-native.cjs',
     'ux-terminal-native.cjs',
@@ -133,6 +134,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
       sid = {
         'ux-queue-native.cjs': 'ux-queue',
         'ux-navigation-native.cjs': 'navigation',
+        'ux-history-native.cjs': 'ux-long',
         'ux-reading-native.cjs': 'ux-reading',
         'ux-review-native.cjs': 'ux-review',
         'ux-terminal-native.cjs': 'ux-terminal',
@@ -183,12 +185,15 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
     // Keep synthetic edits, the manual PTY and the workspace picker in
     // their own tiny fixture directories in both modes.
     const review = file === 'ux-review-native.cjs'
-    const ownBooks = review || file === 'ux-terminal-native.cjs' || file === 'ux-visit-native.cjs'
+    const history = file === 'ux-history-native.cjs'
+      ? (await import('./workbench-ui/ux-history-fixture.mjs')).longHistory : null
+    const ownBooks = review || history || file === 'ux-terminal-native.cjs' || file === 'ux-visit-native.cjs'
     const workspace = ownBooks ? path.join(folder, 'books') : project
     if (ownBooks) {
       await initializeBooks(workspace)
       await commitBooks(workspace)
     }
+    const before = history && await history(workspace, env.IH_NEO_HOME, sid)
     const args = [
       '--workspace',
       workspace,
@@ -232,6 +237,12 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         assert.deepEqual(exited, { trayDisposed: true, windowClosed: true })
         Object.assign(proof, exited)
       }
+      if (history) {
+        const after = await history(workspace, env.IH_NEO_HOME, sid, true)
+        assert.deepEqual(after, before, 'Opening and reading the long conversation changed its history')
+        assert.equal(proof.ok, true, proof.error)
+        Object.assign(proof, { before, after })
+      }
       report.push({ mode, file, folder, phase, proof })
     }
   }
@@ -245,6 +256,10 @@ if (portable) {
     assert.deepEqual(dev.map((x) => x.phase), packaged.map((x) => x.phase))
     if (file === 'ptc-native.cjs' || file === 'images-native.cjs')
       assert.deepEqual(dev[0].proof, packaged[0].proof)
+    if (file === 'ux-history-native.cjs') {
+      for (const key of ['pages', 'steps', 'receipts', 'requests', 'changes', 'titles'])
+        assert.deepEqual(dev[0].proof[key], packaged[0].proof[key])
+    }
     if (file === 'goal-strip-native.cjs') {
       const { mode: a, ...before } = dev[0].proof
       const { mode: b, ...after } = packaged[0].proof

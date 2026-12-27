@@ -2,6 +2,38 @@
   container-type: inline-size;
   min-width: 0;
 }
+/* Keep controls in reach when returning to a match hundreds of rows down. */
+.neo-navigation-page:has(> .neo-transcript-search) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.neo-navigation-page > .neo-transcript-search {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  box-sizing: border-box;
+  padding-block: clamp(12px, 3vh, 28px);
+}
+.neo-transcript-search :is(.neo-search-controls, .neo-search-footer) { flex: none; }
+.neo-transcript-search .neo-search-results {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  scroll-padding-block: 4px;
+  scrollbar-gutter: stable;
+}
+.neo-transcript-search .neo-search-results:not(:empty) { padding: 2px 3px; }
+.neo-transcript-search .neo-search-message { max-height: 22vh; overflow: auto; }
+.neo-transcript-search .neo-hit-location .neo-hit-heading {
+  font-size: 12px;
+  min-width: 0;
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .neo-transcript-search .neo-search-controls select {
   min-width: 0;
   max-width: 38cqi;

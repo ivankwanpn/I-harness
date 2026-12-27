@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
 import { SearchInput } from '../build/retained.mjs'
 import { ui, uiText } from './ui-language.mjs'
+import { positionOf, positionKey as keyOf, sessionMatchLimit } from './conversation-positions.mjs'
 import './conversation-find.css'
 
 const roles = {
@@ -12,9 +13,6 @@ const roles = {
   aside: '旁問',
   'aside-answer': '旁問回覆',
 }
-const keyOf = hit => JSON.stringify([hit.folderId, hit.sessionId, hit.anchor, hit.offset])
-const position = ({ folderId, sessionId, anchor, offset, length }) => ({ folderId, sessionId, anchor, offset, length })
-
 export function ConversationSearch(props) {
   const { info, sessionId, birth } = props
   return <SearchResults key={JSON.stringify([info.sessionScope, sessionId, birth])} {...props} />
@@ -95,7 +93,7 @@ function SearchResults({ bridge, info, navigation, close, sessionId, birth, memo
     const timer = setTimeout(async () => {
       issued = true
       try {
-        const limit = current ? 100 : 30
+        const limit = current ? sessionMatchLimit : 30
         let result = await bridge.request('search/start', {
           dialog,
           id,
@@ -105,10 +103,18 @@ function SearchResults({ bridge, info, navigation, close, sessionId, birth, memo
         })
         // Revalidate by re-running the search, never by reusing old result
         // text or an expired worker cursor. Recover a hit on a later page.
-        while (active.current === id && restore.current && result.next &&
-          result.hits.length < resume.loaded + limit && !result.hits.some(hit => keyOf(hit) === chosen)) {
-          const next = await bridge.request('search/more', { dialog, id, cursor: result.next })
-          result = { ...next, hits: [...result.hits, ...next.hits] }
+        if (restore.current && result.next) {
+          const hits = [...result.hits]
+          let found = hits.some(hit => keyOf(hit) === chosen)
+          // One new answer can add more than a page of matches before
+          // the old selection. Its verified session anchor still applies.
+          while (active.current === id && restore.current && result.next &&
+            (current ? hits.length < resume.loaded || !found : !found && hits.length < resume.loaded + limit)) {
+            result = await bridge.request('search/more', { dialog, id, cursor: result.next })
+            hits.push(...result.hits)
+            found ||= result.hits.some(hit => keyOf(hit) === chosen)
+          }
+          result = { ...result, hits }
         }
         if (active.current === id) {
           if (current && result.issues?.some(item => ['WORKSPACE_CHANGED', 'STALE_HISTORY_CURSOR'].includes(item.code)))
@@ -179,7 +185,7 @@ function SearchResults({ bridge, info, navigation, close, sessionId, birth, memo
         sessionScope: hit.folderId, directoryId: hit.directoryId, scope: effectiveScope, query,
         ...(effectiveScope === 'project' && { project: currentProject }),
         sessionId: hit.sessionId, birth: current ? birth : hit.birth,
-        positions: current ? page.hits.map(position) : [position(hit)],
+        origin: hit.anchor, positions: current ? page.hits.map(positionOf) : [positionOf(hit)],
         index: current ? page.hits.indexOf(hit) : 0,
         loaded: page.hits.length, more: Boolean(page.next),
       }
@@ -204,10 +210,22 @@ function SearchResults({ bridge, info, navigation, close, sessionId, birth, memo
     }
   }
   const keys = (e) => {
-    if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey) return
+    if (e.defaultPrevented || composing || e.nativeEvent.isComposing || e.keyCode === 229 || e.altKey) return
+    if (e.ctrlKey || e.metaKey) {
+      if (!e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        const input = e.currentTarget.querySelector('input[type=search]')
+        input?.focus()
+        input?.select()
+      }
+      return
+    }
     const buttons = [...(list.current?.querySelectorAll('button[data-hit]') ?? [])]
     const at = buttons.indexOf(document.activeElement)
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (at >= 0 && (e.key === 'Home' || e.key === 'End')) {
+      e.preventDefault()
+      buttons[e.key === 'Home' ? 0 : buttons.length - 1].focus()
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!buttons.length || e.target.tagName === 'SELECT') return
       e.preventDefault()
       buttons[
@@ -276,6 +294,7 @@ function SearchResults({ bridge, info, navigation, close, sessionId, birth, memo
               <span className="neo-hit-location">
                 {current && <span className="neo-hit-number">{index + 1}</span>}
                 <strong title={current ? undefined : hit.title}>{current ? roles[hit.role] : hit.title}</strong>
+                {current && hit.heading && <span className="neo-hit-heading" dir="auto" title={hit.heading}>{hit.heading}</span>}
                 <span>{current ? uiText('紀錄 {revision}', { revision: hit.revision }) : roles[hit.role]}</span>
               </span>
               <span className="neo-hit-text">

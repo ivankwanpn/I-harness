@@ -25,6 +25,8 @@
 
 **有工作在等待**　側欄區分待回應、仍執行中與未讀結果。收合的專案仍能看到計數。切到對話後，只有視窗聚焦且對應內容捲進可視範圍，才會清掉該次未讀提醒。這些提示以目前視窗收到的通知為準。重啟不將舊紀錄一律當成未讀。
 
+**同名對話**　同一專案內有多個相同標題時，側欄會顯示來源資料夾或會話 ID 的短片段。快速開啟也能用這個提示辨認對話。原始標題和排序不變。
+
 **切換工作**　主對話、側聊和閱讀位置各自保留在目前視窗。切回仍在執行的對話後，回合計時從原來的開始點延續。計時只表示經過的時間。工具有未回覆的要求時，狀態列會指出正在等哪類結果。主回合結束時，若仍有可核對的子代理或背景工作，點狀態列的摘要即可開啟進度浮窗。關閉浮窗不會停止工作。
 
 **編輯設定**　正在改模型連線、設定代審模型或編寫新排程時，只有切換操作會丟棄改動才會提示。按 Esc 可留在原處。快速開啟不會讀取或記錄密碼欄內容。請在關閉程式前自行儲存修改。
@@ -42,6 +44,8 @@
 ## 閱讀、查證與追問
 
 Ctrl+F 搜尋目前會話的已儲存原文。點選結果後，用 F3 或 Shift+F3 逐次移動，Esc 返回搜尋結果。不同位置的同一個字串可分別定位。當 Markdown 呈現後無法核對精確選區時，仍能看到原訊息的位置。查詢和選取位置留在視窗記憶體。
+
+長對話的結果清單可獨立捲動，搜尋詞和範圍保持可見。相同短句可透過該則訊息開頭的標題分辨。清單中按 Home 或 End 跳到已載入的第一或最後一筆，再按 Ctrl+F 可直接修改查詢。在命中片段按 F3 到達目前清單邊界時，如果還有更多結果，會核對原紀錄和文字位置再載入下一批。
 
 切換前若在頁尾，回來時繼續跟隨最新內容。往上閱讀後切換，會回到原來的段落。主對話太長、位置超過可以直接載入的區段時，選「回到上次閱讀位置」打開原文。側聊僅在已載入或可補一頁的範圍內復位。
 
@@ -78,6 +82,8 @@ Ctrl+F 搜尋目前會話的已儲存原文。點選結果後，用 F3 或 Shift
 
 以上對照採用固定版本的原始碼、互動測試與公開文件。沒有把其他產品的測試結果計為 Neo 的驗收結果。
 
+長對話另外核對 [ZCode 同一段落中的位置](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/v4/conversationFindIndex.ts)、[OpenCode 搜尋計數和預覽](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/desktop/features/find/src/view.rs)、[OpenCode 尚未取齊結果的處理](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/desktop/features/find/src/machine.rs) 與 [DSH 記錄索引](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/client/ui-trajectory/src/client/trajectory-search-index.ts)。Neo 的搜尋內容沿用公開段落，沒有把其他回合的文字拿來當作結果標題。
+
 ## 重現桌面驗收
 
 [桌面驗收程式](../audit/check-workbench-ui.mjs)在指定的測試位置建立合成工作區與獨立應用程式資料。使用本機模型替身，僅測試桌面行為與實際發送的請求。輸出 `report.json` 含各流程收據。傳入已解壓的免安裝資料夾即可比較開發版和打包版。
@@ -90,6 +96,7 @@ node audit/check-workbench-ui.mjs "$QaDirectory" "$Runtime" "$PortableFolder" --
 | --- | --- |
 | [對話、設定與重開](../audit/workbench-ui/ux-navigation-native.cjs) | 三種語言、窄窗、選取追問、保留未儲存編輯。重開不會重送。 |
 | [工作區往返](../audit/workbench-ui/ux-visit-native.cjs) | 草稿留在原對話。分支可編輯原始斜線文字，不會自行啟用目標。 |
+| [長對話搜尋](../audit/workbench-ui/ux-history-native.cjs) | 用 410 個回合、1,230 筆事件和同名的另一個對話，驗證跨頁下一筆、回到清單、原稿及重開後的日誌摘要。 |
 | [排隊與引導](../audit/workbench-ui/ux-queue-native.cjs) | 核對送出的內容順序、撤回及計時。另用[跨頁測試](../apps/desktop/test/queue-display-page.test.mjs)檢查大量工具紀錄。 |
 | [閱讀與未讀](../audit/workbench-ui/ux-reading-native.cjs) | 往返後量度同一段落的偏移量。可用 `IH_NEO_QA_READING_WINDOW=cover` 讓第二個測試視窗遮住再離開。 |
 | [檢閱、搜尋與引用](../audit/workbench-ui/ux-review-native.cjs) | 驗證 1,100 列明細的兩次變更，對照歷史版本、行號和引用正文。 |
