@@ -1,4 +1,41 @@
 .neo-nav-tree { overscroll-behavior: contain; overflow-x: hidden; }
+.neo-chat-activity {
+  container: chat-counts / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 3px;
+}
+.neo-chat-activity button, .neo-folder-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ih-muted);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.neo-chat-activity button:hover, .neo-chat-activity button:focus-visible { background: var(--ih-hover); }
+.neo-chat-activity b { display: none; font-weight: 500; }
+@container chat-counts (max-width: 252px) {
+  .neo-chat-activity:has(> button:nth-child(3)) button { flex: 1; justify-content: center; }
+  .neo-chat-activity:has(> button:nth-child(3)) span { display: none; }
+  .neo-chat-activity:has(> button:nth-child(3)) b { display: inline; }
+}
+.neo-chat-activity button[data-kind="0"], .neo-folder-status[data-pending],
+.neo-sidebar nav button svg.neo-session-wait { color: var(--ih-warning); }
+.neo-chat-activity button[data-kind="2"], .neo-sidebar nav button svg.neo-session-running { color: var(--ih-accent); }
+.neo-folder-status { padding: 0; font-size: 11px; flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .neo-session-running { animation: neo-session-spin 1.3s linear infinite; }
+}
+@keyframes neo-session-spin { to { transform: rotate(1turn); } }
 .neo-sidebar input[type="search"]::-webkit-search-cancel-button { display: none; }
 .neo-title-edit .neo-rename-source {
   margin: 0 0 10px;

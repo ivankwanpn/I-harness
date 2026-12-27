@@ -386,18 +386,26 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
     if (router.isActive(instance)) win.webContents.send('neo:event', notice, instance.visit)
     else if (
       instance?.scope &&
-      (notice.type === 'committed' ||
-        notice.type === 'session/attention' ||
+      ((fact && ['input/admitted', 'turn/start', 'turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type)) ||
         notice.type === 'title/changed' ||
+        notice.type === 'disconnected' ||
         notice.type === 'approval/pending' ||
+        notice.type === 'computer-use/pending' ||
         notice.type === 'question/pending')
     ) {
+      // Keep the other workspace's sequence separate from the foreground
+      // transcript. Never forward prompts, answers or approval handles.
       router.active?.output({
         type: 'navigation/activity',
         folderId: instance.scope,
         sessionId: notice.sessionId,
-        event: notice.event ?? notice.record?.fact?.type ?? notice.type,
-        ...(['approval/pending', 'question/pending'].includes(notice.type) && { waiting: !!notice.item }),
+        birth: notice.birth,
+        sourceSequence: notice.sequence,
+        event: fact?.type ?? notice.type,
+        ...(fact && { revision: notice.record.revision }),
+        ...(fact?.type === 'turn/end' && !fact.answer && !notice.record.changeRevision &&
+          !notice.record.goalReplyMissing && { silent: true }),
+        ...(notice.type.endsWith('/pending') && { waiting: notice.waiting ?? !!notice.item }),
       })
     } else if (
       notice.type === 'models/changed' ||

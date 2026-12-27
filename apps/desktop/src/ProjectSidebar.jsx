@@ -1,19 +1,31 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Ellipsis, Folder, FolderOpen, FolderPlus, SquarePen, Pin, Plus } from 'lucide-react'
+import { Bell, CircleDot, Ellipsis, Folder, FolderOpen, FolderPlus, LoaderCircle, SquarePen, Pin, Plus } from 'lucide-react'
 import { SearchInput } from '../build/retained.mjs'
 import { uiText } from './ui-language.mjs'
 import { projectHints, projectRows } from './project-rows.mjs'
 import { ArchiveConversations, SessionList, sessionRows, useSessionLists } from './ProjectSessions.jsx'
 import { useSidebarMenu } from './SidebarMenu.jsx'
-import { lastActivity, recordActivity } from './project-activity.mjs'
+import { activityNavigation, lastActivity, recordActivity, sessionActivity } from './project-activity.mjs'
 
-export function useProjects(bridge, scope, tree, sessions) {
+export function useProjects(bridge, scope, tree, sessions, embedded = false) {
   const [state, setState] = useState(tree.catalog ?? null),
     [error, setError] = useState('')
   const [opening, setOpening] = useState(false)
   const [openError, setOpenError] = useState('')
   const generation = useRef(0)
-  const [, render] = useState(0)
+  const [activityVersion, render] = useState(0)
+  const observedSessions = useCallback((folderId, list) => {
+    const entries = tree.activity?.get(folderId)
+    if (!entries?.size) return
+    let changed = false
+    for (const { id, birth } of list) {
+      if (birth && entries.has(id) && entries.get(id).birth !== birth) {
+        entries.delete(id)
+        changed = true
+      }
+    }
+    if (changed) render(n => n + 1)
+  }, [tree])
   useEffect(() => {
     if (!scope || !sessions?.length || !tree.dates) return
     const newest = sessions.reduce((latest, item) => Math.max(latest, item.updatedAt ?? 0), 0)
@@ -41,7 +53,7 @@ export function useProjects(bridge, scope, tree, sessions) {
     void refresh()
     const off = bridge.onEvent((n) => {
       if (n.type === 'navigation/changed') void refresh()
-      if (recordActivity(tree, scope, n)) render((n) => n + 1)
+      if (!embedded && recordActivity(tree, scope, n)) render((n) => n + 1)
     })
     window.addEventListener('focus', refresh)
     return () => {
@@ -49,9 +61,14 @@ export function useProjects(bridge, scope, tree, sessions) {
       off()
       window.removeEventListener('focus', refresh)
     }
-  }, [refresh, bridge])
+  }, [refresh, bridge, embedded])
   const edit = async (command, revision = state?.revision) => {
     if (!state) throw Error('請先重新讀取專案清單。')
+    // A menu or bulk selection can predate the start of a turn.
+    if (command.action === 'archive' && command.archived && command.sessions.some(s => {
+      const status = sessionActivity(tree, s.folderId, s.id, s.birth)
+      return status.running || status.waiting
+    })) throw Error(uiText('對話正在執行或等候回應，暫時無法封存。'))
     try {
       await bridge.request('settings/projects-edit', { ...command, revision })
     } finally {
@@ -87,6 +104,8 @@ export function useProjects(bridge, scope, tree, sessions) {
   }
   return {
     tree,
+    activityVersion,
+    observedSessions,
     bridge,
     recordedSessions: sessions,
     state,
@@ -104,6 +123,32 @@ export function useProjects(bridge, scope, tree, sessions) {
   }
 }
 
+function ActivityCounts({ activity, close }) {
+  const counts = [activity.pendingCount, activity.runningCount, activity.unreadCount]
+  if (!counts.some(Boolean)) return null
+  const actions = [
+    [Bell, '待處理 {count}', '下一個待處理對話', activity.nextPending],
+    [LoaderCircle, '執行中 {count}', '下一個執行中的對話', activity.nextRunning],
+    [CircleDot, '未讀 {count}', '下一個未讀對話', activity.nextUnread],
+  ]
+  return (
+    <div className="neo-chat-activity" role="group" aria-label={uiText('對話活動')}>
+      {actions.map(([Icon, label, action, run], i) => {
+        const count = counts[i]
+        if (!count) return null
+        const status = uiText(label, { count })
+        return (
+          <button type="button" key={label} data-kind={i} aria-label={uiText(action) + ' · ' + status}
+            title={uiText(action)} onClick={() => { if (run()) close() }}>
+            <Icon size={13} aria-hidden="true" />
+            <span>{status}</span><b aria-hidden="true">{count}</b>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export function ProjectSidebar({
   info,
   navigation: nav,
@@ -116,7 +161,7 @@ export function ProjectSidebar({
   close,
   sort,
   needsApproval,
-  attention,
+  activity,
   unavailableSessions,
   manage,
   onRenamed,
@@ -132,6 +177,7 @@ export function ProjectSidebar({
   const query = search.trim().toLocaleLowerCase()
   const unbound = info?.mode === 'home'
   const scope = info?.sessionScope
+  activity ??= nav.activity ?? activityNavigation(nav, scope, current, needsApproval)
   const rows = projectRows(nav.state, tree)
   const hints = projectHints(rows)
   const archivedProject = rows.find((project) => project.id === archive)
@@ -157,7 +203,6 @@ export function ProjectSidebar({
   useEffect(() => {
     if (!scope || !containing) return
     tree.expanded.add(containing.id)
-    tree.activity.get(scope)?.delete(current)
     if (current && tree.collapsed?.has(containing.id)) {
       const next = new Set(tree.collapsed)
       next.delete(containing.id)
@@ -196,7 +241,7 @@ export function ProjectSidebar({
   }
   const isExpanded = (p) => (p === containing || tree.expanded.has(p.id)) && !collapsed.has(p.id)
   const folders = rows.filter((p) => (query && searchReady) || isExpanded(p)).flatMap((p) => p.folders)
-  const { data, retry } = useSessionLists(nav.bridge, folders, scope)
+  const { data, retry } = useSessionLists(nav.bridge, folders, scope, nav.observedSessions)
   const visible = [],
     issues = []
   let loading = !nav.state && !nav.error
@@ -249,6 +294,7 @@ export function ProjectSidebar({
           新對話
         </button>
       )}
+      <ActivityCounts activity={activity} close={close} />
       <header className="neo-nav-heading" onContextMenu={menu.sectionMenu}>
         <button className="neo-nav-projects" onClick={() => manage()}>
           專案
@@ -290,6 +336,13 @@ export function ProjectSidebar({
       </header>
       <div className="neo-nav-tree">
         {visible.map(({ project, expanded, list }) => {
+          const [pending, working, unread] = expanded ? [] : activity.counts(project.id)
+          const statuses = [
+            pending && uiText('待處理 {count}', { count: pending }),
+            working && uiText('執行中 {count}', { count: working }),
+            unread && uiText('未讀 {count}', { count: unread }),
+          ].filter(Boolean)
+          const summary = statuses.join(' · ') || undefined
           return (
             <div key={project.id} className="neo-nav-folder" data-project-id={project.id}>
               <div
@@ -302,6 +355,7 @@ export function ProjectSidebar({
                   className="neo-nav-target"
                   aria-expanded={expanded}
                   aria-label={'專案 ' + project.name}
+                  aria-description={summary}
                   title={project.folders.map((f) => f.path).join('\n') || project.name}
                   onClick={() => (project.primary ? toggle(project, expanded) : manage(false, project.id))}
                 >
@@ -309,10 +363,8 @@ export function ProjectSidebar({
                   <span>{project.name}</span>
                   {hints.has(project.id) && <small>{hints.get(project.id)}</small>}
                   {project.pinned && <Pin size={11} aria-label="已釘選" />}
-                  {!expanded &&
-                    project.folders.some(
-                      (f) => tree.activity.get(f.id)?.size || tree.waiting?.get(f.id)?.size,
-                    ) && <i className="neo-session-attention" aria-label="會話有更新" />}
+                  {summary && <strong className="neo-folder-status" data-pending={!!pending || undefined}
+                    title={summary}>{statuses[0]}</strong>}
                 </button>
                 <button
                   type="button"
@@ -345,7 +397,7 @@ export function ProjectSidebar({
                   running={running}
                   list={list}
                   choose={choose}
-                  attention={attention}
+                  activity={activity}
                   approvals={needsApproval}
                   close={close}
                   query={query}
@@ -387,6 +439,7 @@ export function ProjectSidebar({
       {archivedProject && (
         <ArchiveConversations
           nav={nav}
+            activity={activity}
           project={archivedProject}
           initiallyArchived
           close={() => openArchive(null)}

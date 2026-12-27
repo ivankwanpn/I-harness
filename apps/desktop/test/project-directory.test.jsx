@@ -97,6 +97,7 @@ async function mount({ state = catalog, initial, pick, save, edit, sessions, com
       for (const listener of [...listeners]) listener(event)
     })
   return {
+    tree,
     discard,
     emit,
     update(next) {
@@ -543,6 +544,30 @@ const archiveRows = () =>
     return [label.title, text(label.querySelector('span')), text(label.querySelector('small')), el.checked]
   })
 
+it('lets the main workbench observe activity even if an embedded chat subscribes first', async () => {
+  const listeners = new Set()
+  const tree = { activity: new Map(), questions: { sync: vi.fn() } }
+  const bridge = {
+    request: async () => catalog,
+    onEvent(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+  function Workbench({ embedded }) {
+    const nav = useProjects(bridge, api.id, tree, [], embedded)
+    return <output data-surface={embedded ? 'side' : 'main'}>{nav.activityVersion}</output>
+  }
+  await act(async () => root.render(<><Workbench embedded /><Workbench embedded={false} /></>))
+  await act(async () => {
+    for (const listener of listeners)
+      listener({ type: 'question/pending', sequence: 4, sessionId: serverChat.id, birth: serverChat.birth, item: {} })
+  })
+  expect(tree.questions.sync).toHaveBeenCalledTimes(1)
+  expect(text(find('[data-surface=main]'))).toBe('1')
+  expect(text(find('[data-surface=side]'))).toBe('0')
+})
+
 it('keeps the active folder local and routes a same-id peer to its own folder', async () => {
   const request = vi.fn(async () => ({ sessions: [mobileChat] }))
   const choose = vi.fn()
@@ -601,6 +626,16 @@ it('expands only the requested sources, merges by activity and opens only the cl
   await click(title('lab'))
   expect(title('lab').ariaExpanded).toBe('false')
   expect(chats()).toEqual([])
+})
+
+it('drops an update when a fresh foreign catalog identifies a replacement log', async () => {
+  const { emit, tree } = await mount({ sessions: vi.fn(lists) })
+  await emit({ type: 'navigation/activity', folderId: api.id, sessionId: 'main', birth: 'e'.repeat(64),
+    event: 'turn/end', revision: 3 })
+  expect(tree.activity.get(api.id).get('main').unread).toBe('turn/end')
+  await click(title('lab'))
+  expect(tree.activity.get(api.id).has('main')).toBe(false)
+  expect(find('.neo-session-attention')).toBeNull()
 })
 
 it('retries a partial read and ignores superseded session lists and unrelated activity', async () => {
@@ -734,4 +769,25 @@ it('never archives a replacement log using a previous selection, even on a stand
       },
     ],
   ])
+})
+
+it('keeps a background chat out of bulk archive while it runs or awaits a decision', async () => {
+  const edit = vi.fn()
+  const sessions = vi.fn(() => ({ sessions: [serverChat] }))
+  const { emit } = await mount({ edit, sessions })
+  await more('inbox', '封存對話')
+  await click(boxes()[0])
+  const update = (event, rest) => emit({
+    type: 'navigation/activity', folderId: loose.id, sessionId: serverChat.id, birth: serverChat.birth,
+    event, ...rest,
+  })
+  await update('turn/start', { revision: 1 })
+  expect(boxes()[0].disabled).toBe(true)
+  expect(button('封存對話').disabled).toBe(true)
+  await update('approval/pending', { waiting: true })
+  await update('turn/end', { revision: 3 })
+  expect(boxes()[0].disabled).toBe(true)
+  await update('approval/pending', { waiting: false })
+  expect(boxes()[0].disabled).toBe(false)
+  expect(edit).not.toHaveBeenCalled()
 })

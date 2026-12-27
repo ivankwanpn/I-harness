@@ -1,8 +1,10 @@
 import { sideParent } from './side-session.mjs'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Ellipsis, MessageSquare, Pin, ShieldAlert, X, SquarePen } from 'lucide-react'
+import { ChevronDown, ChevronUp, Ellipsis, LoaderCircle, MessageCircleQuestion, MessageSquare, Monitor,
+  Pin, ShieldAlert, X, SquarePen } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { folderLabel } from './project-rows.mjs'
+import { sessionActivity } from './project-activity.mjs'
 import { preferenceKey } from './workspace-preferences.mjs'
 import { uiText } from './ui-language.mjs'
 import { conversationTarget } from './composer-references.mjs'
@@ -32,7 +34,7 @@ const changes = new Set([
 
 // A read returns a whole folder. Keep it across edits to the query and count
 // superseded reads against the limit until their IPC requests actually settle.
-function sessionReader(bridge, update) {
+function sessionReader(bridge, update, observedSessions) {
   const wanted = new Map(),
     pending = new Set()
   let active = 0
@@ -43,6 +45,7 @@ function sessionReader(bridge, update) {
     try {
       const list = await bridge.request('navigation/sessions', { folderId })
       if (wanted.get(folderId) !== ticket) return
+      observedSessions?.(folderId, list.sessions)
       const names = list.sessions.some((s) => !s.title) ? savedTitles(folderId) : {}
       put({ ...list, names })
     } catch (e) {
@@ -97,10 +100,10 @@ function sessionReader(bridge, update) {
 }
 
 // The sidebar shares one reader across expanded projects and search results.
-export function useSessionLists(bridge, folders, omit) {
+export function useSessionLists(bridge, folders, omit, observedSessions) {
   const ids = JSON.stringify(folders.filter((f) => f.id !== omit).map((f) => f.id))
   const [data, update] = useState(new Map())
-  const reader = useMemo(() => sessionReader(bridge, update), [bridge])
+  const reader = useMemo(() => sessionReader(bridge, update, observedSessions), [bridge, observedSessions])
   useEffect(reader.subscribe, [reader])
   useEffect(() => reader.sync(JSON.parse(ids)), [reader, ids])
   return { data, retry: reader.retry }
@@ -148,7 +151,7 @@ export function sessionRows(project, data, { scope, local, unavailableSessions, 
 
 export function ProjectSessions(props) {
   const { nav, project, scope } = props
-  const { data, retry } = useSessionLists(nav.bridge, project.folders, scope)
+  const { data, retry } = useSessionLists(nav.bridge, project.folders, scope, nav.observedSessions)
   return (
     <SessionList {...props} list={sessionRows(project, data, props)} retry={() => retry(project.folders)} />
   )
@@ -159,7 +162,7 @@ export function SessionList({
   project,
   current,
   choose,
-  attention,
+  activity = nav.activity,
   approvals,
   query,
   close,
@@ -174,18 +177,17 @@ export function SessionList({
   const items = rows.map((row) => {
     const { folder, s, active } = row
     const selected = active && s.id === current
-    const waiting = nav.tree.waiting?.get(folder.id)?.get(s.id)
-    const marker = waiting ?? (active ? attention?.get(s.id) : nav.tree.activity.get(folder.id)?.get(s.id))
-    const approval = (active && approvals?.includes(s.id)) || marker === 'approval/pending'
+    const state = activity?.status(folder.id, s.id, s.birth) ?? sessionActivity(nav.tree, folder.id, s.id, s.birth)
+    const waiting = state.waiting ?? (active && approvals?.includes(s.id) ? 'approval/pending' : undefined)
     const hasDraft = !selected && !!nav.tree.drafts?.get(folder.id, s.id, s.birth)
-    return { ...row, selected, marker, approval, hasDraft, running: selected && running }
+    return { ...row, selected, waiting, unread: state.unread, hasDraft, running: state.running || (selected && running) }
   })
   // Always keep the current row and conversations needing attention within reach.
   const brief =
     menu && !query
       ? items.filter(
           (row, index) =>
-            index < 6 || row.selected || row.pinned || row.marker || row.approval || row.hasDraft,
+            index < 6 || row.selected || row.pinned || row.waiting || row.running || row.unread || row.hasDraft,
         )
       : items
   const remaining = items.length - brief.length
@@ -198,7 +200,7 @@ export function SessionList({
   return (
     <nav className="neo-nav-sessions" aria-label="會話">
       {(showAll ? items : brief).map((row) => {
-        const { folder, s, active, name, pinned, selected, approval, marker } = row
+        const { folder, s, active, name, pinned, selected, waiting, unread } = row
         const key = identity(folder, s)
         const available = menu && !!s.birth && !nav.opening
         const openMenu = available ? (e) => menu.sessionMenu(e, project, row, key) : undefined
@@ -234,27 +236,16 @@ export function SessionList({
               )}
               <span>{name}</span>
               {row.hasDraft && <SquarePen size={13} aria-label="有未送出的草稿" />}
-              {approval ? (
-                <ShieldAlert size={14} aria-label="待核準" />
-              ) : (
-                !selected &&
-                marker && (
-                  <i
-                    className="neo-session-attention"
-                    data-state={marker}
-                    role="img"
-                    aria-label={
-                      {
-                        'turn/end': '新回覆',
-                        'turn/failed': '回合失敗',
-                        'turn/stopped': '已停止',
-                        'turn/interrupted': '已中斷',
-                        'question/pending': '等待回答',
-                      }[marker] ?? '會話有更新'
-                    }
-                  />
-                )
-              )}
+              {waiting === 'approval/pending' && <ShieldAlert className="neo-session-wait" size={14} aria-label="待核準" />}
+              {waiting === 'question/pending' && <MessageCircleQuestion className="neo-session-wait" size={14} aria-label="等待回答" />}
+              {waiting === 'computer-use/pending' && <Monitor className="neo-session-wait" size={14} aria-label="等待電腦操作核准" />}
+              {!waiting && row.running && <LoaderCircle className="neo-session-running" size={14} aria-label="執行中" />}
+              {unread && <i className="neo-session-attention" data-state={unread} role="img" aria-label={uiText({
+                'turn/end': '新回覆',
+                'turn/failed': '回合失敗',
+                'turn/stopped': '已停止',
+                'turn/interrupted': '已中斷',
+              }[unread])} />}
             </button>
             {available && (
               <button
@@ -304,13 +295,13 @@ export function SessionList({
   )
 }
 
-export function ArchiveConversations({ nav, project, close, initiallyArchived = false }) {
+export function ArchiveConversations({ nav, project, close, initiallyArchived = false, activity = nav.activity }) {
   const modal = useRef(null)
   const [archived, switchTab] = useState(initiallyArchived)
   const [selected, pick] = useState(new Set())
   const [busy, lock] = useState(false)
   const [error, issue] = useState('')
-  const { data, retry } = useSessionLists(nav.bridge, project.folders)
+  const { data, retry } = useSessionLists(nav.bridge, project.folders, undefined, nav.observedSessions)
   const rows = [],
     errors = []
   let loading = false
@@ -327,11 +318,14 @@ export function ArchiveConversations({ nav, project, close, initiallyArchived = 
     if (list.unavailable)
       errors.push(uiText('有 {count} 份會話紀錄暫時無法讀取。', { count: list.unavailable }))
     for (const s of list.sessions) {
-      if (s.birth && !!hidden(f, s) === archived)
-        rows.push({ f, s, key: identity(f, s), name: s.title || titleFor(list.names, s.id) })
+      if (!s.birth || !!hidden(f, s) !== archived) continue
+      const status = activity?.status(f.id, s.id, s.birth) ?? sessionActivity(nav.tree, f.id, s.id, s.birth)
+      rows.push({ f, s, key: identity(f, s), name: s.title || titleFor(list.names, s.id),
+        blocked: !archived && !!(status.running || status.waiting) })
     }
   }
-  const selectedRows = rows.filter((r) => selected.has(r.key))
+  const available = rows.filter(r => !r.blocked)
+  const selectedRows = available.filter((r) => selected.has(r.key))
   useLayoutEffect(() => {
     const m = modal.current
     if (m.showModal) m.showModal()
@@ -409,18 +403,18 @@ export function ArchiveConversations({ nav, project, close, initiallyArchived = 
             <label className="project-source">
               <input
                 type="checkbox"
-                disabled={busy}
-                checked={selectedRows.length === rows.length}
-                onChange={(e) => pick(new Set(e.target.checked ? rows.map((r) => r.key) : []))}
+                disabled={busy || !available.length}
+                checked={!!available.length && selectedRows.length === available.length}
+                onChange={(e) => pick(new Set(e.target.checked ? available.map((r) => r.key) : []))}
               />
               全選
             </label>
-            {rows.map(({ name, f, key }) => (
-              <label key={key} title={f.path} className="project-source">
+            {rows.map(({ name, f, key, blocked }) => (
+              <label key={key} title={blocked ? uiText('對話正在執行或等候回應，暫時無法封存。') : f.path} className="project-source">
                 <input
                   type="checkbox"
-                  disabled={busy}
-                  checked={selected.has(key)}
+                  disabled={busy || blocked}
+                  checked={!blocked && selected.has(key)}
                   onChange={() => {
                     const next = new Set(selected)
                     if (!next.delete(key)) next.add(key)

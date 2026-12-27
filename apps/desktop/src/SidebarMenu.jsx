@@ -271,7 +271,7 @@ export function useSidebarMenu({ nav, manage, onRenamed, onReference, openArchiv
     ])
   }
   function sessionMenu(event, project, row, key) {
-    const { folder, s, name, pinned, approval, marker } = row
+    const { folder, s, name, pinned, waiting } = row
     const conversation = { folderId: folder.id, sessionId: s.id, birth: s.birth }
     const mark = (options) => sessionMarker(project, folder, s, options)
     const archive = () =>
@@ -287,7 +287,7 @@ export function useSidebarMenu({ nav, manage, onRenamed, onReference, openArchiv
         () => run(() => nav.edit(mark({ action: 'pin-session', pinned: !pinned }))),
       ],
       ['重新命名', Pencil, () => edit({ name, project, conversation })],
-      !approval && marker !== 'question/pending' && !row.running && ['封存對話', Archive, archive, true],
+      !waiting && !row.running && ['封存對話', Archive, archive, true],
     ])
   }
   function sectionMenu(event) {

@@ -3,6 +3,8 @@ import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectSidebar } from '../src/ProjectSidebar.jsx'
 import { ArchiveConversations } from '../src/ProjectSessions.jsx'
+import { recordActivity } from '../src/project-activity.mjs'
+import { useProjectActivity } from '../src/useProjectActivity.jsx'
 import { preferenceKey } from '../src/workspace-preferences.mjs'
 
 vi.mock('../build/retained.mjs', () => ({
@@ -59,7 +61,7 @@ beforeEach(async () => {
   read = vi.fn(lists)
   nav = {
     state: catalog,
-    tree: { expanded: new Set(), collapsed: new Set(), activity: new Map(), waiting: new Map() },
+    tree: { expanded: new Set(), collapsed: new Set(), activity: new Map() },
     open: vi.fn(),
     compose: vi.fn(),
     pickConversation: vi.fn(),
@@ -99,7 +101,8 @@ const render = (props = {}) =>
 it('searches unopened projects from home after a pause and only visits an explicit selection', async () => {
   const pending = Promise.withResolvers()
   read.mockImplementation((id) => (id === b.id ? pending.promise : lists(id)))
-  nav.tree.activity.set(b.id, new Map([[second.id, 'turn/end']]))
+  recordActivity(nav.tree, a.id, { type: 'navigation/activity', folderId: b.id, birth: second.birth,
+    sessionId: second.id, event: 'turn/end', revision: 3 })
   await render()
   await type('  ')
   await tick()
@@ -143,10 +146,118 @@ it('keeps a matching project open when clicked before its titles arrive', async 
   expect(nav.pickConversation).not.toHaveBeenCalled()
 })
 
+it('shows hidden and active work without opening folders and goes to the right pending chat', async () => {
+  const active = { ...first, id: 'work' }
+  const rows = [first, ...Array.from({ length: 8 }, (_, i) => ({ ...first, id: 'chat-' + i })), active]
+  const props = { info: { sessionScope: a.id }, current: 'main', sessions: rows, label: id => id }
+  nav.recordedSessions = rows
+  const notice = (event, fields = {}) => recordActivity(nav.tree, a.id, {
+    type: 'navigation/activity', folderId: b.id, sessionId: second.id, birth: second.birth, event, ...fields,
+  })
+  recordActivity(nav.tree, a.id, { type: 'committed', sessionId: active.id, birth: active.birth,
+    record: { revision: 2, fact: { type: 'turn/start' } } })
+  notice('turn/start', { revision: 1 })
+  notice('question/pending', { waiting: true })
+  await render(props)
+  expect(read).not.toHaveBeenCalled()
+  expect(find('.neo-folder-status').textContent).toBe('待處理 1')
+  expect(find('[data-session-id="work"] .neo-session-running')).not.toBeNull()
+  await click(find('[aria-label="對話選項 work"]'))
+  expect(all('[role=menuitem]').map(el => el.textContent)).not.toContain('封存對話')
+  await click(find('[aria-label="對話選項 work"]'))
+  await click(find('[title="下一個待處理對話"]'))
+  expect(nav.pickConversation).toHaveBeenCalledExactlyOnceWith(b, 'main')
+  notice('question/pending', { waiting: false })
+  notice('turn/failed', { revision: 4 })
+  await render(props)
+  expect(find('[title="下一個待處理對話"]')).toBeNull()
+  expect(find('.neo-folder-status').textContent).toBe('未讀 1')
+  await click(find('[title="下一個未讀對話"]'))
+  expect(nav.pickConversation).toHaveBeenCalledTimes(2)
+  expect(read).not.toHaveBeenCalled()
+})
+
+it('acknowledges only a visible terminal row of the focused, successfully loaded chat', async () => {
+  let focused = false, frame, top = 20
+  const reader = { jump: vi.fn(() => true), latest: vi.fn() }
+  const readingNavigation = { current: reader }
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  document.hasFocus = () => focused
+  window.requestAnimationFrame = cb => { frame = cb; return 1 }
+  window.cancelAnimationFrame = () => { frame = null }
+  const paint = () => act(async () => { const run = frame; frame = null; run?.() })
+  const end = revision => ({ revision, fact: { type: 'turn/end', answer: 'Done' } })
+  function receive(revision) {
+    recordActivity(nav.tree, a.id, { type: 'committed', sessionId: first.id, birth: first.birth, record: end(revision) })
+    nav.activityVersion = revision
+  }
+  function Chat({ visible, view, embedded }) {
+    const thread = React.useRef()
+    const activity = useProjectActivity({ navigation: nav, scope: a.id, current: first.id,
+      visible, view, thread, embedded, readingNavigation })
+    return <div ref={thread} data-count={activity.unreadCount}>
+      <button onClick={activity.nextUnread}>Unread</button>
+      <div className="neo-timeline-area">
+        <div className="timeline"><div data-row-id={'message:' + view?.headRevision} /></div>
+      </div>
+      <div className="compaction-notice" />
+    </div>
+  }
+  const show = (revision, visible = true, embedded = false) => act(async () => {
+    const view = revision && { sessionId: first.id, birth: first.birth, headRevision: revision, records: [end(revision)] }
+    root.render(<Chat visible={visible} view={view} embedded={embedded} />)
+  })
+  const count = () => find('[data-count]').dataset.count
+  receive(3)
+  await show(null)
+  await paint()
+  expect(count()).toBe('1')
+  await show(2)
+  await paint()
+  expect(count()).toBe('1')
+  await show(3, false)
+  await paint()
+  expect(count()).toBe('1')
+  await show(3)
+  find('[data-count]').getBoundingClientRect = () => ({ top: 0, bottom: 440, height: 440 })
+  find('.timeline').getBoundingClientRect = () => ({ top: 0, bottom: 410, height: 410 })
+  find('[data-row-id]').getBoundingClientRect = () => ({ top, bottom: top + 30, height: 30 })
+  await paint()
+  expect(count()).toBe('1')
+  top = 418
+  focused = true
+  window.dispatchEvent(new window.Event('focus'))
+  await paint()
+  // The row is mounted at 418, within the thread but below the scroller.
+  expect(count()).toBe('1')
+  await click(find('[data-count] button'))
+  expect(reader.jump).toHaveBeenCalledExactlyOnceWith('message:3')
+  expect(reader.latest).not.toHaveBeenCalled()
+  await paint()
+  expect(count()).toBe('1')
+  reader.jump.mockReturnValue(false)
+  await click(find('[data-count] button'))
+  expect(reader.latest).toHaveBeenCalledTimes(1)
+  expect(count()).toBe('1')
+  top = 20
+  find('.timeline').dispatchEvent(new window.Event('scroll'))
+  receive(6)
+  await paint()
+  expect(nav.tree.activity.get(a.id).get(first.id).unreadRevision).toBe(6)
+  await show(6, true, true)
+  await paint()
+  expect(count()).toBe('1')
+  await show(6)
+  await paint()
+  expect(count()).toBe('0')
+  expect(read).not.toHaveBeenCalled()
+})
+
 it('filters previously expanded rows, reuses their reads and restores the original expansion on clear', async () => {
   nav.tree.expanded = new Set(['alpha', 'beta'])
   nav.tree.collapsed.add('beta')
-  nav.tree.waiting.set(b.id, new Map([[second.id, 'approval/pending']]))
+  recordActivity(nav.tree, a.id, { type: 'navigation/activity', folderId: b.id, birth: second.birth,
+    sessionId: second.id, event: 'approval/pending', waiting: true })
   await render()
   expect(chats()).toEqual(['First plan'])
   expect(read.mock.calls).toEqual([['a']])
@@ -166,7 +277,7 @@ it('filters previously expanded rows, reuses their reads and restores the origin
   expect(projects()).toEqual(['alpha', 'beta'])
   expect(chats()).toEqual(['First plan'])
   expect(find('[aria-label="專案 Beta"]').ariaExpanded).toBe('false')
-  expect(find('[aria-label="會話有更新"]')).not.toBeNull()
+  expect(find('.neo-folder-status').textContent).toBe('待處理 1')
   expect([...nav.tree.expanded]).toEqual(['alpha', 'beta'])
   expect([...nav.tree.collapsed]).toEqual(['beta'])
   expect(read.mock.calls).toEqual([['a'], ['b']])
@@ -413,13 +524,13 @@ it('keeps pins, current and pending visible in a long group and never truncates 
     ...catalog,
     folders: [{ ...a, pinnedSessions: [{ id: '15', birth: sessions[14].birth }] }, b],
   }
+  recordActivity(nav.tree, a.id, { type: 'question/pending', sessionId: '14', birth: sessions[13].birth, item: {} })
   await render({
     info: { sessionScope: 'a' },
     current: '18',
     sessions,
     label: (id) => 'Topic ' + id,
     needsApproval: ['12'],
-    attention: new Map([['14', 'question/pending']]),
   })
   expect(chats()[0]).toBe('Topic 15')
   expect(chats()).toEqual(expect.arrayContaining(['Topic 12', 'Topic 14', 'Topic 18']))
