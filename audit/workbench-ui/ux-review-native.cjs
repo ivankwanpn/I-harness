@@ -383,6 +383,13 @@ async function exercise(win) {
 
   await openStage(turns[1])
   await review(turns[1], ledger)
+  const reviewTabs = await wait('distinct labels for the same file', () => ui((file, starts) => {
+    const items = [...document.querySelectorAll('.neo-side-tab[data-tool-kind=turn] [role=tab]')]
+    if (items.length !== 2) return
+    const tabs = items.map(t => ({ label: t.textContent, title: t.title, accessible: t.ariaLabel }))
+    return tabs.every(({ label, title, accessible }, i) => label.startsWith('#' + starts[i] + ' · ') &&
+      title === accessible && title.endsWith(file)) && tabs
+  }, ledger, turns.map(t => t.start)))
   const headers = turns[1].diff.split('\n').filter(line => line.startsWith('@@ '))
   assert.equal(headers.length, 2)
   const newest = await ui(s => [...document.querySelectorAll(s + ' [data-lightweight-diff-preview] code')]
@@ -435,7 +442,7 @@ async function exercise(win) {
   assert.deepEqual(terminal, ['turn/start', 'turn/end', 'turn/start', 'turn/end'])
   return {
     mode, captures, matches, modelRequests: packets.length, reviewRequestsToModel: packets.length - 5,
-    summary: initial, summaries, hunks: headers, proposal, commits, quotations,
+    summary: initial, summaries, hunks: headers, proposal, commits, quotations, reviewTabs,
     turns: turns.map(({ diff, ...turn }) => ({ ...turn, diffRows: diff.trimEnd().split('\n').length })),
   }
 }

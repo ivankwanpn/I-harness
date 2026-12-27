@@ -815,7 +815,7 @@ export function ToolSidebar({
         <div className="neo-side-header">
           <div ref={strip} className="neo-side-tabs" role="tablist" aria-label="工作台工具標籤">
             {tabs.map((key, i) => {
-              const { label, Icon } = infoFor(key)
+              const { label, Icon, detail } = infoFor(key)
               return (
                 <div
                   key={key}
@@ -860,12 +860,13 @@ export function ToolSidebar({
                     aria-controls={current === key ? prefix + '-panel' : undefined}
                     aria-selected={current === key}
                     tabIndex={current === key ? 0 : -1}
+                    aria-label={detail}
                     title={
                       key.startsWith('source:')
                         ? '已記錄的來源 · ' + label + ' · 紀錄 ' + key.slice(7).split('.')[0]
                         : key.startsWith('file:')
                           ? key.slice(5)
-                          : label
+                          : detail ?? label
                     }
                     onClick={() => store.show(key)}
                     onDoubleClick={() => store.pin(key)}
@@ -915,8 +916,8 @@ export function ToolSidebar({
                 }
               }}>
               {tabs.map((key) => {
-                const { Icon, label } = infoFor(key)
-                const name = key.startsWith('file:') ? key.slice(5) : label
+                const { Icon, label, detail } = infoFor(key)
+                const name = key.startsWith('file:') ? key.slice(5) : detail ?? label
                 return (
                   <button type="button" role="menuitemradio" className="ih-menu-item" key={key}
                     title={name} aria-checked={key === current} tabIndex={-1}
@@ -962,6 +963,7 @@ export function ToolSidebar({
               tabs={tabs}
               choose={(kind) => launch(kind, current)}
               recent={store.recent()}
+              turnPath={store.turnPath}
               reopen={(key) => reopen(key, current)}
             />
           )}

@@ -613,5 +613,6 @@
   "目標內容不能空白。": ["目标内容不能为空。", "The goal objective cannot be empty."],
   "輪數上限必須是正整數。": ["轮数上限必须是正整数。", "The round limit must be a positive integer."],
   "token 預算必須是正整數。": ["token 预算必须是正整数。", "The token budget must be a positive integer."],
-  "請填寫受阻原因。": ["请填写受阻原因。", "Enter a blocked reason."]
+  "請填寫受阻原因。": ["请填写受阻原因。", "Enter a blocked reason."],
+  "紀錄 {number}": ["记录 {number}","Record {number}"]
 }

@@ -9,6 +9,7 @@ import React, { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { rendererLanguage } from '../scripts/renderer-language.mjs'
 import { sidebarTabs } from '../src/sidebar-tabs.mjs'
+import { turnTab } from '../src/turn-locator.mjs'
 
 const app = fileURLToPath(new URL('../', import.meta.url))
 const entry = `
@@ -338,6 +339,41 @@ async function renderToolTabs(keys) {
   await act(async () => root.render(React.createElement(SidebarRoot)))
   return { store, rail: main.querySelector('.neo-side-tabs'), add: main.querySelector('.neo-add-tab') }
 }
+
+test('keeps same-file review tabs distinct after a move, another file, and a reopen', async () => {
+  const keys = [2, 19].map(start => turnTab({ start, birth: 'b'.repeat(64), inputId: 'prompt-' + start }))
+  const { rail, store, add } = await renderToolTabs(keys)
+  const file = 'bookkeeping/records/ledger.txt'
+  const tabs = () => [...rail.querySelectorAll('[data-tool-kind="turn"] [role=tab]')]
+  const labels = () => tabs().map(t => t.textContent)
+  await act(async () => { for (const key of keys) store.rememberTurn(key, file) })
+  expect(labels()).toEqual(['#2 · ledger.txt', '#19 · ledger.txt'])
+  expect(tabs()[0].title).toBe('回合變更 · 紀錄 #2 · ' + file)
+  expect(tabs()[0].ariaLabel).toBe(tabs()[0].title)
+  await act(async () => store.move(keys[0], keys[1], true))
+  expect(labels()).toEqual(['#19 · ledger.txt', '#2 · ledger.txt'])
+  await act(async () => store.rememberTurn(keys[0], 'books/closing.md'))
+  expect(labels()).toEqual(['#19 · ledger.txt', '#2 · closing.md'])
+  await act(async () => { store.close(keys[0]); add.click() })
+  const recent = main.querySelector('.neo-recent-tab')
+  expect(recent.textContent).toContain('#2 · closing.md')
+  expect(recent.title).toContain('books/closing.md')
+  const saved = sidebarTabs(window.localStorage, 'tool-tabs')
+  expect(saved.turnPath(keys[0])).toBe('books/closing.md')
+  expect(saved.turnPath(keys[1])).toBe(file)
+  await act(async () => { store.reopen(keys[0]); store.show('files') })
+  expect(labels()).toEqual(['#19 · ledger.txt', '#2 · closing.md'])
+  await act(async () => ui.setLanguage('en'))
+  expect(tabs()[1].title).toBe('Turn changes · Record #2 · books/closing.md')
+})
+
+test('shows the shortest distinctive file paths and retains the complete path for inspection', async () => {
+  const files = ['repo/client/src/index.ts', 'repo/service/src/index.ts', 'repo/common/index.ts', 'index.ts', 'repo/lib/ui.css']
+  const { rail } = await renderToolTabs(files.map(name => 'file:' + name))
+  const tabs = [...rail.querySelectorAll('[data-tool-kind="file"] [role=tab]')].slice(0, files.length)
+  expect(tabs.map(t => t.textContent)).toEqual(['client/src/index.ts', 'service/src/index.ts', 'common/index.ts', 'index.ts', 'ui.css'])
+  expect(tabs.map(t => t.title)).toEqual(files)
+})
 
 test('offers all open tabs through an accessible menu only when the strip overflows', async () => {
   const { rail, store } = await renderToolTabs(['todos', 'notes', 'changes'])

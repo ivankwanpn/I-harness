@@ -181,9 +181,9 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
     },
     turnPath: (key) => turnPaths.get(key),
     rememberTurn(key, path) {
-      if (!turnAnchor(key) || !state.tabs.includes(key) || typeof path !== 'string' || !path) return
+      if (!turnAnchor(key) || !state.tabs.includes(key) || typeof path !== 'string' || !path || turnPaths.get(key) === path) return
       turnPaths.set(key, path)
-      persist()
+      set({ ...state })
     },
     sourcePosition: (key) => sources.get(key),
     rememberSource(key, chosen) {

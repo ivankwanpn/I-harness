@@ -43,6 +43,19 @@ export const panelTools = {
   'model-work': { label: '子會話與歷史摘要', Icon: Users },
 }
 export const launchers = ['changes', 'browser', 'terminal', 'files']
+// Keep the distinguishing parent visible before an ellipsis. Full paths
+// remain available in the open-tabs menu and the tab's title.
+function fileCaption(key, tabs) {
+  const path = key.slice(5)
+  let start = path.lastIndexOf('/') + 1
+  const siblings = tabs.filter(k => k !== key && k.startsWith('file:')).map(k => k.slice(5))
+  while (start > 0) {
+    const suffix = path.slice(start)
+    if (!siblings.some(other => other === suffix || other.endsWith('/' + suffix))) break
+    start = path.lastIndexOf('/', start - 2) + 1
+  }
+  return path.slice(start)
+}
 export function tabInfo(key, tabs, title) {
   if (panelTools[key]) return panelTools[key]
   if (key.startsWith('new:')) return { label: '新增分頁', Icon: Plus }
@@ -57,10 +70,16 @@ export function tabInfo(key, tabs, title) {
   if (agent) return agent.type === 'task'
     ? { label: title || '共享任務', Icon: ListChecks }
     : { label: title || '子代理', Icon: Bot }
-  if (turnAnchor(key)) {
-    const peers = tabs.filter((item) => turnAnchor(item))
-    const suffix = title?.split('/').at(-1) || (peers.length > 1 ? peers.indexOf(key) + 1 : '')
-    return { label: suffix ? uiText('回合變更 · {file}', { file: suffix }) : uiText('回合變更'), Icon: panelTools.changes.Icon }
+  const turn = turnAnchor(key)
+  if (turn) {
+    // A position in the tab strip changes on drag. The recorded start
+    // identifies the same review after reordering, closing and reopening.
+    const marker = '#' + turn.start
+    const file = title?.split('/').at(-1)
+    const multiple = !tabs.length || tabs.some(other => other !== key && turnAnchor(other))
+    const label = file && multiple ? marker + ' · ' + file : uiText('回合變更 · {file}', { file: file || marker })
+    const detail = [uiText('回合變更'), uiText('紀錄 {number}', { number: marker }), title].filter(Boolean).join(' · ')
+    return { label, detail, Icon: panelTools.changes.Icon }
   }
   if (key.startsWith('source:'))
     return { label: title || '來源 · ' + key.slice(7).split('.')[0], Icon: FileSearch }
@@ -69,14 +88,9 @@ export function tabInfo(key, tabs, title) {
     const peers = tabs.filter((item) => item.startsWith('terminal:'))
     return { label: peers.length > 1 ? '終端機 ' + (peers.indexOf(key) + 1) : '終端機', Icon: SquareTerminal }
   }
-  const path = key.slice(5),
-    name = path.split('/').at(-1)
-  const repeated = tabs.some(
-    (other) => other !== key && other.startsWith('file:') && other.slice(5).split('/').at(-1) === name,
-  )
-  return { label: repeated ? path : name, Icon: File }
+  return { label: fileCaption(key, tabs), Icon: File }
 }
-export function PanelLaunchers({ choose, recent, reopen, tabs }) {
+export function PanelLaunchers({ choose, recent, reopen, tabs, turnPath }) {
   const [all, setAll] = useState(false)
   return (
     <div className="neo-launch-page">
@@ -109,12 +123,12 @@ export function PanelLaunchers({ choose, recent, reopen, tabs }) {
           <section className="neo-recent-tabs" aria-label="最近關閉">
             <h3>最近關閉</h3>
             {(all ? recent : recent.slice(0, 5)).map((entry, i) => {
-              const { Icon, label } = tabInfo(entry.key, [], entry.label)
+              const { Icon, label, detail } = tabInfo(entry.key, [], turnPath?.(entry.key) || entry.label)
               return (
                 <button
                   type="button"
                   key={entry.key}
-                  className="neo-recent-tab"
+                  className="neo-recent-tab" title={detail}
                   onClick={() => reopen(entry.key)}
                 >
                   <span>
