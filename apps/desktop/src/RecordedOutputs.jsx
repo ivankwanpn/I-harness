@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Copy, RefreshCw, Search } from 'lucide-react'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
 import { resultPreview, ToolResultContent } from './ToolResultContent.jsx'
+import { fileSelectionLabel, SelectionRegion } from './selection-draft.jsx'
 
 const source = (r) =>
   r.provenance === 'native'
@@ -14,7 +15,7 @@ const source = (r) =>
         ? '分支保存的等候紀錄'
         : '分支保存的原始回傳'
       : '分支保存的模型可見文字'
-const status = (r) => isUnconfirmedToolCode(r.errorCode) ? uiText('結果未知') : (r.errorCode ?? '已記錄')
+const status = (r) => isUnconfirmedToolCode(r.errorCode) ? uiText('結果未知') : (r.errorCode ?? uiText('已記錄'))
 const nf = (n) => (Number.isSafeInteger(n) ? n.toLocaleString('zh-Hant') : '—')
 const err = {
   unavailable: '這個會話沒有可核對的輸出參照。',
@@ -140,6 +141,13 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
   const preview = chosen?.exact && !chosen.errorCode && !address.match && query.line === undefined &&
     result.offset === 0 && result.text.length === result.totalUnits
     ? resultPreview(chosen.tool, result.text) : null
+  const reference = chosen && [chosen.tool, '#' + chosen.revision, uiText(source(chosen)), status(chosen), chosen.ref].join(' · ')
+  const previewLabel = range => {
+    const location = chosen.tool === 'read_file'
+      ? fileSelectionLabel(JSON.parse(result.text), undefined, range)
+      : uiText('預覽選取內容')
+    return location + ' · ' + reference
+  }
   return (
     <section className="neo-side-content neo-recorded-outputs" aria-label="工具輸出">
       <header>
@@ -197,7 +205,11 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
             <p role="note">這筆紀錄只表示等候已結束，未記錄操作是否已完成或撤銷。</p>
           )}
           {!chosen.exact && <p role="note">這份歷史保留了模型當時看到的文字，無法核對原始工具回傳。</p>}
-          {preview && <ToolResultContent preview={preview} />}
+          {preview && (
+            <SelectionRegion sessionId={id} source={result} text={!preview.gitStatus && preview.text} label={previewLabel}>
+              <ToolResultContent preview={preview} />
+            </SelectionRegion>
+          )}
           <details className="neo-output-proof">
             <summary>核對參照與完整文字</summary>
             <small>
@@ -255,13 +267,16 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
             <small>
               UTF-16 位置 {nf(result.offset)}–{nf(result.offset + result.text.length)} / {nf(result.totalUnits)}
             </small>
-            <pre tabIndex={0} aria-label="已保存的輸出文字">
-              <Highlight
-                text={result.text}
-                at={address.match ? address.match.offset - result.offset : -1}
-                length={address.match?.length}
-              />
-            </pre>
+            <SelectionRegion sessionId={id} source={result} text={result.text}
+              label={range => reference + ' · UTF-16 ' + (result.offset + range.start) + '–' + (result.offset + range.end)}>
+              <pre tabIndex={0} aria-label="已保存的輸出文字">
+                <Highlight
+                  text={result.text}
+                  at={address.match ? address.match.offset - result.offset : -1}
+                  length={address.match?.length}
+                />
+              </pre>
+            </SelectionRegion>
           </details>
           {result.nextOffset != null && (
             <button

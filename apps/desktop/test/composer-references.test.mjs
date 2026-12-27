@@ -74,6 +74,20 @@ it('keeps drafts isolated by window, workspace, session and exact log generation
   expect(store.get('a', 'main', null)).toBeUndefined()
 })
 
+it('keeps launch drafts only while both opens refer to the same workspace and uncreated session', () => {
+  const drafts = conversationDrafts()
+  const draft = { draft: { text: 'launch', references: [attached] }, attachments: [{ id: 'image' }] }
+  expect(drafts.get('a', 'main', undefined)).toBeUndefined()
+  drafts.put('a', 'main', undefined, draft)
+  drafts.put('a', 'other', 'existing', { draft: { text: 'elsewhere' } })
+  expect(drafts.get('a', 'main', undefined)).toBe(draft)
+  expect(drafts.get('b', 'main', undefined)).toBeUndefined()
+  expect(drafts.get('a', 'main', 'another-writer')).toBeUndefined()
+  expect(drafts.get('a', 'main', null)).toBeUndefined()
+  drafts.put('a', 'main', 'another-writer', { draft: { text: '' } })
+  expect(drafts.get('a', 'main', undefined)).toBeUndefined()
+})
+
 it('reads only selected external text, bounds multibyte excerpts and takes immediate names from folders', async () => {
   const big = new File(['a' + '粵'.repeat(referenceLimits.bytes)], 'large.ts')
   const ref = await externalFile(big)

@@ -50,6 +50,17 @@ function excerpt(content, more = false) {
   return { content, ...(more && { truncated: true }) }
 }
 
+// Selected text is an explicit snapshot. Never resolve the label as a path,
+// include adjacent content, or silently trim the end of a selection.
+export function selectionReference(name, content) {
+  if (!content?.trim() || !content.isWellFormed() || content.includes('\0') ||
+      !name?.trim() || name.length > 1024 || /[\x00-\x1f\x7f]/u.test(name))
+    throw Error(uiText('這段文字無法加入草稿。'))
+  if (content.length > referenceLimits.bytes || new TextEncoder().encode(content).length > referenceLimits.bytes)
+    throw Error(uiText('選取文字超過 {size} KiB，請縮小範圍。', { size: referenceLimits.bytes / 1024 }))
+  return { kind: 'file', id: crypto.randomUUID(), name, content }
+}
+
 export async function workspaceReference(bridge, sessionId, descriptor) {
   const { path, kind, revision } = descriptor
   if (kind === 'folder') {

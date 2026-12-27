@@ -6,6 +6,7 @@ import { RelatedCodeSearch } from './RelatedCode.jsx'
 import { fileHints, treeRefresh, treeSubscriptions } from './file-hints.mjs'
 import { FileContentSearch } from './FileContentSearch.jsx'
 import { FileReferenceAction, selectedSourceOffset } from './FileReferences.jsx'
+import { fileSelectionLabel, SelectionRegion } from './selection-draft.jsx'
 import { MatchedText } from './MatchedText.jsx'
 import { ProjectCommand } from './ProjectCommand.jsx'
 export { MatchedText } from './MatchedText.jsx'
@@ -611,15 +612,18 @@ export function SidebarFile({ live, bridge, sessionId, path, revision, hit, show
         )}
       {busy && <p role="status">正在讀取檔案…</p>}
       {file && (
-        <pre aria-label="檔案內容">
-          <code ref={code} onPointerUp={selectSymbol} onKeyUp={selectSymbol}>
-            {anchor ? (
-              <MatchedText text={file.content} offset={anchor.offset - start} length={anchor.matchBytes} />
-            ) : (
-              file.content
-            )}
-          </code>
-        </pre>
+        <SelectionRegion sessionId={sessionId} source={file} text={!busy && !error && file.path === path && file.content}
+          label={range => fileSelectionLabel(file, anchor, range)}>
+          <pre tabIndex={0} aria-label="檔案內容">
+            <code ref={code} onPointerUp={selectSymbol} onKeyUp={selectSymbol}>
+              {anchor ? (
+                <MatchedText text={file.content} offset={anchor.offset - start} length={anchor.matchBytes} />
+              ) : (
+                file.content
+              )}
+            </code>
+          </pre>
+        </SelectionRegion>
       )}
       {file?.nextOffset !== undefined && (
         <button className="neo-action" disabled={busy || Boolean(error)} onClick={more}>

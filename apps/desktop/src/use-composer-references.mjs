@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { referenceLimits } from '@ih-neo/core'
 import { ui, uiText } from './ui-language.mjs'
 import {
@@ -8,6 +8,7 @@ import {
   folderReference,
   mergeReferences,
   pickedReference,
+  selectionReference,
 } from './composer-references.mjs'
 import { beginReferenceGesture } from './reference-gesture.mjs'
 
@@ -20,6 +21,8 @@ const picture = (file) =>
 export function useComposerReferences({
   bridge,
   sessionId,
+  birth,
+  selectionVersion,
   disabled,
   scope,
   editor,
@@ -38,7 +41,10 @@ export function useComposerReferences({
   const reading = useRef(null)
   const cancelDrag = useRef(null)
   const zone = useRef(null)
+  const selectionOwner = useMemo(() => ({ sessionId, birth, selectionVersion }), [bridge, sessionId, birth, selectionVersion])
+  const activeSelection = useRef(null)
   useLayoutEffect(() => {
+    activeSelection.current = selectionOwner
     function reset() {
       setHover('')
     }
@@ -47,14 +53,33 @@ export function useComposerReferences({
     window.addEventListener('dragend', reset)
     window.addEventListener('drop', reset)
     return () => {
+      activeSelection.current = null
       reading.current = null
       cancelDrag.current?.()
       cancelDrag.current = null
       window.removeEventListener('dragend', reset)
       window.removeEventListener('drop', reset)
     }
-  }, [sessionId])
+  }, [selectionOwner])
   const busy = () => !!reading.current
+  function appendSelection(name, text) {
+    if (disabled || hasVideo || busy() || locked() || activeSelection.current !== selectionOwner || scope.current?.id !== sessionId)
+      return false
+    try {
+      const references = mergeReferences(draft.current.references, [selectionReference(name, text)])
+      const input = editor.current
+      const start = input?.selectionStart, end = input?.selectionEnd, direction = input?.selectionDirection
+      if (update({ ...draft.current, references }) === false) return false
+      issue('')
+      closeDrawer()
+      input?.focus({ preventScroll: true })
+      if (start != null && end != null) input.setSelectionRange?.(start, end, direction)
+      return true
+    } catch (error) {
+      issue(error.message || ui('無法加入這項引用。'))
+      return false
+    }
+  }
   async function read(operation) {
     if (disabled || busy() || locked()) return
     const owner = scope.current
@@ -145,6 +170,7 @@ export function useComposerReferences({
     if (accept) setHover('external')
   }
   return {
+    selectionDraft: { sessionId, owner: selectionOwner, disabled: disabled || pending || hasVideo, append: appendSelection },
     hover,
     pending,
     busy,

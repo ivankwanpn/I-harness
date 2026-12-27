@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { SquareTerminal } from 'lucide-react'
 import { runningCommand, shellAnchor, shellTab } from './command-activity.mjs'
 import { uiText, useLanguage } from './ui-language.mjs'
+import { SelectionRegion } from './selection-draft.jsx'
 
 const status = {
   running: '執行中', stopping: '正在停止', stopped: '已停止', cancelled: '已取消',
@@ -109,9 +110,11 @@ export function LocalCommandPage({ tab, commands, view, bridge, covered }) {
   useLanguage()
   const anchor = shellAnchor(tab)
   const job = anchor?.birth === view.birth && commands.find(row => row.id === anchor?.id)
-  const [detail, setDetail] = useState()
+  const [sample, setSample] = useState()
   const [error, setError] = useState(false)
   const { sessionId, birth, selectionVersion } = view
+  const detail = sample?.sessionId === sessionId && sample?.birth === birth && sample?.selectionVersion === selectionVersion
+    ? sample?.detail : undefined
   const live = job && runningCommand(job)
   const id = job?.id
   const owned = job?.owned
@@ -126,7 +129,7 @@ export function LocalCommandPage({ tab, commands, view, bridge, covered }) {
         const next = await bridge.request('local-command/details', { sessionId, birth, selectionVersion, id })
         if (disposed) return
         if (next?.id !== id) throw Error('missing')
-        setDetail(next)
+        setSample({ sessionId, birth, selectionVersion, detail: next })
         setError(false)
         if (live && next.running) timer = setTimeout(refresh, 1500)
       } catch {
@@ -152,12 +155,17 @@ export function LocalCommandPage({ tab, commands, view, bridge, covered }) {
       {current.status === 'unconfirmed' && <p>{uiText('無法確認這筆命令是否仍在執行。')}</p>}
       {!owned && <p>{uiText('目前只有保存的紀錄，無法取得即時輸出。')}</p>}
       {owned && error && <p role="alert">{uiText('暫時無法讀取命令輸出。')}</p>}
-      {output && <>
-        <h4>{uiText('最近的標準輸出')}</h4>
-        <pre>{output.stdout.tail || uiText('沒有輸出')}</pre>
-        <h4>{uiText('最近的標準錯誤')}</h4>
-        <pre>{output.stderr.tail || uiText('沒有輸出')}</pre>
-      </>}
+      {output && ['stdout', 'stderr'].map(stream => {
+        const title = stream === 'stdout' ? uiText('最近的標準輸出') : uiText('最近的標準錯誤')
+        const tail = output[stream].tail
+        return <React.Fragment key={stream}>
+          <h4>{title}</h4>
+          <SelectionRegion sessionId={sessionId} source={job.id} text={!covered && !error && tail}
+            label={() => [title, job.id, label(current)].join(' · ')}>
+            <pre tabIndex={0} aria-label={title}>{tail || uiText('沒有輸出')}</pre>
+          </SelectionRegion>
+        </React.Fragment>
+      })}
     </section>
   )
 }

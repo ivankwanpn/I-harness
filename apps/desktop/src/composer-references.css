@@ -14,6 +14,39 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.neo-selection-region {
+  container: neo-selection / inline-size;
+  min-width: 0;
+}
+.neo-selection-region pre { user-select: text; }
+.neo-selection-tools {
+  position: sticky;
+  bottom: 6px;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.neo-action.neo-selection-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  white-space: nowrap;
+  pointer-events: auto;
+  user-select: none;
+}
+.neo-selection-add svg { flex-shrink: 0; }
+.neo-selection-add span { overflow: hidden; text-overflow: ellipsis; }
+.neo-selection-tools .neo-selection-add {
+  background: var(--ih-panel);
+  border: 1px solid var(--ih-divider);
+  box-shadow: 0 2px 8px #0002;
+}
+.neo-selection-tools .neo-selection-add:hover { background: var(--ih-hover); }
+.neo-terminal-bar .neo-selection-add span { display: none; }
+@container neo-selection (max-width: 165px) {
+  .neo-selection-add span { display: none; }
+}
 .neo-session-row button, .neo-file-row { user-select: none; }
 .neo-dock {
   width: min(calc(100% - 24px), 880px);

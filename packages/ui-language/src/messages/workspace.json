@@ -1,4 +1,11 @@
 {
+  "加入草稿": ["加入草稿", "Add to draft"],
+  "將選取文字加入草稿": ["将选中文字加入草稿", "Add selected text to draft"],
+  "這段文字無法加入草稿。": ["这段文字无法加入草稿。", "This text cannot be added to the draft."],
+  "選取文字超過 {size} KiB，請縮小範圍。": ["选中文字超过 {size} KiB，请缩小范围。", "Select less text. The limit is {size} KiB."],
+  "位元組位置 {offset}": ["字节位置 {offset}", "Byte offset {offset}"],
+  "預覽選取內容": ["预览选中内容", "Preview selection"],
+  "手動終端機 · {id}": ["手动终端 · {id}", "Manual terminal · {id}"],
   "指令預覽已變更。": ["指令预览已更改。", "The command preview has changed."],
   "請先在「專案測試」選擇可信的 Linux Node。": ["请先在“项目测试”中选择可信的 Linux Node 运行时。", "Choose a trusted Linux Node runtime in “Project tests” first."],
   "隔離指令": ["隔离指令", "Isolated command"],

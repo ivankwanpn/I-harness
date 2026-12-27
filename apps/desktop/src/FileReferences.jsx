@@ -4,28 +4,13 @@ import { RenameAction } from './SymbolRename.jsx'
 import { CallHierarchy } from './CallHierarchy.jsx'
 import { MatchedText } from './MatchedText.jsx'
 import { ProjectConfigField, ReferenceScope, useProjectChoices } from './ReferenceProjects.jsx'
+import { selectedTextRange } from './selection-draft.jsx'
 
 export function selectedSourceOffset(code, file, selection) {
-  if (
-    !code ||
-    !file ||
-    !selection ||
-    selection.rangeCount !== 1 ||
-    selection.isCollapsed ||
-    code.textContent !== file.content
-  )
-    return
-  const r = selection.getRangeAt(0)
-  if (!code.contains(r.startContainer) || !code.contains(r.endContainer)) return
-  const selected = r.toString()
-  if (!selected.trim() || selected.length > 256 || /[\r\n]/u.test(selected) || !selected.isWellFormed())
-    return
-  const prefix = r.cloneRange()
-  prefix.selectNodeContents(code)
-  prefix.setEnd(r.startContainer, r.startOffset)
-  const before = prefix.toString()
-  if (!before.isWellFormed() || !file.content.startsWith(before + selected)) return
-  return { offset: file.offset + new TextEncoder().encode(before).length, text: selected }
+  const range = file && selectedTextRange(code, file.content, selection)
+  if (!range || range.text.length > 256 || /[\r\n]/u.test(range.text)) return
+  const before = file.content.slice(0, range.start)
+  return { offset: file.offset + new TextEncoder().encode(before).length, text: range.text }
 }
 
 export function FileReferenceAction({ file, point, bridge, sessionId, showJob, showLanguage, choose }) {

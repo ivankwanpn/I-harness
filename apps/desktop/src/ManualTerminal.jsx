@@ -1,8 +1,32 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { GitCommands } from './GitCommands.jsx'
+import { SelectionButton, SelectionDraft } from './selection-draft.jsx'
+import { uiText } from './ui-language.mjs'
 import '@xterm/xterm/css/xterm.css'
+
+function TerminalSelection({ terminal, sessionId, id }) {
+  const draft = useContext(SelectionDraft)
+  const [selection, setSelection] = useState()
+  const coordinates = () => JSON.stringify(terminal.getSelectionPosition())
+  useLayoutEffect(() => {
+    setSelection(undefined)
+    if (!draft || draft.sessionId !== sessionId) return
+    const change = terminal.onSelectionChange(() => {
+      const text = terminal.getSelection()
+      setSelection(text.trim() ? { text, at: coordinates() } : undefined)
+    })
+    return () => change.dispose()
+  }, [terminal, sessionId, id, draft?.owner])
+  if (!selection || !draft || draft.sessionId !== sessionId) return null
+  const add = () => {
+    // Output or resizing may have changed the rows since the selection.
+    if (coordinates() !== selection.at || terminal.getSelection() !== selection.text ||
+        draft.append(uiText('手動終端機 · {id}', { id }), selection.text)) setSelection(undefined)
+  }
+  return <SelectionButton disabled={draft.disabled} add={add} />
+}
 
 export function ManualTerminal({ bridge, sessionId, id, restart }) {
   const mount = useRef(null),
@@ -119,6 +143,7 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
           acknowledge(painted)
           ended = snapshot.exited
           setStatus({
+            terminal, sessionId, id,
             pid: snapshot.pid,
             cwd: snapshot.cwd,
             exited: ended,
@@ -154,6 +179,8 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
           <div className="neo-terminal-location" title={status.cwd}>
             本機終端機 · 實體工作區 · {status.cwd}
           </div>
+          {status.sessionId === sessionId && status.id === id && !status.recovering &&
+            <TerminalSelection terminal={status.terminal} sessionId={sessionId} id={id} />}
           {!status.exited && !status.error && !status.recovering && (
             <GitCommands insert={(command) => paste.current?.(command)} />
           )}
