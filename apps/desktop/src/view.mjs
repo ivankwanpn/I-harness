@@ -257,6 +257,8 @@ export function applyNotice(view, notice) {
           text: inputLabel(r),
           status: 'queued',
           ...(isTeammateNotice(f) && { origin: f.origin }),
+          ...(f.origin?.kind === 'goal' && { origin: { kind: 'goal' } }),
+          ...(f.origin?.kind !== 'human' && { canRecoverText: false }),
           ...(f.images && { images: f.images }),
           ...(f.references && { referenceNames: f.references.map((ref) => ref.name) }),
           admitted: r.revision,

@@ -156,6 +156,7 @@ const desktopRequestKinds = Object.freeze([
   'submit',
   'video/return',
   'resumeQueue',
+  'cancelQueued',
   'outputs/page',
   'outputs/close',
   'relations/page',

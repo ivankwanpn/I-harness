@@ -6,7 +6,7 @@ import { desktopModels } from './desktop-models.mjs'
 import { settingsTargets } from './settings-targets.mjs'
 import { sideParent } from './side-session.mjs'
 import { referenceTools } from './reference-tools.mjs'
-import { changeRevision } from './turn-locator.mjs'
+import { changeRevision, verifiedEditTargets } from './turn-locator.mjs'
 import { localSessionTitle } from '@ih-neo/session-title'
 import { videoReads } from './video-reads.mjs'
 import { waitForMcpLogin } from './mcp-login.mjs'
@@ -65,6 +65,7 @@ import {
   committedRepeatNotice,
   workspaceFileChange,
   hasWorkspaceProgramEdits,
+  programReceipts,
   localFailure,
   createOperatorQuestions,
   createGoalRunner,
@@ -189,19 +190,27 @@ const desktopPtcCapabilities = (option) => {
 const TURN_ORIGIN_HUMAN = Object.freeze({ kind: 'human' })
 // Old schema-1..3 sessions stay in their format and record no origin.
 const steerOrigin = (log, origin) => (log.header().schema === 4 ? { origin } : undefined)
-const summary = ({ inputId, status, start, text, admitted, code, binding, images, references, approval, origin }) => ({
-  inputId,
-  status,
-  start,
-  admitted,
-  text: origin?.kind === 'goal' ? '' : text,
-  ...((origin?.kind === 'goal' || origin?.kind === 'host' && origin.purpose === 'teammate') && { origin }),
-  ...(approval && { approval }),
-  ...(images && { images }),
-  ...(references && { references }),
-  code,
-  ...(binding && { selection: choiceOf(binding) }),
-})
+const canRecoverText = input => input.origin?.kind === 'human' && !!input.text?.trim() &&
+  !input.inputId.startsWith('video:') && !input.images?.length && !input.references?.length && !input.referenceNames?.length
+function summary(input) {
+  const { inputId, status, start, text, admitted, code, binding, images, references, approval, origin } = input
+  const referenceNames = input.referenceNames ?? references?.map(ref => ref.name)
+  return {
+    inputId,
+    status,
+    start,
+    admitted,
+    text: origin?.kind === 'goal' ? '' : text,
+    ...((origin?.kind === 'goal' || origin?.kind === 'host' && origin.purpose === 'teammate') && { origin }),
+    ...(status === 'queued' && !canRecoverText(input) && { canRecoverText: false }),
+    ...(approval && { approval }),
+    ...(images && { images }),
+    ...(references && { references }),
+    ...(referenceNames && { referenceNames }),
+    code,
+    ...(binding && { selection: choiceOf(binding) }),
+  }
+}
 function parseChoice(choice) {
   if (
     !choice ||
@@ -263,10 +272,13 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
     const catalog = projectCatalog(ws.storage, config.desktopHome, ws.storageId)
     return conversationSources(await catalog.list(), owner)
   }
+  // Both computer-use modes share this broker. Bind its prompt events to
+  // the workspace publisher once the conversation registry is available.
+  let publishComputer = emit
   const computerUse = await createDesktopComputerUse({
     workspace: config.workspace,
     home: config.home,
-    emit,
+    emit: notice => publishComputer(notice),
     ...(config.computerUseNative === undefined ? {} : { native: config.computerUseNative }),
     ...(config.computerUseNativeFactory === undefined
       ? {}
@@ -346,6 +358,7 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
       computerUse,
       computerUseControl,
       ptcCapabilities,
+      publish => { publishComputer = publish },
     )
   } catch (cause) {
     return withResource(ws, () =>
@@ -367,6 +380,7 @@ async function hostForWorkspace(
   computerUse,
   computerUseControl,
   ptcCapabilities,
+  bindComputerNotices,
 ) {
   if (config.expectedDirectoryId && config.expectedDirectoryId !== ws.directoryId)
     reject('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
@@ -538,7 +552,11 @@ async function hostForWorkspace(
   }
   const post = (id, notice) => {
     const currentPane = paneFor(id)
-    const hooks = actors.get(id)?.hooks
+    const actor = actors.get(id)
+    const hooks = actor?.hooks
+    if (!notice.birth && actor?.log.open &&
+        (notice.type.endsWith('/pending') || (notice.type === 'committed' && notice.record.fact.type.startsWith('turn/'))))
+      notice = { ...notice, birth: actor.log.records()[0].digest }
     if (notice.item && (notice.type === 'question/pending' || notice.type === 'approval/pending'))
       wakeGoalV3(id)
     if (hooks && (notice.type === 'question/pending' || notice.type === 'approval/pending'))
@@ -555,6 +573,11 @@ async function hostForWorkspace(
     }
     emit({ sessionId: id, sequence: ++sequence, ...notice })
   }
+  bindComputerNotices(notice => {
+    if (notice.type !== 'computer-use/pending') return emit(notice)
+    const waiting = computerUse.pending().some(item => item.sessionId === notice.sessionId)
+    post(notice.sessionId, { ...notice, waiting })
+  })
   const WORKSPACE_CHECK_CONFIRM_TIMEOUT_MS = 120_000
   function finishWorkspaceCheckPending(requestId, approved, reason, notify = true) {
     const entry = workspaceCheckPending.get(requestId)
@@ -823,7 +846,7 @@ async function hostForWorkspace(
     if (typeof p.pickerId !== 'string' || !p.pickerId.length || p.pickerId.length > 128)
       reject('INVALID_FILE_QUERY', '無法核對目前的檔案選單。')
     const surface = p.surface ?? 'composer'
-    if (!['composer', 'sidebar', 'review'].includes(surface))
+    if (!['composer', 'sidebar', 'review', 'quick-open'].includes(surface))
       reject('INVALID_FILE_QUERY', '無法辨識檔案選單。')
     let current = filePickers.get(surface)
     if (current?.id !== id || current.key !== p.pickerId) {
@@ -2486,7 +2509,7 @@ async function hostForWorkspace(
             const row = attachRetiredReport(displayRecord(record), reports)
             if (isGoalV3RoundInput(record.fact.inputId))
               attachGoalOutcome(row, snapshot.inputs.find(i => i.inputId === record.fact.inputId), snapshot.entryAt)
-            post(id, { type: 'committed', record: row })
+            post(id, { type: 'committed', record: row, birth: log.records()[0].digest })
           }
         }
       }
@@ -2858,6 +2881,54 @@ async function hostForWorkspace(
         await client?.dispose?.().catch(() => {})
       }
     }
+  }
+
+  function cancelQueued(id, { birth, inputId, admitted, textOnly = false }) {
+    if (typeof birth !== 'string' || !/^[a-f0-9]{64}$/.test(birth) ||
+        typeof inputId !== 'string' || !inputId.trim() || !Number.isSafeInteger(admitted) || admitted < 1 ||
+        typeof textOnly !== 'boolean')
+      reject('INVALID_QUEUE_RECEIPT', '請選擇原來的排隊訊息。')
+    const pane = paneFor(id)
+    const selection = pane.view
+    const checkView = () => {
+      if (closed || paneFor(id) !== pane || pane.view !== selection || selection?.id !== id ||
+          selection.version !== pane.version || selection.birth !== birth)
+        reject('VIEW_REPLACED', '選取的會話已變更。')
+    }
+    const changed = () => reject('QUEUE_CHANGED', '這筆訊息已不在原來的佇列中，未撤回。')
+    const check = (log, input) => {
+      checkView()
+      if (log.records()[0].digest !== birth) reject('VIEW_REPLACED', '選取的會話已變更。')
+      if (input?.status !== 'queued' || input.admitted !== admitted) changed()
+      if (textOnly && !canRecoverText(input))
+        reject('QUEUE_TEXT_UNAVAILABLE', '只能取回你送出的純文字訊息。這筆訊息仍在排隊。')
+    }
+    return serial(id, async () => {
+      checkView()
+      const owner = actors.get(id)
+      let result
+      try {
+        if (owner) {
+          check(owner.log, owner.session.input(inputId))
+          result = await owner.session.cancelQueuedInput(inputId, admitted)
+        } else {
+          const loc = ws.location(id)
+          const verify = log => check(log, openTextEventHistory(log).inputs.find(i => i.inputId === inputId))
+          const reader = await loc.read(true)
+          if (!reader) reject('VIEW_REPLACED', '選取的會話已變更。')
+          await withResource(reader, verify)
+          result = await withResource(await loc.writer(true), log => {
+            verify(log)
+            return cancelQueuedInput(commitLogJournal(log), inputId, admitted)
+          })
+          post(id, { type: 'invalidated' })
+        }
+      } catch (error) {
+        if (error?.code === 'QUEUE_CHANGED') changed()
+        throw error
+      }
+      return { inputId, admitted, status: result.status, ...(textOnly && { text: result.text }) }
+    })
   }
 
   function resumeQueue(id, expectedId, admitted) {
@@ -3371,6 +3442,11 @@ async function hostForWorkspace(
   function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision, snapshot) {
     const row = displayRecord(record),
       reference = sourceLink(record, lookup, knownTurn)
+    // A reading bookmark points back to this exact committed event. It is
+    // only used by the desktop when explicitly opening an older passage.
+    const historyEntry = lookup?.(record.revision)
+    if (historyEntry?.anchor && historyEntry.record?.revision === record.revision)
+      row.historyAnchor = historyEntry.anchor
     if (snapshot) attachRetiredReport(row, reportsBySnapshot.get(snapshot))
     if (snapshot && isGoalV3RoundInput(record.fact.inputId) && record.fact.type.startsWith('turn/'))
       attachGoalOutcome(row, snapshot.inputs.find(i => i.inputId === record.fact.inputId), lookup)
@@ -3379,7 +3455,7 @@ async function hostForWorkspace(
     if (approvalOrigin) row.approvalOrigin = approvalOrigin
     if (write) row.changeRevision = write
     if (record.fact.type === 'tool/result' && birth) {
-      const entry = lookup?.(record.revision)
+      const entry = historyEntry
       if (
         entry?.record?.fact?.type === 'tool/result' &&
         entry.record.fact.callId === record.fact.callId &&
@@ -3420,6 +3496,10 @@ async function hostForWorkspace(
           if (call.name === 'run_code') {
             const program = programActivity(record.fact.content)
             if (program) row.program = program
+          }
+          if (write) {
+            const targets = verifiedEditTargets(call, record.fact, programReceipts, row.program?.rows)
+            if (targets) row.editTargets = targets
           }
           if (!record.fact.errorCode) {
             const change = workspaceFileChange(call.name, call.argumentsJson, record.fact.content)
@@ -3694,7 +3774,7 @@ async function hostForWorkspace(
           inputId: f.inputId,
           admitted: record.revision,
           text: f.text,
-          ...(f.origin?.kind === 'host' && { origin: f.origin }),
+          ...(f.origin && { origin: f.origin }),
           ...(f.binding && { binding: f.binding }),
           ...(f.approval && { approval: f.approval }),
           status: 'queued',
@@ -4491,6 +4571,8 @@ async function hostForWorkspace(
       }
       case 'resumeQueue':
         return resumeQueue(id, p.inputId, p.admitted)
+      case 'cancelQueued':
+        return cancelQueued(id, p)
       case 'outputs/close': {
         if (pane.view?.id === id) outputPanel.close(pane.view, p.readerId)
         return

@@ -1,4 +1,6 @@
 {
+  "這筆訊息已不在原來的佇列中，未撤回。": ["这条消息已不在原队列中，未撤回。", "This message is no longer in the original queue and could not be withdrawn."],
+  "只能取回你送出的純文字訊息。這筆訊息仍在排隊。": ["只能取回你发送的纯文本消息。这条消息仍在排队。", "Only your own text-only messages can be edited. This message remains queued."],
   "請先在此會話送出第一則訊息。": ["请先在此会话中发送第一条消息。", "Send your first message in this session."],
   "無法開啟本機登入回呼。請核對註冊的網址及連接埠。": ["无法启动本地登录回调。请检查已注册的网址和端口。", "Couldn’t start the local sign-in callback. Check the registered URL and port."],
   "無法核對自動摘要控制的選擇或證據。": ["无法核对所选的自动摘要设置或相关依据。", "Couldn’t verify the selected automatic summary setting or the supporting evidence."],

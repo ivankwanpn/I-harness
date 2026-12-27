@@ -1234,6 +1234,11 @@ it('asks per-call cua_control approval each time under ask-changes and dispatche
   )
   expect(approvals).toHaveLength(3)
   expect(approvals.every((notice) => notice.item.repeatable === false)).toBe(true)
+  const started = bus.log.find(n => n.type === 'committed' && n.record.fact.type === 'turn/start')
+  const decisions = bus.log.filter(n => n.type === 'computer-use/pending')
+  expect(started.birth).toMatch(/^[a-f0-9]{64}$/)
+  expect(decisions.map(n => n.waiting)).toEqual([true, false, true, false])
+  expect([...decisions, ...approvals].every(n => n.birth === started.birth && n.sessionId === 'main')).toBe(true)
   const systemPrompts = bus.log.filter(
     (notice) => isPrompt(notice) && notice.item.kind === 'system-input',
   )
