@@ -1,0 +1,15 @@
+.neo-model-menu .neo-model-row {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 30px;
+  align-items:center;
+  gap:2px;
+}
+.neo-model-menu .neo-model-row .model-picker-option {min-width:0;gap:6px}
+.neo-model-menu .neo-model-row .neo-model-name {display:block;text-align:start}
+.neo-model-menu .neo-model-name small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.neo-model-menu .neo-model-star {color:var(--ih-subtle)}
+.neo-model-menu .neo-model-star:is(:hover,:focus-visible) {background:var(--ih-hover);color:var(--ih-text)}
+.neo-model-menu .neo-model-star[aria-pressed=true] {color:var(--ih-accent)}
+.neo-model-menu .neo-model-search input::-webkit-search-cancel-button {display:none}
+.neo-model-menu .neo-model-search button {color:var(--ih-muted)}
+.neo-model-menu .neo-model-search button:hover {color:var(--ih-text)}

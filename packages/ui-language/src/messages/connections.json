@@ -1,4 +1,9 @@
 {
+  "常用模型": ["常用模型", "Favorites"],
+  "最近選用": ["最近选用", "Recently selected"],
+  "加入常用模型": ["加入常用模型", "Add to favorites"],
+  "從常用模型移除": ["从常用模型移除", "Remove from favorites"],
+  "無法儲存常用模型。": ["无法保存常用模型。", "Could not save favorites."],
   "尚未連接模型": ["尚未连接模型","No model connected"],
   "使用 ChatGPT 訂閱或新增 API 連線。": ["使用 ChatGPT 订阅或新增 API 连接。","Use a ChatGPT subscription or add an API connection."],
   "請到「供應商與模型」新增連線。": ["请到「供应商与模型」新增连接。","Add a connection in Providers and models."],
