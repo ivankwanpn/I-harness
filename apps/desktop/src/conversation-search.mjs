@@ -223,7 +223,9 @@ export function conversationFinder(config, ws, navigation, emit) {
         typeof p.query !== 'string' ||
         !p.query.trim() ||
         p.query.length > 512 ||
-        !['workspace', 'project', 'all'].includes(p.scope) ||
+        !['session', 'workspace', 'project', 'all'].includes(p.scope) ||
+        (p.scope === 'session' && (!identifier(p.sessionId) || typeof p.birth !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(p.birth))) ||
         !Number.isSafeInteger(limit) ||
         limit < 1 ||
         limit > 100
@@ -235,7 +237,7 @@ export function conversationFinder(config, ws, navigation, emit) {
       dialog = p.dialog
       if (!self && p.scope !== 'all') throw localFailure('SEARCH_SCOPE_UNAVAILABLE', '請選擇工作區。')
       let folders = [self]
-      if (p.scope !== 'workspace') {
+      if (p.scope === 'all' || p.scope === 'project') {
         const state = await navigation?.list()
         if (!state) throw localFailure('SEARCH_SCOPE_UNAVAILABLE', '此工作區沒有專案目錄。')
         if (p.scope === 'all') folders = state.folders
@@ -247,7 +249,10 @@ export function conversationFinder(config, ws, navigation, emit) {
       }
       if (owner !== started) throw stale()
       started.folders = folders
-      return deliver(started, reader().request('start', { id: p.id, query: p.query, folders, limit }))
+      return deliver(started, reader().request('start', {
+        id: p.id, query: p.query, folders, limit,
+        ...(p.scope === 'session' && { target: { sessionId: p.sessionId, birth: p.birth } }),
+      }))
     },
     async close() {
       retire()

@@ -1,11 +1,74 @@
 import { expect, it } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, mkdtempDisposable, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
+it('finds individual occurrences only in the selected generation and verifies the passage on open', async () => {
+  const root = await mkdtempDisposable(path.join(tmpdir(), 'neo-find-chat-'))
+  const config = { workspace: path.join(root.path, 'project'), home: path.join(root.path, 'state') }
+  await mkdir(config.workspace)
+  const answer = '🙂 First a[1]   code, second A[1]\ncode, last a[1] code.\n## 四月結帳\n\n第一步先核對 **月結日期**，第二步才產生月結報表。'
+  let host
+  try {
+    const birth = await withResource(await localWorkspace(config.workspace, config), async ws => {
+      let selected
+      for (const id of ['only-this', 'another']) {
+        await withResource(await ws.location(id).writer(false), async log => {
+          for (const neoTextFact of [
+            { type: 'input/admitted', inputId: 'q', text: 'Question', origin: { kind: 'human' } },
+            { type: 'turn/start', inputId: 'q' },
+            { type: 'turn/end', inputId: 'q', start: 2, answer },
+          ]) await log.append({ ops: [{ kind: 'meta', patch: { neoTextFact } }] })
+          if (id === 'only-this') selected = log.records()[0].digest
+        })
+      }
+      return selected
+    })
+    host = await createDesktopHost(config, () => {})
+    const context = { dialog: 'find', id: 'local' }
+    const params = { ...context, scope: 'session', sessionId: 'only-this', birth, query: 'a[1] code', limit: 2 }
+    const page = await host.request('search/start', params)
+    expect(page).toMatchObject({ scanned: 1, issues: [], next: expect.any(String) })
+    const tail = await host.request('search/more', { ...context, cursor: page.next })
+    const hits = [...page.hits, ...tail.hits]
+    expect(hits.map(h => [h.sessionId, h.revision, answer.slice(h.offset, h.offset + h.length)])).toEqual([
+      ['only-this', 3, 'a[1]   code'], ['only-this', 3, 'A[1]\ncode'], ['only-this', 3, 'a[1] code'],
+    ])
+    expect(new Set(hits.map(h => h.anchor)).size).toBe(1)
+    expect(hits.map(h => h.before + h.match + h.after)).toEqual([
+      '🙂 First a[1] code,', 'second A[1] code,', 'last a[1] code.',
+    ])
+    expect(tail.next).toBeNull()
+    const { anchor, sessionId, folderId } = hits[0]
+    const choice = { ...context, anchor, sessionId, folderId }
+    expect(await host.request('search/resolve', choice)).toMatchObject({ sessionId, anchor })
+    await expect(host.request('search/resolve', { ...choice, sessionId: 'another' }))
+      .rejects.toMatchObject({ code: 'STALE_SEARCH' })
+    const opened = await host.request('open', { sessionId, anchor })
+    expect(opened.passage).toMatchObject({ revision: 3, anchor })
+    expect(opened.events.find(event => event.revision === 3)?.historyAnchor).toBe(anchor)
+    await expect(host.request('search/start', { ...params, birth: undefined }))
+      .rejects.toMatchObject({ code: 'INVALID_SEARCH' })
+    const stale = await host.request('search/start', { ...params, id: 'different', birth: '0'.repeat(64) })
+    expect(stale).toMatchObject({ hits: [], issues: [{ code: 'STALE_HISTORY_CURSOR' }] })
+    await expect(host.request('search/resolve', choice)).rejects.toMatchObject({ code: 'STALE_SEARCH' })
+    const all = await host.request('search/start', { ...context, id: 'workspace', scope: 'workspace', query: params.query })
+    expect(all.hits.map(hit => hit.sessionId).sort()).toEqual(['another', 'only-this'])
+    expect(all.hits.find(hit => hit.sessionId === 'only-this').birth).toBe(birth)
+    const local = await host.request('search/start', { ...params, id: 'compact', query: '月結', limit: 10 })
+    expect(local.hits.map(h => h.before + h.match + h.after)).toEqual([
+      '四月結帳', '第一步先核對 月結日期，', '第二步才產生月結報表。',
+    ])
+  } finally {
+    await host?.close()
+    await root.remove()
+  }
+}, 30000)
+
 it.skipIf(!runtime)('keeps actor-only transcripts out of navigation and search without hiding human sessions', async () => {
   const root = await mkdtemp(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-search-team-'))
   const config = { runtime, workspace: path.join(root, 'work'), home: path.join(root, 'state') }

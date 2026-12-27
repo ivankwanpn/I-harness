@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
 import { SearchInput } from '../build/retained.mjs'
+import { ui, uiText } from './ui-language.mjs'
+import './conversation-find.css'
 
 const roles = {
   session: '會話',
@@ -10,10 +12,36 @@ const roles = {
   aside: '旁問',
   'aside-answer': '旁問回覆',
 }
-export function ConversationSearch({ bridge, info, navigation, close }) {
+const keyOf = hit => JSON.stringify([hit.folderId, hit.sessionId, hit.anchor, hit.offset])
+const position = ({ folderId, sessionId, anchor, offset, length }) => ({ folderId, sessionId, anchor, offset, length })
+
+export function ConversationSearch(props) {
+  const { info, sessionId, birth } = props
+  return <SearchResults key={JSON.stringify([info.sessionScope, sessionId, birth])} {...props} />
+}
+
+function SearchResults({ bridge, info, navigation, close, sessionId, birth, memory }) {
+  const saved = memory?.current
+  const local = Boolean(info.sessionScope && sessionId)
+  const folders = navigation.state?.folders ?? []
+  const currentProject = folders.find((f) => f.id === info.sessionScope)?.project
+  const [resume] = useState(() => {
+    if (!saved || saved.sessionScope !== info.sessionScope) return
+    if (saved.directoryId && saved.directoryId !== info.directoryId) return
+    if ((saved.scope === 'session' || saved.positions?.length || saved.sessionId) &&
+        (!local || saved.sessionId !== sessionId || saved.birth !== birth)) return
+    if (saved.project && saved.project !== currentProject) return
+    return saved
+  })
+  const selected = resume?.positions?.[resume.index]
+  const restore = useRef(selected)
   const [dialog] = useState(() => crypto.randomUUID())
-  const [query, setQuery] = useState(''),
-    [scope, setScope] = useState(info.sessionScope ? 'workspace' : 'all')
+  const fallback = local && saved?.scope === 'session' ? 'session' : info.sessionScope ? 'workspace' : 'all'
+  const [query, setQuery] = useState(resume?.query ?? ''),
+    [scope, setScope] = useState(resume?.scope ?? fallback)
+  const [composing, setComposing] = useState(false)
+  const [revision, refresh] = useState(0)
+  const [chosen, setChosen] = useState(selected && keyOf(selected))
   const [page, setPage] = useState(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
@@ -21,11 +49,10 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
   const active = useRef(),
     list = useRef(),
     picking = useRef(false)
-  const folders = navigation.state?.folders ?? []
-  const currentProject = folders.find((f) => f.id === info.sessionScope)?.project
   const effectiveScope = scope === 'project' && !currentProject ? 'workspace' : scope
+  const current = effectiveScope === 'session'
   const members =
-    effectiveScope === 'workspace'
+    current || effectiveScope === 'workspace'
       ? info.sessionScope
       : JSON.stringify(
           folders
@@ -44,8 +71,14 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
       bridge.onEvent((e) => {
         if (e.type === 'search/progress' && e.dialog === dialog && e.id === active.current)
           setExamined(e.reads + e.reused)
+        if (!current || picking.current || e.sessionId !== sessionId || e.type !== 'committed') return
+        const fact = e.record?.fact
+        if (!fact) return
+        if (['turn/end', 'input/admitted', 'steer/admitted', 'aside/admitted', 'aside/end'].includes(fact.type) ||
+          (fact.type === 'tool/request' && fact.text) || (fact.type === 'steer/applied' && fact.priorAnswer))
+          refresh(n => n + 1)
       }),
-    [bridge, dialog],
+    [bridge, current, dialog, sessionId],
   )
   useEffect(() => {
     const id = crypto.randomUUID(),
@@ -55,19 +88,33 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
     setPage(null)
     setError('')
     setExamined(0)
-    setBusy(Boolean(text))
-    if (!text) return
+    const search = Boolean(text) && !composing && (!current || !!birth)
+    setBusy(search)
+    if (!search) return
     let issued = false
     const timer = setTimeout(async () => {
       issued = true
       try {
-        const result = await bridge.request('search/start', {
+        const limit = current ? 100 : 30
+        let result = await bridge.request('search/start', {
           dialog,
           id,
           scope: effectiveScope,
           query: text,
+          ...(current && { sessionId, birth, limit }),
         })
-        if (active.current === id) setPage(result)
+        // Revalidate by re-running the search, never by reusing old result
+        // text or an expired worker cursor. Recover a hit on a later page.
+        while (active.current === id && restore.current && result.next &&
+          result.hits.length < resume.loaded + limit && !result.hits.some(hit => keyOf(hit) === chosen)) {
+          const next = await bridge.request('search/more', { dialog, id, cursor: result.next })
+          result = { ...next, hits: [...result.hits, ...next.hits] }
+        }
+        if (active.current === id) {
+          if (current && result.issues?.some(item => ['WORKSPACE_CHANGED', 'STALE_HISTORY_CURSOR'].includes(item.code)))
+            setError(ui('搜尋結果的來源已變更，請重新搜尋。'))
+          setPage(result)
+        }
       } catch (e) {
         if (active.current === id) setError(e.message)
       } finally {
@@ -79,7 +126,29 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
       clearTimeout(timer)
       if (issued) void bridge.request('search/cancel', { dialog, id }).catch(() => {})
     }
-  }, [bridge, dialog, effectiveScope, members, query])
+  }, [bridge, dialog, effectiveScope, members, query, composing, revision, sessionId, birth])
+  useLayoutEffect(() => {
+    if (!page || !restore.current || busy) return
+    restore.current = null
+    const button = list.current?.querySelector('[aria-current="true"]')
+    if (!button) {
+      setChosen(undefined)
+      setError(ui('搜尋結果的來源已變更，請重新搜尋。'))
+      return
+    }
+    button.focus({ preventScroll: true })
+    button.scrollIntoView?.({ block: 'nearest' })
+  }, [page, busy])
+  const reset = () => {
+    restore.current = null
+    setChosen(undefined)
+    setPage(null)
+  }
+  const changeQuery = text => {
+    reset()
+    setQuery(text)
+    if (memory && !text) memory.current = null
+  }
   const more = async () => {
     const id = active.current
     if (!page?.next || busy || picking.current) return
@@ -102,17 +171,32 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
     picking.current = true
     setBusy(true)
     setError('')
+    const prior = memory?.current
+    if (memory) {
+      // Window-local navigation only. No transcript, workspace path, search
+      // worker session or query is written to persistent storage.
+      memory.current = {
+        sessionScope: hit.folderId, directoryId: hit.directoryId, scope: effectiveScope, query,
+        ...(effectiveScope === 'project' && { project: currentProject }),
+        sessionId: hit.sessionId, birth: current ? birth : hit.birth,
+        positions: current ? page.hits.map(position) : [position(hit)],
+        index: current ? page.hits.indexOf(hit) : 0,
+        loaded: page.hits.length, more: Boolean(page.next),
+      }
+    }
     try {
-      await bridge.request('search/open', {
+      const result = await bridge.request('search/open', {
         dialog,
         id,
         folderId: hit.folderId,
         sessionId: hit.sessionId,
         anchor: hit.anchor,
       })
+      if (result?.opened === false) throw Error(ui('搜尋結果的來源已變更，請重新搜尋。'))
       if (active.current === id) close()
     } catch (e) {
       if (active.current === id) {
+        if (memory) memory.current = prior
         setError(e.message)
         setBusy(false)
         picking.current = false
@@ -120,7 +204,7 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
     }
   }
   const keys = (e) => {
-    if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
+    if (composing || e.nativeEvent.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey) return
     const buttons = [...(list.current?.querySelectorAll('button[data-hit]') ?? [])]
     const at = buttons.indexOf(document.activeElement)
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -135,7 +219,7 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
       ].focus()
     } else if (e.key === 'Enter' && e.target.type === 'search' && page?.hits.length && !busy) {
       e.preventDefault()
-      choose(page.hits[0])
+      choose(e.shiftKey ? page.hits.at(-1) : page.hits[0])
     }
   }
   return (
@@ -143,15 +227,20 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
       <div className="neo-search-controls">
         <SearchInput
           autoFocus
-          aria-label="搜尋對話原文或會話 ID"
-          placeholder="搜尋對話原文或會話 ID"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={current ? ui('搜尋目前會話') : ui('搜尋對話原文或會話 ID')}
+          placeholder={current ? ui('搜尋目前會話') : ui('搜尋對話原文或會話 ID')}
           clearLabel="清除關鍵字"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onClear={() => setQuery('')}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={e => { setQuery(e.currentTarget.value); setComposing(false) }}
+          onChange={e => changeQuery(e.target.value)}
+          onClear={() => changeQuery('')}
           maxLength={512}
         />
-        <select aria-label="搜尋範圍" value={effectiveScope} onChange={(e) => setScope(e.target.value)}>
+        <select aria-label="搜尋範圍" value={effectiveScope} onChange={e => { reset(); setScope(e.target.value) }}>
+          {local && <option value="session">{ui('目前會話')}</option>}
           {info.sessionScope && (
             <option value="workspace">
               {folders.find((f) => f.id === info.sessionScope)?.name ||
@@ -173,32 +262,34 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
         </p>
       )}
       <div className="neo-search-results" ref={list} aria-label="搜尋結果" aria-busy={busy}>
-        {page?.hits.map((hit) => {
+        {page?.hits.map((hit, index) => {
           return (
             <button
               type="button"
               data-hit
               className="neo-search-hit"
-              key={JSON.stringify([hit.folderId, hit.sessionId, hit.anchor])}
+              key={keyOf(hit)}
               aria-disabled={busy}
+              aria-current={chosen === keyOf(hit) || undefined}
               onClick={() => choose(hit)}
             >
               <span className="neo-hit-location">
-                <strong>{hit.title}</strong>
-                <span>{roles[hit.role]}</span>
+                {current && <span className="neo-hit-number">{index + 1}</span>}
+                <strong title={current ? undefined : hit.title}>{current ? roles[hit.role] : hit.title}</strong>
+                <span>{current ? uiText('紀錄 {revision}', { revision: hit.revision }) : roles[hit.role]}</span>
               </span>
               <span className="neo-hit-text">
                 {hit.before}
                 <mark>{hit.match}</mark>
                 {hit.after}
               </span>
-              <small className="neo-hit-origin">
+              {!current && <small className="neo-hit-origin">
                 <span title={hit.workspace + ' · ' + hit.sessionId}>
-                  {hit.workspace}
-                  {hit.title !== hit.sessionId && ' · ' + hit.sessionId}
+                  {hit.workspace.split(/[\\/]/).filter(Boolean).at(-1) || hit.workspace}
+                  {hit.title !== hit.sessionId && ' · ' + hit.sessionId.slice(0, 8)}
                 </span>
                 <code title={'實體目錄 ' + hit.directoryId}>目錄 {hit.directoryId.slice(0, 8)}</code>
-              </small>
+              </small>}
               <ChevronRight size={14} aria-hidden="true" />
             </button>
           )
@@ -210,11 +301,13 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
             ? examined
               ? '搜尋中 · 已檢查 ' + examined + ' 份紀錄'
               : '搜尋中…'
-            : page?.hits.length
-              ? '已顯示 ' + page.hits.length + ' 筆'
-              : page && !error
-                ? '找不到符合的對話。'
-                : ''}
+            : current && !birth
+              ? ui('目前會話尚無可搜尋的訊息。')
+              : page?.hits.length
+                ? '已顯示 ' + page.hits.length + ' 筆'
+                : page && !error
+                  ? current ? ui('目前會話找不到符合的訊息。') : '找不到符合的對話。'
+                  : ''}
         </span>
         {page?.next && (
           <button type="button" disabled={busy} onClick={more}>

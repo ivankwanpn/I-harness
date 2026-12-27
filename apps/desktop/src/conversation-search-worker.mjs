@@ -3,6 +3,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { scheduler } from 'node:timers/promises'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { isTeammateTranscript, localWorkspace, withResource } from '@ih-neo/local-session'
+import { conversationPattern } from './conversation-match.mjs'
 
 // This thread only opens journals for reading. It retains public text while the search dialog is open.
 const cache = new Map(),
@@ -78,26 +79,37 @@ async function document(ws, item, search, labels) {
     return data
   })
 }
-function snippet(text, found) {
+function snippet(text, found, local) {
   let start = Math.max(0, found.index - 44),
     end = Math.min(text.length, found.index + found[0].length + 75)
   if (start && /[\uDC00-\uDFFF]/u.test(text[start])) start--
   if (end < text.length && /[\uDC00-\uDFFF]/u.test(text[end])) end++
+  let before = text.slice(start, found.index)
+  let after = text.slice(found.index + found[0].length, end)
+  // A single message can supply many results. Keep the adjacent clause
+  // around each hit without changing its original UTF-16 range.
+  if (local) {
+    const cut = /[\r\n，。？！；]|[,;!?] /u
+    before = before.split(cut).at(-1).replace(/^\s*#{1,6}\s+/u, '').trimStart()
+    const stop = after.search(cut)
+    if (stop >= 0) after = after.slice(0, stop + 1).trimEnd()
+    if (/(?:^|\s)\*\*$/u.test(before) && after.includes('**')) {
+      before = before.slice(0, -2)
+      after = after.replace('**', '')
+    }
+  }
   return {
-    before: (start ? '…' : '') + text.slice(start, found.index),
+    offset: found.index,
+    length: found[0].length,
+    before: (start && before.length === found.index - start ? '…' : '') + before,
     match: found[0].replace(/\s+/gu, ' '),
-    after: text.slice(found.index + found[0].length, end) + (end < text.length ? '…' : ''),
+    after: after + (end < text.length && after.length === end - found.index - found[0].length ? '…' : ''),
   }
 }
-async function* matches(search, folders, query) {
+async function* matches(search, folders, query, target) {
   const signal = search.controller.signal,
     jobs = []
-  const literal = query
-    .trim()
-    .split(/\s+/u)
-    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('\\s+')
-  const pattern = new RegExp(literal, 'iu')
+  const pattern = conversationPattern(query)
   function issue(folder, code) {
     const key = JSON.stringify([folder.id, code])
     const row = search.issues.get(key) ?? { folderId: folder.id, workspace: folder.path, count: 0, code }
@@ -112,7 +124,8 @@ async function* matches(search, folders, query) {
         issue(folder, 'WORKSPACE_CHANGED')
         continue
       }
-      const items = await ws.candidates(signal, (err) => issue(folder, err.code || 'HISTORY_UNAVAILABLE'))
+      const items = await ws.candidates(signal, (err) => issue(folder, err.code || 'HISTORY_UNAVAILABLE'),
+        target && (id => id === target.sessionId))
       const labels = await ws.titles.snapshot()
       for (const item of items) jobs.push({ folder, ws, item, labels })
     } catch (error) {
@@ -132,25 +145,37 @@ async function* matches(search, folders, query) {
     try {
       const candidate = await document(ws, item, search, labels)
       if (!candidate) continue
+      if (target && candidate.birth !== target.birth) {
+        issue(folder, 'STALE_HISTORY_CURSOR')
+        continue
+      }
+      let named = false
       for (const entry of candidate.entries) {
+        if (entry.role === 'session' && (target || named)) continue
         if (performance.now() - lastYield >= 12) {
           await scheduler.yield()
           lastYield = performance.now()
         }
         signal.throwIfAborted()
-        const found = pattern.exec(entry.text)
-        if (found)
+        for (const found of entry.text.matchAll(pattern)) {
+          signal.throwIfAborted()
+          if (entry.role === 'session') named = true
           yield {
             folderId: folder.id,
             workspace: ws.workspace,
             directoryId: ws.directoryId,
             sessionId: item.id,
+            birth: candidate.birth,
             title: candidate.title,
             revision: entry.revision,
             anchor: entry.anchor,
             role: entry.role,
-            ...snippet(entry.text, found),
+            ...snippet(entry.text, found, target),
           }
+          // A workspace result represents one passage. Within the selected
+          // conversation, each occurrence is individually navigable.
+          if (!target) break
+        }
       }
     } catch (error) {
       signal.throwIfAborted()
@@ -217,7 +242,7 @@ async function command(kind, p) {
       reused: 0,
       lastProgress: 0,
     }
-    search.iterator = matches(search, p.folders, p.query)
+    search.iterator = matches(search, p.folders, p.query, p.target)
     current = search
     await cancel(prior)
     search.controller.signal.throwIfAborted()
