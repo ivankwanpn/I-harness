@@ -57,6 +57,8 @@ const available = [
     'ux-navigation-native.cjs',
     'ux-reading-native.cjs',
     'ux-review-native.cjs',
+    'ux-terminal-native.cjs',
+    'ux-visit-native.cjs',
     'access-native.cjs',
     'sources-native.cjs',
     'delivery-native.cjs',
@@ -82,15 +84,17 @@ const available = [
     'repeat-native.cjs',
   ],
   scripts = path.join(repo, 'audit/workbench-ui')
-const names =
-  requested === undefined ? available : available.filter((name) => name === requested + '-native.cjs')
+const names = requested === undefined ? available
+  : available.filter(name => requested === 'ux' ? name.startsWith('ux-') : name === requested + '-native.cjs')
 if (!names.length) throw Error('Unknown workbench test')
 // The acceptance harness drives the renderer, never the user's keyboard.
 // Keep the same window behaviour for the development and packaged fixtures.
 const quietWindows = `
 require('electron').app.on('browser-window-created', (_, win) => {
   win.setSkipTaskbar(true)
-  win.webContents.setBackgroundThrottling(false)
+  const reading = process.env.IH_NEO_UI_PROBE === 'ux-reading-native.cjs'
+  if (!reading || !['cover', 'restore'].includes(process.env.IH_NEO_QA_READING_WINDOW))
+    win.webContents.setBackgroundThrottling(false)
   win.show = () => win.showInactive()
   if (process.env.IH_NEO_UI_PROBE === 'background-native.cjs') win.setFocusable(false)
 })
@@ -116,7 +120,8 @@ const electron = createRequire(path.join(repo, 'apps/desktop/package.json'))('el
   report = []
 for (const mode of portable ? ['dev', 'portable'] : ['dev'])
   for (const file of names) {
-    const folder = await fs.mkdtemp(path.join(stage, mode + '-' + file.split('-')[0] + '-')),
+    const folder = await fs.mkdtemp(path.join(stage, mode + '-' +
+      (file.startsWith('ux-') ? file.slice(0, -'-native.cjs'.length) : file.split('-')[0]) + '-')),
       cfg = path.join(folder, 'settings'),
       mixed = file === 'usage-profiles-native.cjs',
       pricing = file === 'request-prices-native.cjs',
@@ -128,6 +133,8 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'ux-navigation-native.cjs': 'navigation',
         'ux-reading-native.cjs': 'ux-reading',
         'ux-review-native.cjs': 'ux-review',
+        'ux-terminal-native.cjs': 'ux-terminal',
+        'ux-visit-native.cjs': 'ux-visit',
         'background-native.cjs': 'tray-work',
         'request-prices-native.cjs': 'price-book',
         'cache-continuity-native.cjs': 'cache-book',
@@ -171,11 +178,12 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
     }
     delete env.ELECTRON_RUN_AS_NODE
     if (file === 'ptc-native.cjs') delete env.IH_NEO_DESKTOP_PTC_WRITE_TOOLS
-    // Give the review probe its own tiny Git history in both modes, so its
-    // modeled edits cannot change the other probes' initial commit.
+    // Keep synthetic edits, the manual PTY and the workspace picker in
+    // their own tiny fixture directories in both modes.
     const review = file === 'ux-review-native.cjs'
-    const workspace = review ? path.join(folder, 'books') : project
-    if (review) {
+    const ownBooks = review || file === 'ux-terminal-native.cjs' || file === 'ux-visit-native.cjs'
+    const workspace = ownBooks ? path.join(folder, 'books') : project
+    if (ownBooks) {
       await initializeBooks(workspace)
       await commitBooks(workspace)
     }

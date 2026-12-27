@@ -346,7 +346,16 @@ async function start() {
             }
           }
           await visible('完整存取權')
+          // The original run_command is an execution even though the fixture
+          // only reads a file. A policy change re-evaluates an outstanding
+          // request, so it must still wait for its own explicit decision.
+          await card()
+          await wait(() => ui(() => document.querySelector('.neo-approval-request [role=status]')
+            ?.textContent === '核准模式已變更，請重新核對這筆操作。'), 'pending execution re-evaluated')
+          assert.equal(calls.length, 1)
+          await click('.neo-approval-request .neo-permission-allow')
           await wait(() => calls.length === 3, 'the approved local command')
+          assert.deepEqual(calls.map(c => c.after), [undefined, 'read-initial', 'host'])
           assert.equal(await ui(() => !!document.querySelector('.neo-approval-request')), false)
           assert.equal(await ui(() => Object.values(localStorage).includes('full-access')), false)
           await ui(
@@ -411,6 +420,7 @@ async function start() {
               build: identity.build,
               labels,
               calls,
+              pendingCommandRechecked: true,
               retired: true,
               privateRouteBlocked: blocked,
               turns: 1,

@@ -1,7 +1,7 @@
 // Production renderer and worker in the runner's disposable profile. The
-// viewport and native window focus are observed separately. Never focus the
-// OS window, forge visibility, or send system keyboard or pointer input.
-const { app } = require('electron')
+// viewport and native focus are observed separately. Default runs stay
+// inactive. No system keyboard, pointer or clipboard input is used.
+const { app, BrowserWindow } = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const path = require('node:path')
@@ -11,6 +11,9 @@ const { setTimeout: delay } = require('node:timers/promises')
 const dir = process.env.IH_NEO_QA_FOLDER
 const source = process.env.IH_NEO_QA_SOURCE
 const mode = process.env.IH_NEO_QA_MODE
+const windowCase = process.env.IH_NEO_QA_READING_WINDOW || 'inactive'
+assert(['inactive', 'active', 'cover', 'restore', 'single-frame'].includes(windowCase))
+const foreground = windowCase !== 'inactive'
 const config = process.env.IH_CONFIG_DIR
 const sessionId = 'ux-reading'
 const selected = '.neo-sidebar button[data-session-id][aria-current="page"]'
@@ -52,8 +55,13 @@ async function wait(label, check) {
 async function exercise(win) {
   const web = win.webContents
   const ui = (fn, ...args) => web.executeJavaScript('(' + fn + ')(...' + JSON.stringify(args) + ')')
-  const frame = () => ui(() => new Promise(resolve =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))
+  const frame = () => ui(() => new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error('No compositor frame for the capture')), 4000)
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      clearTimeout(timeout)
+      resolve(true)
+    }))
+  }))
   const click = selector => wait(selector, () => ui(s => {
     const el = document.querySelector(s)
     if (!el || el.disabled || !el.getClientRects().length) return false
@@ -63,7 +71,15 @@ async function exercise(win) {
   const captures = []
   async function capture(name) {
     await frame()
-    const page = await web.capturePage()
+    // After reloading an inactive window Chromium can replace its compositor
+    // surface after the DOM is ready. Wait for the newly presented frame.
+    const captureFrame = () => web.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    const page = await captureFrame().catch(async error => {
+      if (!String(error).includes('UnknownVizError')) throw error
+      web.invalidate()
+      await frame()
+      return captureFrame()
+    })
     assert(!page.isEmpty())
     const file = name + '.png'
     await fs.writeFile(path.join(dir, file), page.toPNG())
@@ -100,11 +116,23 @@ async function exercise(win) {
     const row = area?.querySelector('[data-row-id="message:' + rev + '"]')
     const item = row && [...row.querySelectorAll(user ? '.timeline-user' : '.timeline-assistant p')]
       .find(el => el.textContent === expected)
+    if (window.readingReload) {
+      window.readingReload.expectedRevision = rev
+      window.readingReload.observations = (window.readingReload.observations ?? 0) + 1
+      window.readingReload.hasRow = !!row
+      window.readingReload.hasText = !!item
+      window.readingReload.top = area?.scrollTop
+      window.readingReload.last = area?.querySelector('.timeline-inner')?.lastElementChild?.dataset.rowId
+    }
     if (!item) return null
     const port = area.getBoundingClientRect()
     const rect = item.getBoundingClientRect()
     const y = rect.top - port.top
     const bottom = area.scrollHeight - area.clientHeight - area.scrollTop
+    if (window.readingReload) {
+      window.readingReload.lastPosition = { bottom, y, height: rect.height, width: rect.width,
+        viewportBottom: port.bottom, textBottom: rect.bottom, screen: innerHeight }
+    }
     return {
       revision: rev, offset: Math.round(y), rowTop: Math.round(row.getBoundingClientRect().top - port.top),
       visible: rect.height > 0 && rect.width > 0 && y >= -1 && rect.bottom <= port.bottom + 1 &&
@@ -194,6 +222,17 @@ async function exercise(win) {
   assert(!(await measure(ends[6], paragraph(6, 1)))?.visible)
   assert(await ui(s => !!document.querySelector(s), attention))
 
+  // Opt in only for an isolated, foreground desktop acceptance run. First
+  // prove that focus alone cannot acknowledge an off-screen answer.
+  if (foreground) {
+    win.focus()
+    win.webContents.focus()
+    await wait('foreground visibility', () => ui(() =>
+      document.visibilityState === 'visible' && document.hasFocus()))
+    await delay(120)
+    assert(await ui(s => !!document.querySelector(s), attention), 'Focus cleared an off-screen answer')
+  }
+
   // The active conversation is the only one with unread work. Its shortcut
   // must reveal the exact reply, even though the selection does not change.
   await click(unread)
@@ -212,6 +251,9 @@ async function exercise(win) {
   } else {
     if (!visibility.everFocused) assert(visibility.badge, 'An inactive window acknowledged the reply')
     visibility.acknowledged = null
+  }
+  if (foreground) {
+    assert.equal(visibility.acknowledged, true)
   }
 
   await click(latest)
@@ -259,12 +301,68 @@ async function exercise(win) {
   // Reload only the isolated renderer. Verify the same committed identities
   // and the newly rendered tail before checking that nothing was resubmitted.
   const loaded = new Promise(resolve => web.once('did-finish-load', () => setImmediate(resolve)))
+  // Keep all simulated foreground interactions (including prompt seeking)
+  // in a visible document. Blur only for the independent reload check.
+  const away = ['cover', 'restore', 'single-frame'].includes(windowCase)
+  let cover
+  if (away) {
+    if (windowCase === 'cover') {
+      cover = new BrowserWindow({
+        ...win.getBounds(), frame: false, show: false, backgroundColor: '#1e1f20',
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      })
+      await cover.loadURL('data:text/html,<title>I-Harness QA</title><body style="background:%231e1f20">')
+      cover.show()
+      cover.focus()
+    } else win.blur()
+    await wait('released native focus', () => ui(() => !document.hasFocus()))
+    // Let Windows register that the test window is covered before navigating.
+    if (windowCase === 'single-frame') await delay(1000)
+  }
   web.reload()
   await loaded
+  await ui(() => {
+    const probe = window.readingReload = { frames: 0, scrolls: 0 }
+    document.addEventListener('scroll', event => {
+      if (event.target?.classList?.contains('timeline')) probe.scrolls++
+    }, true)
+    requestAnimationFrame(() => { probe.frames++; requestAnimationFrame(() => { probe.frames++ }) })
+  })
   await ready()
   await wait('restored conversation', async () => await current() === sessionId)
+  let background
+  if (away) {
+    await delay(1000)
+    background = await ui(() => ({
+      ...window.readingReload, focused: document.hasFocus(),
+      visibility: document.visibilityState,
+      last: document.querySelector('.neo-timeline-area .timeline-inner')?.lastElementChild?.dataset.rowId,
+    }))
+    background.tail = await measure(ends[7], paragraph(7, count))
+    await fs.writeFile(path.join(dir, 'hidden.json'), JSON.stringify(background))
+    if (windowCase === 'single-frame' && background.frames === 1 && !background.scrolls)
+      assert(background.tail?.visible, 'A single delivered frame must mount the last reply')
+    if (cover) {
+      cover.destroy()
+      win.focus()
+    } else {
+      const location = mode === 'portable' ? './src/desktop-background.cjs' :
+        path.join(source, 'apps/desktop/src/desktop-background.cjs')
+      win.minimize()
+      await wait('minimized test window', () => win.isMinimized())
+      assert(require(location).restoreWindow(win))
+    }
+    await wait('workspace visible and in foreground', () => ui(() =>
+      document.visibilityState === 'visible' && document.hasFocus()))
+  }
   const reopened = await atEnd(7, ends[7])
+  if (background) {
+    await fs.writeFile(path.join(dir, 'after-reload.json'), JSON.stringify({ visibility, background, reopened }))
+    web.invalidate()
+  }
   await capture('reading-reopened')
+  const reload = await ui(() => ({ ...window.readingReload, focused: document.hasFocus() }))
+  if (foreground) win.blur()
   const durable = await ui(async sessionId => {
     const view = await window.neo.request('open', { sessionId })
     return {
@@ -278,7 +376,7 @@ async function exercise(win) {
   assert.equal(server.calls.length, admitted.length)
   assert.deepEqual(issues, [])
   return {
-    mode, captures, before, restored, offsetDifference: Math.abs(restored.offset - before.offset),
+    mode, windowCase, captures, before, restored, offsetDifference: Math.abs(restored.offset - before.offset), reload, background,
     backgroundReply: revealed, visibility, jumps, followed, reopened,
     admissions: admitted.length, completed: durable.ends.length, modelRequests: packets.length,
     passiveRequests: packets.length - admitted.length,
@@ -322,18 +420,23 @@ async function run() {
     const result = await exercise(win)
     await fs.writeFile(path.join(dir, 'verified.json'), JSON.stringify(result, null, 2), { flag: 'wx' })
   } catch (error) {
-    await fs.writeFile(path.join(dir, 'failed.png'), (await win.webContents.capturePage()).toPNG())
     const state = await win.webContents.executeJavaScript('(' + (() => {
       const area = document.querySelector('.neo-timeline-area .timeline')
+      const last = [...(area?.querySelectorAll('.timeline-assistant p') ?? [])].at(-1)
       return {
         selected: document.querySelector('button[data-session-id][aria-current=page]')?.dataset.sessionId,
         visible: document.visibilityState, focus: document.hasFocus(), scrollTop: area?.scrollTop,
+        reload: window.readingReload,
+        windowHeight: innerHeight, viewport: area?.getBoundingClientRect().toJSON(),
+        lastRow: last?.getBoundingClientRect().toJSON(), lastText: last?.textContent?.slice(0, 100),
         height: area?.clientHeight, total: area?.scrollHeight,
         mounted: [...(area?.querySelectorAll('[data-row-id]') ?? [])].map(el =>
           [el.dataset.rowId, Math.round(el.getBoundingClientRect().top - area.getBoundingClientRect().top)]),
         events: window.readingQA?.rows.map(row => [row.type, row.revision]),
       }
     }) + ')()').catch(() => null)
+    const failed = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true }).catch(() => null)
+    if (failed && !failed.isEmpty()) await fs.writeFile(path.join(dir, 'failed.png'), failed.toPNG())
     throw Error(String(error.stack) + '\n' + JSON.stringify(state))
   }
 }

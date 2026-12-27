@@ -13,7 +13,7 @@ const cfg = process.env.IH_CONFIG_DIR
 const phase = process.env.IH_NEO_QA_PHASE
 const main = '.neo-work-area .session-composer textarea.composer-input'
 const message = '月結清單中，月底日期和歸檔期限如何區分？'
-const reply = '## 四月結帳\n\n第一步先核對 **月結日期**，第二步才產生月結報表。\n\n- 截止日期依工作區說明。\n- 歸檔期限另看交付要求。'
+const reply = '## 四月結帳\n\n第一步先核對 **月結日期**，第二步才產生月結報表。\n\n- 截止日期依[工作區說明](README.md#L2)。\n- 歸檔期限另看[交付要求](README.md:3)。'
 const draft = '請幫我對照工作區說明，草稿不要送出。'
 const packets = []
 let server
@@ -95,11 +95,35 @@ async function exercise(win) {
   await hasReply()
   if (phase === 'reopened') {
     assert.equal(await contents(), draft)
+    await wait('explicit notice about local-only content', () =>
+      !!document.querySelector('.neo-draft-missing') && !document.querySelector('.neo-reference-open'))
+    const recovery = () => ui(() => {
+      const key = Object.keys(localStorage).find(k => k.includes('composer-recovery'))
+      const row = JSON.parse(localStorage.getItem(key))
+      return { omitted: row?.omitted === true, text: row?.draft.text }
+    })
+    await capture('attachment-notice', '.neo-draft-missing')
+    // An untouched notice needs to survive another reload, even after
+    // editing the plain text. Explicit dismissal must also take effect.
+    const edited = draft + ' 2'
+    await change(main, edited)
+    assert.deepEqual(await recovery(), { omitted: true, text: edited })
+    await new Promise(resolve => {
+      win.webContents.once('did-finish-load', resolve)
+      win.webContents.reload()
+    })
+    await hasReply()
+    assert.equal(await contents(), edited)
+    await wait('notice kept after a second load', () => !!document.querySelector('.neo-draft-missing'))
+    await click('.neo-draft-missing button')
+    assert.equal(await contents(), edited)
+    assert.deepEqual(await recovery(), { omitted: false, text: edited })
     await click('.neo-model')
     await wait('favorite after restart', () => !!document.querySelector('.neo-model-star[aria-pressed=true]'))
     assert.equal(await ui(() => document.querySelector('.neo-model').innerText.trim()), 'book')
     assert.equal(packets.length, 0)
-    return { mode, phase, draft: true, favorite: true, passiveRequests: packets.length }
+    return { mode, phase, draft: true, missingReferenceNotice: true, repeatedLoad: true,
+      dismissalStored: true, favorite: true, passiveRequests: packets.length }
   }
   assert.equal(packets.length, 1)
   await change(main, draft)
@@ -114,7 +138,29 @@ async function exercise(win) {
   await wait('settings action', () => document.querySelector('.neo-quick-item')?.textContent.includes('Ctrl+,'))
   await key('Enter')
   await wait('settings page', () => !!document.querySelector('.neo-navigation-page'))
+  await wait('agent preferences', () => {
+    const button = [...document.querySelectorAll('.neo-settings-menu button')].find(b => b.innerText.includes('代理偏好'))
+    if (!button) return false
+    button.click()
+    return true
+  })
+  const capacity = '.neo-subagent-capacity input'
+  const initialCapacity = await wait('loaded numeric setting', s => {
+    const field = document.querySelector(s)
+    return field && !field.disabled && field.value
+  }, capacity)
+  const nextCapacity = String(Number(initialCapacity) + 1)
+  await change(capacity, nextCapacity)
+  await openQuick()
+  await change(quick, '>composer')
+  await key('Enter')
+  await wait('leave decision', () => !!document.querySelector('.neo-settings-leave[open]'))
+  await capture('keep-editing', '.neo-settings-leave')
+  await key('Escape')
+  assert.equal(await ui(s => document.querySelector(s)?.value, capacity), nextCapacity)
   await click('.desktop-titlebar button[aria-label="返回會話"]')
+  await click('.neo-settings-leave button:last-child')
+  await wait('left settings by explicit choice', () => !document.querySelector('.neo-navigation-page'))
   assert.equal(await contents(), draft)
   await ui(s => document.querySelector(s).focus(), main)
   await key('KeyF', true)
@@ -194,6 +240,18 @@ async function exercise(win) {
   await wait('restored unsent side chat', (s, text) => document.querySelector(s)?.value === text &&
     document.querySelectorAll('.neo-linked-chat .neo-reference-open').length === 2, child, sideDraft)
   assert.equal(await contents(), draft)
+  await ui(s => document.querySelector(s).focus(), main)
+  await key('BracketLeft', true)
+  await wait('history back', () => {
+    const id = document.querySelector('.neo-nav-sessions [aria-current=page]')?.dataset.sessionId
+    return id && id !== 'navigation' && !document.querySelector('.neo-linked-chat') &&
+      !!document.querySelector('.neo-empty-chat textarea.composer-input:not(:disabled)')
+  })
+  await ui(s => document.querySelector(s).focus(), main)
+  await key('BracketRight', true)
+  await hasReply()
+  await wait('history forward retained side draft', (s, text) => document.querySelector(s)?.value === text, child, sideDraft)
+  assert.equal(await contents(), draft)
   await click('.neo-tool-sidebar [aria-label="收合右側欄"]')
   await ui(s => document.querySelector(s).focus(), main)
   await key('KeyM', true)
@@ -204,6 +262,22 @@ async function exercise(win) {
   await key('Escape')
   assert.equal(await ui(() => document.querySelector('.neo-model').innerText.trim()), 'book')
   await click('.navigation-theme')
+  const markedFile = (needle) => wait('file target ' + needle, needle =>
+    document.querySelector('.neo-file-preview mark.neo-file-focus')?.textContent.includes(needle), needle)
+  await click('.timeline-assistant a[href="README.md#L2"]')
+  await markedFile('April closes on day 30.')
+  await capture('file-link', '.neo-file-preview')
+  await click('.timeline-assistant a[href="./README.md:3"]')
+  await markedFile('End of the recorded note.')
+  await ui(() => document.querySelector('.neo-file-preview pre').focus())
+  await key('KeyF', true)
+  await wait('file search focused', () => document.activeElement.matches('.neo-file-find input'))
+  await change('.neo-file-find input', 'April')
+  await markedFile('April')
+  assert.equal(await ui(() => document.querySelector('.neo-file-find [role=status]').innerText), '1 / 1')
+  await capture('file-find', '.neo-file-find')
+  await key('Escape')
+  await markedFile('End of the recorded note.')
   win.setContentSize(790, 700)
   await frame()
   await ui(s => document.querySelector(s).focus(), main)
@@ -212,7 +286,9 @@ async function exercise(win) {
   await wait('exact README result', () => document.querySelector('.neo-quick-item[aria-selected=true]')?.innerText.includes('README.md'))
   await capture('quick-file', '.neo-quick')
   await key('Enter')
-  await wait('file preview', () => document.querySelector('.neo-file-preview pre code')?.textContent.includes('April closes'))
+  await wait('file preview without prior search target', () =>
+    document.querySelector('.neo-file-preview pre code')?.textContent.includes('April closes') &&
+    !document.querySelector('.neo-file-focus') && document.querySelectorAll('.neo-side-tab[title="README.md"]').length <= 1)
   win.setContentSize(1240, 804)
   await frame()
   await ui(() => {
@@ -251,9 +327,22 @@ async function exercise(win) {
     await key('Escape')
   }
   assert.equal(await contents(), draft)
+  // Leave an intentionally unsent attachment behind. Only the draft text
+  // and the omission indicator may be written to local recovery storage.
+  win.setContentSize(1190, 760)
+  await frame()
+  await markText('.timeline-assistant', '月結日期')
+  await click('.neo-quote-actions button:first-child')
+  await wait('only marker and plain text persisted', expected => Object.keys(localStorage)
+    .filter(k => k.includes('composer-recovery')).some(key => {
+      const data = JSON.parse(localStorage.getItem(key))
+      return data.omitted && data.draft.text === expected && !JSON.stringify(data).includes('月結日期') &&
+        !JSON.stringify(data).includes('回覆節錄')
+    }), draft)
   assert.equal(packets.length, 1, 'Reading results must not cause additional model requests')
   return { mode, phase, captures, matchCount: 4, anchoredNavigation: true, composerRestored: true,
     reference: 'README.md:2', sideDraftRestored: true, sourceDraftKept: true, quoteWithoutSend: true,
+    leaveGuard: true, visitHistory: true, fileLocation: true, fileFind: true,
     modelRequests: packets.length, passiveRequests: packets.length - 1 }
 }
 

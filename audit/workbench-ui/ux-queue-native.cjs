@@ -104,8 +104,16 @@ async function exercise(win) {
   await write(first, '送出訊息')
   await key('Enter')
   const [active] = await observed('turn/start', 1)
+  const visiblePrompts = () => ui(() =>
+    [...document.querySelectorAll('.timeline .timeline-user')].map(row => row.innerText.trim()))
   await wait('held response', () => packets.length === 1)
   await expectDraft('', '停止回合')
+  const elapsed = () => ui(() => {
+    const clock = document.querySelector('.neo-status [role=timer][aria-live=off]')
+    if (!clock || clock.closest('[aria-live=polite]')) return null
+    return clock.innerText.split(':').reduce((total, value) => total * 60 + Number(value), 0)
+  })
+  const beforeSwitch = await wait('running clock', async () => (await elapsed()) >= 1 && elapsed())
 
   // Plain Enter uses the fresh profile's queue preference. An existing draft
   // must lock retrieval, even though the original turn is still running.
@@ -119,6 +127,7 @@ async function exercise(win) {
     return button && !button.disabled && button.closest('.neo-queued').innerText.includes(text)
   }, retrieve, withdrawn))
   await write(draft, '加入下一回合佇列')
+  assert.deepEqual(await visiblePrompts(), [first])
   assert(await ui(s => {
     const button = document.querySelector(s)
     if (!button?.disabled) return false
@@ -150,6 +159,8 @@ async function exercise(win) {
   await wait('return to original chat', () => ui((s, id) =>
     document.querySelector(s)?.dataset.sessionId === id, current, sessionId))
   await expectDraft(draft, '加入下一回合佇列')
+  const afterSwitch = await elapsed()
+  assert(afterSwitch >= beforeSwitch, 'The clock restarted on a return visit')
   assert(await ui(s => document.querySelector(s)?.disabled === true, retrieve))
 
   await write('', '停止回合')
@@ -181,7 +192,12 @@ async function exercise(win) {
   assert.equal(packets.length, 2)
 
   await write(steer, '加入下一回合佇列')
+  assert.deepEqual(await visiblePrompts(), [first])
+  assert(await ui(() => ![...document.querySelectorAll('[role=alert]')].some(el => el.innerText.includes('2000'))))
+  assert(await ui(() => !document.querySelector('.neo-diagnostics-shortcuts')))
   assert(await ui(s => document.querySelector(s).title.includes('Ctrl+Enter'), primary))
+  assert(await ui(() => document.querySelector('.neo-followup-hint')?.textContent.includes('Ctrl+Enter')))
+  await fs.writeFile(path.join(dir, 'busy-alternative.png'), (await win.webContents.capturePage()).toPNG())
   await key('Enter', true)
   const [direction] = await observed('steer/admitted', 1)
   assert.equal(direction.inputId, active.inputId)
@@ -201,6 +217,17 @@ async function exercise(win) {
     assert.deepEqual(await facts(type), [])
 
   // Recall skips the cancelled item, the control and the other conversation.
+  await wait('delivered follow-up in transcript order', () => ui(text => {
+    const rows = [...document.querySelectorAll('.timeline-message')]
+    const index = rows.findIndex(r => r.innerText.trim() === text)
+    return index > 0 && rows.slice(0, index).some(row => row.classList.contains('timeline-assistant'))
+  }, edited))
+  // A human steer remains a visible message in the current turn. Only the
+  // withdrawn admission is absent from the user bubbles.
+  assert.deepEqual(await visiblePrompts(), [first, steer, edited])
+  assert.equal(await ui(() => [...document.querySelectorAll('.timeline summary')].filter(node =>
+    node.textContent.includes('已取消排隊，未送至模型')).length), 1)
+  await fs.writeFile(path.join(dir, 'delivered-order.png'), (await win.webContents.capturePage()).toPNG())
   await recalled(edited)
   await recalled(first)
   await key('Escape')
@@ -213,7 +240,8 @@ async function exercise(win) {
   assert(!packets[1].includes(first) && !packets[3].includes(other))
   return {
     mode, admitted: 3, withdrawn: 1, completed: expected.length, stopped: 0, modelRequests: packets.length,
-    protectedDraft: true, returnedViaActivity: true, steeredSameTurn: true, editedDeliveredOnce: true,
+    clock: { beforeSwitch, afterSwitch }, protectedDraft: true, returnedViaActivity: true,
+    steeredSameTurn: true, editedDeliveredOnce: true,
     conversationHistory: true, retainedCompactLength: command.length,
   }
 }
