@@ -1,0 +1,269 @@
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { CornerDownLeft, File, Folder, Keyboard, MessageSquare, Search, X } from 'lucide-react'
+import { folderLabel, projectHints, projectRows } from './project-rows.mjs'
+import { sessionRows, useSessionLists } from './ProjectSessions.jsx'
+import { commandQuery, matchingCommands } from './workbench-commands.mjs'
+import { ui, uiText } from './ui-language.mjs'
+import './quick-open.css'
+
+const modes = {
+  all: '全部', actions: '操作', conversations: '對話', files: '檔案',
+}
+const hints = {
+  all: '搜尋操作、對話或檔案', actions: '搜尋操作或快速鍵', conversations: '搜尋專案或對話',
+  files: '搜尋目前工作區的檔案', shortcuts: '搜尋操作或快速鍵',
+}
+
+function useFileMatches(bridge, sessionId, query, enabled) {
+  const [pickerId] = useState(() => crypto.randomUUID())
+  const [result, setResult] = useState(null)
+  const [cursor, setCursor] = useState()
+  const page = cursor?.query === query ? cursor.next : undefined
+  const matches = enabled && result?.query === query ? result : null
+  useEffect(() => {
+    if (!enabled) return
+    return () => {
+      void bridge.request('closeFilePicker', { sessionId, pickerId, surface: 'quick-open' }).catch(() => {})
+    }
+  }, [enabled, sessionId, pickerId, bridge])
+  useEffect(() => {
+    if (!enabled) {
+      setResult(null)
+      setCursor()
+      return
+    }
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const data = await bridge.request('suggestFiles', {
+          sessionId, pickerId, surface: 'quick-open', query, limit: 30, cursor: page,
+        })
+        if (active) setResult((prior) => ({
+          query, page,
+          items: [...(page && prior?.query === query ? prior.items : []), ...data.items],
+          next: data.nextCursor, partial: Boolean(data.skippedNames || data.unreadableDirectories),
+        }))
+      } catch (error) {
+        if (active) setResult({ query, page, error: error.message, items: [] })
+      }
+    }, page ? 0 : 160)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [enabled, sessionId, bridge, pickerId, query, page])
+  useEffect(() => { setCursor() }, [query])
+  const loading = enabled && (!matches || page !== matches.page)
+  return {
+    items: matches?.items ?? [], loading, error: matches?.error, partial: matches?.partial,
+    more: !loading && matches?.next ? () => setCursor({ query, next: matches.next }) : null,
+  }
+}
+
+function activityText(status) {
+  if (status?.waiting === 'question/pending') return ui('等待回答')
+  if (status?.waiting) return ui('等待核准')
+  if (status?.running) return ui('執行中')
+  if (status?.unread === 'turn/failed') return ui('回合失敗')
+  return status?.unread ? ui('未讀') : ''
+}
+
+export function QuickOpen({
+  mode, commands, navigation, sessions, current, scope, hasFiles, close, openFile, findMessages, sort,
+}) {
+  const [tab, setTab] = useState(mode)
+  const [conversationLimit, setConversationLimit] = useState(40)
+  const [value, setValue] = useState('')
+  const [highlight, select] = useState(null)
+  const [composing, setComposing] = useState(false)
+  const root = useRef(null), input = useRef(null), list = useRef(null)
+  const listId = useId()
+  const { section, text } = commandQuery(value, tab)
+  const include = (name) => section === 'all' || section === name
+  const projects = projectRows(navigation.state, navigation.tree)
+  const hintsById = projectHints(projects)
+  const acrossFolders = !composing && (section === 'conversations' || (section === 'all' && !!text))
+  const folders = acrossFolders ? projects.flatMap((p) => p.folders) : []
+  const { data } = useSessionLists(navigation.bridge, folders, scope, navigation.observedSessions)
+  const files = useFileMatches(navigation.bridge, current, text,
+    !composing && hasFiles && (section === 'files' || (section === 'all' && !!text && !text.startsWith('/'))))
+  const rows = []
+  const add = (group, items) => {
+    for (let index = 0; index < items.length; index++)
+      rows.push({ ...items[index], heading: index === 0 ? group : null })
+  }
+  function change(next, query = '') {
+    setTab(next)
+    setConversationLimit(40)
+    setValue(query)
+    select(null)
+    input.current?.focus()
+  }
+  let waiting = false, partial = false
+  if (include('conversations')) {
+    const matches = []
+    for (const project of projects) {
+      const scoped = acrossFolders ? project : { ...project, folders: project.folders.filter((f) => f.id === scope) }
+      const found = sessionRows(scoped, data, { scope, local: sessions, label: navigation.label, order: sort })
+      waiting ||= found.loading
+      partial ||= found.issues.length > 0
+      const hint = hintsById.get(project.id)
+      for (const { folder, s, name, pinned } of found.rows) {
+        if (s.id === current && folder.id === scope && section === 'all' && !text) continue
+        const status = navigation.activity?.status(folder.id, s.id, s.birth)
+        matches.push({
+          id: JSON.stringify([folder.id, s.id, s.birth]), Icon: MessageSquare, label: name,
+          detail: [project.name, hint || (project.folders.length > 1 && folderLabel(folder))].filter(Boolean).join(' · '),
+          names: folder.path, badge: activityText(status), pinned, time: s.updatedAt ?? 0,
+          run: () => navigation.pickConversation(folder, s.id),
+        })
+      }
+    }
+    matches.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
+    const filtered = matchingCommands(matches, text)
+    const take = section === 'all' ? (text ? 5 : 3) : conversationLimit
+    const shown = filtered.slice(0, take)
+    if (filtered.length > take)
+      shown.push({ id: 'more-chats', label: ui('更多對話'), Icon: MessageSquare,
+        stay: section === 'all' ? () => change('conversations', text) : () => setConversationLimit(limit => limit + 40) })
+    add(ui(section === 'all' && !text ? '最近的對話' : '對話'), shown)
+  }
+  if (include('actions') || section === 'shortcuts') {
+    const choices = section === 'shortcuts'
+      ? commands.filter((c) => c.keys)
+      : commands.filter((c) => !['quick', 'actions', 'files', 'conversations', 'shortcuts'].includes(c.id))
+    const found = matchingCommands(choices, text)
+    const actions = found.map((cmd) => ['quick', 'actions', 'files', 'conversations', 'shortcuts'].includes(cmd.id)
+      ? { ...cmd, stay: () => change(cmd.id === 'quick' ? 'all' : cmd.id) } : cmd)
+    const take = section === 'all' ? 6 : actions.length
+    const shown = actions.slice(0, take)
+    if (actions.length > take) shown.push({ id: 'more-actions', label: ui('全部操作'), Icon: Keyboard,
+      stay: () => change('actions', text) })
+    add(ui(section === 'shortcuts' ? '鍵盤快速鍵' : '操作'), shown)
+  }
+  if (include('files') && hasFiles) {
+    const items = files.items.slice(0, section === 'all' ? 5 : undefined).map((item) => {
+      const folder = item.kind === 'directory'
+      const path = item.path.replace(/\/$/, '')
+      const slash = path.lastIndexOf('/')
+      return {
+        id: 'file:' + item.path, Icon: folder ? Folder : File,
+        label: path.slice(slash + 1), detail: path.slice(0, Math.max(0, slash)),
+        ...(folder ? { stay: () => change('files', path + '/') } : { run: () => openFile(path) }),
+      }
+    })
+    if (files.more || files.items.length > items.length) items.push({
+      id: 'more-files', Icon: File, label: ui('更多檔案'),
+      stay: section === 'all' ? () => change('files', text) : files.more,
+    })
+    add(ui('檔案'), items)
+  }
+  if (include('conversations') && text) rows.push({
+    id: 'full-text', label: uiText('在所有對話中搜尋「{text}」', { text }), Icon: Search,
+    run: () => findMessages('all', text),
+  })
+  // Results can arrive after a key press. Pin an explicit selection by
+  // identity, never by an array offset that could now select a different chat.
+  const active = Math.max(0, rows.findIndex((item) => item.id === highlight))
+  const selected = rows[active]
+  const loading = waiting || files.loading
+  const [announced, setAnnounced] = useState('')
+  useEffect(() => {
+    if (loading || composing) return
+    const timer = setTimeout(() => setAnnounced(uiText('找到 {count} 個結果', { count: rows.length })), 180)
+    return () => clearTimeout(timer)
+  }, [loading, composing, rows.length])
+  useLayoutEffect(() => {
+    const dialog = root.current
+    dialog.showModal()
+    input.current.focus()
+    return () => dialog.close()
+  }, [])
+  useLayoutEffect(() => {
+    list.current?.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [active, selected?.id])
+
+  function execute(row) {
+    if (!row || composing || navigation.opening) return
+    if (row.stay) return row.stay()
+    root.current.close()
+    close()
+    row.run()
+  }
+  function handleKey(event) {
+    if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && event.code === 'KeyK')) {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+      return
+    }
+    if (event.target !== input.current || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      if (!event.repeat) execute(selected)
+    }
+    if (rows.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault()
+      const change = event.key === 'ArrowDown' ? 1 : -1
+      select(rows[(active + change + rows.length) % rows.length].id)
+    }
+  }
+  return (
+    <dialog ref={root} className="neo-quick" aria-label="快速開啟"
+      onKeyDown={handleKey}
+      onCancel={(e) => { e.preventDefault(); if (!composing) close() }}
+      onClick={(e) => { if (e.target === root.current) close() }}>
+      <div className="neo-quick-inner">
+        <div className="neo-quick-search">
+          <Search size={17} aria-hidden="true" />
+          <input ref={input} value={value} role="combobox" aria-controls={listId}
+            aria-label={hints[section]} placeholder={hints[section]} aria-expanded="true"
+            aria-autocomplete="list" aria-activedescendant={selected ? listId + '-' + active : undefined}
+            onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+            onChange={(e) => { setValue(e.target.value); select(null) }} />
+          {value ? <button type="button" className="neo-icon" aria-label="清除搜尋" onClick={() => change(tab)}>
+            <X size={15} />
+          </button> : <button className="neo-quick-escape" type="button" aria-label="關閉" onClick={close}>Esc</button>}
+        </div>
+        <div className="neo-quick-modes" role="group" aria-label="搜尋範圍">
+          {Object.entries(modes).filter(([id]) => id !== 'files' || hasFiles).map(([id, name]) => (
+            <button type="button" key={id} onClick={() => change(id, text)} aria-pressed={id === section}>{name}</button>
+          ))}
+          <button type="button" className="neo-quick-keys" onClick={() => change('shortcuts')}
+            aria-pressed={section === 'shortcuts'} title={ui('鍵盤快速鍵') + ' · Ctrl+/'} aria-label="鍵盤快速鍵">
+            <Keyboard size={16} />
+          </button>
+        </div>
+        <div className="neo-quick-list" ref={list} role="listbox" id={listId}
+          aria-label={hints[section]} aria-busy={loading}>
+          {rows.map((row, index) => (
+            <React.Fragment key={row.id}>
+              {row.heading && <div aria-hidden="true" className="neo-quick-heading">{row.heading}</div>}
+              <div role="option" id={listId + '-' + index} aria-selected={active === index}
+                className="neo-quick-item" title={[row.label, row.detail].filter(Boolean).join(' · ')}
+                onPointerMove={() => { if (highlight !== row.id) select(row.id) }}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => execute(row)}>
+                <row.Icon size={15} aria-hidden="true" />
+                <span className="neo-quick-title" dir="auto">{row.label}</span>
+                {row.detail && <small dir="auto">{row.detail}</small>}
+                {row.badge && <small className="neo-quick-badge">{row.badge}</small>}
+                {row.keys && <kbd>{row.keys}</kbd>}
+              </div>
+            </React.Fragment>
+          ))}
+        </div>
+        {(loading || files.error || !rows.length || partial || files.partial) && (
+          <div className="neo-quick-info" role="status">
+            {files.error || (loading ? '搜尋中…' : partial || files.partial ? '部分結果無法讀取。' : '沒有符合的結果')}
+          </div>
+        )}
+        <div className="neo-quick-footer">
+          <span aria-live="polite">{announced}</span>
+          <span aria-hidden="true">↑ ↓ {ui('選擇')}</span>
+          <span aria-hidden="true"><CornerDownLeft size={12} />{ui('開啟')}</span>
+        </div>
+      </div>
+    </dialog>
+  )
+}

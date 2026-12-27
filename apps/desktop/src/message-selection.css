@@ -1,0 +1,42 @@
+.neo-quote-actions {
+  position: fixed;
+  z-index: 15;
+  max-width: calc(100vw - 12px);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  background: var(--ih-field);
+  border: 1px solid var(--ih-divider);
+  box-shadow: var(--neo-shadow);
+  border-radius: var(--ih-radius-control);
+  padding: 3px;
+  gap: 2px;
+  app-region: no-drag;
+}
+.neo-quote-actions button {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ih-text);
+  cursor: pointer;
+}
+.neo-quote-actions button:is(:hover,:focus-visible) { color: var(--ih-accent); background: var(--neo-tint); }
+.neo-quote-actions button:disabled { opacity: .55; cursor: default; }
+.neo-branch-prompt {
+  margin: 10px 0 12px;
+  padding: 6px 12px;
+  border-inline-start: 2px solid var(--ih-accent);
+  white-space: pre-wrap;
+  font-size: 13px;
+  color: var(--ih-text);
+  max-height: min(25vh, 12em);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

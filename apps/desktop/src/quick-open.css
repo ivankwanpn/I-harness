@@ -1,0 +1,120 @@
+.neo-quick-trigger {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 7px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--ih-radius-control);
+  color: var(--ih-muted);
+  background: none;
+  padding: 4px 7px;
+  font: inherit;
+  cursor: pointer;
+  app-region: no-drag;
+}
+.neo-quick-trigger:hover { background: var(--ih-hover); color: var(--ih-text); }
+.neo-quick-trigger kbd { font: inherit; font-size: 11px; color: inherit; }
+@media (max-width: 760px) { .neo-quick-trigger kbd { display: none; } }
+.neo-quick {
+  position: fixed;
+  inset: min(12vh, 104px) auto auto 50%;
+  margin: 0;
+  padding: 0;
+  transform: translateX(-50%);
+  width: min(566px, calc(100vw - 30px));
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  color: var(--ih-text);
+  background: var(--ih-field);
+  border: 1px solid var(--ih-divider);
+  border-radius: var(--ih-radius-overlay);
+  box-shadow: 0 14px 58px rgba(0, 0, 0, .22), var(--neo-shadow);
+  font: inherit;
+  font-size: 13px;
+  app-region: no-drag;
+}
+.neo-quick::backdrop { background: rgb(0 0 0 / 22%); }
+.neo-quick-inner {
+  max-height: min(74vh, 560px);
+  display: flex;
+  flex-direction: column;
+}
+.neo-quick-search,
+.neo-quick-modes,
+.neo-quick-item,
+.neo-quick-footer,
+.neo-quick-footer span { display: flex; align-items: center; gap: 8px; }
+.neo-quick-search { padding: 9px 13px; min-height: 31px; color: var(--ih-muted); }
+.neo-quick-search input {
+  min-width: 0;
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--ih-text);
+  outline: none;
+  font: inherit;
+  font-size: 15px;
+  height: 32px;
+}
+.neo-quick-search input::placeholder { color: var(--ih-muted); }
+.neo-quick button { font: inherit; border: 0; background: none; color: var(--ih-muted); cursor: pointer; }
+.neo-quick .neo-quick-escape,
+.neo-quick-item kbd {
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 5px;
+  border: 1px solid var(--ih-divider);
+  border-radius: 5px;
+  white-space: nowrap;
+  flex: none;
+  color: var(--ih-muted);
+}
+.neo-quick-modes {
+  flex: none;
+  padding: 0 12px 9px;
+  border-bottom: 1px solid var(--ih-divider);
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.neo-quick-modes button {
+  height: 27px;
+  padding-inline: 10px;
+  font-size: 12px;
+  border-radius: var(--ih-radius-control);
+  white-space: nowrap;
+}
+.neo-quick .neo-quick-keys { display: grid; place-items: center; margin-inline-start: auto; }
+.neo-quick button:hover { color: var(--ih-text); background: var(--ih-hover); }
+.neo-quick .neo-quick-modes [aria-pressed=true] { background: var(--neo-tint); color: var(--ih-accent); }
+.neo-quick-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 5px 7px; }
+.neo-quick-heading { padding: 9px 9px 5px; font-size: 11px; color: var(--ih-muted); font-weight: 550; }
+.neo-quick-item {
+  min-height: 35px;
+  gap: 9px;
+  padding: 4px 9px;
+  box-sizing: border-box;
+  border-radius: var(--ih-radius-control);
+  cursor: pointer;
+}
+.neo-quick-item[aria-selected=true] { background: var(--neo-tint); }
+.neo-quick-item > svg { flex: none; color: var(--ih-muted); }
+.neo-quick-item[aria-selected=true] > svg { color: var(--ih-accent); }
+.neo-quick-item small,
+.neo-quick-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.neo-quick-title { flex: 1; }
+.neo-quick-item small { flex: 0 1 auto; max-width: 43%; color: var(--ih-muted); font-size: 12px; }
+.neo-quick-item .neo-quick-badge { flex: none; color: var(--ih-accent); max-width: 26%; }
+.neo-quick-footer,
+.neo-quick-info { padding: 8px 14px; font-size: 12px; color: var(--ih-muted); overflow-wrap: anywhere; }
+.neo-quick-info { max-height: 3.5em; overflow-y: auto; }
+.neo-quick-footer { gap: 14px; border-top: 1px solid var(--ih-divider); }
+.neo-quick-footer span:first-child { margin-inline-end: auto; }
+.neo-quick-footer span { gap: 5px; }
+@media (max-height: 420px) {
+  .neo-quick { top: 8px; }
+  .neo-quick-inner { max-height: calc(100vh - 18px); }
+  .neo-quick-footer { display: none; }
+}

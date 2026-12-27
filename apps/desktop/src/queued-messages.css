@@ -1,0 +1,31 @@
+.neo-queue {
+  min-width: 0;
+  max-height: min(148px, 18vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.neo-queue .neo-queued { min-width: 0; min-height: 28px; gap: 4px; }
+.neo-queue .neo-queued > span { flex: 1; min-width: 0; }
+.neo-queue .neo-icon { width: 26px; height: 26px; flex: none; }
+.neo-queue .neo-action { flex: none; }
+.neo-queue .neo-icon:disabled,
+.neo-queue .neo-action:disabled { opacity: .5; cursor: default; }
+.neo-queue-fold {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 5px 6px;
+  border: none;
+  background: var(--ih-bg);
+  color: var(--ih-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.neo-queue-fold:is(:hover,:focus-visible) { color: var(--ih-text); }
+.neo-queue-fold[aria-expanded=true] svg { transform: rotate(180deg); }

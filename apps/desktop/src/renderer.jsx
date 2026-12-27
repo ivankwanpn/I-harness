@@ -13,6 +13,7 @@ import {
   PanelsTopLeft,
   PanelRightOpen,
   RefreshCw,
+  Search,
   Users,
   Square,
   X,
@@ -50,6 +51,8 @@ import { goalCommand } from './SlashMenu.jsx'
 import { ComposerAdd, ReferenceStrip } from './ComposerAdd.jsx'
 import { useComposerReferences } from './use-composer-references.mjs'
 import { ComposerDrag } from './reference-gesture.mjs'
+import { SelectionDraft } from './selection-draft.jsx'
+import { QueuedMessages, returnedMessages } from './QueuedMessages.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
 import { CompactionNotice } from './CompactionNotice.jsx'
 import { compactionStatus } from './compaction-status.mjs'
@@ -71,7 +74,8 @@ import {
 } from './model-choice.mjs'
 import { linkedChats, sideAnchor, sideChats, sideTab } from './side-chat.mjs'
 import { sideSessionId, sideParent } from './side-session.mjs'
-import { conversationTarget, mergeReferences } from './composer-references.mjs'
+import { conversationTarget, mergeReferences, selectionReference } from './composer-references.mjs'
+import { MessageSelection } from './MessageSelection.jsx'
 import { commandActivity } from './command-activity.mjs'
 import { useProgressDisplay } from './activity-panel.mjs'
 import { listedAgents } from './agent-list.mjs'
@@ -86,9 +90,12 @@ import { createQuestionDrafts } from './question-drafts.mjs'
 import { ToolMenu, ToolSidebar } from './ToolSidebar.jsx'
 import { sidebarKey, sidebarTabs } from './sidebar-tabs.mjs'
 import { sourceTab } from './source-tab.mjs'
-import { launchers, panelTools } from './PanelLaunchers.jsx'
+import { launchers } from './PanelLaunchers.jsx'
+import { QuickOpen } from './QuickOpen.jsx'
+import { useWorkbenchCommands } from './use-workbench-commands.mjs'
 import { useProjectDrawer } from './use-project-drawer.mjs'
 import { ProjectSidebar, useProjects } from './ProjectSidebar.jsx'
+import { useProjectActivity } from './useProjectActivity.jsx'
 import { ConversationSearch } from './ConversationSearch.jsx'
 import { HistoricalConversation } from './HistoricalConversation.jsx'
 import { WorkbenchSettings } from './WorkbenchSettings.jsx'
@@ -313,6 +320,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const goalView = useRef(null)
   const goalEntry = useRef(null)
   const view = openedView?.sessionId === id ? openedView : null
+  const readingNavigation = useRef(null)
+  const readingScope = view?.birth && JSON.stringify([info.sessionScope, id, view.birth, embedded ? 'side' : 'main'])
   const diagnosticScope = JSON.stringify([info?.sessionScope ?? null, id ?? null, view?.birth ?? null])
   const teamOpen = teamFor?.scope === diagnosticScope
   const closeTeam = useCallback((focus = false) => {
@@ -322,7 +331,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const [diagnosticFor, setDiagnosticFor] = useState(null)
   const showDiagnostics = () => setDiagnosticFor(diagnosticScope)
   const tabScope = sidebarKey(info, id)
-  const toolTabs = useMemo(() => sidebarTabs(localStorage, tabScope), [tabScope])
+  const toolTabs = useMemo(
+    () => sidebarTabs(localStorage, tabScope, tree.drafts, info?.sessionScope),
+    [tabScope, tree.drafts, info?.sessionScope],
+  )
   const openSource = useCallback((ref) => toolTabs.show(sourceTab(ref)), [toolTabs])
   const [outputFocus, setOutputFocus] = useState(null)
   const openOutput = useCallback(
@@ -350,6 +362,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const toolsTrigger = useRef(null),
     menuAnchor = useRef(null)
   const [page, setPage] = useState(null)
+  const searchMemory = tree.searchMemory
+  const [searchRequest, requestSearch] = useState(0)
   const [jump, setJump] = useState(null),
     lastReveal = useRef(0)
   useEffect(() => { showTeam(null) }, [diagnosticScope, page, jump])
@@ -358,7 +372,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const historical = Boolean(jump?.anchor && view?.passage?.revision > 0 && jump.anchor === view.passage.anchor)
   const progress = useProgressDisplay(bridge, view, diagnosticScope, Boolean(teamOpen || page || historical))
   const [unavailableSessions, setUnavailableSessions] = useState(0)
-  const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
+  const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog, embedded)
   navigation.label = (value) => titleFor(names, value)
   const fileAccess = conversationFiles(view)
   const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, fileAccess.editDirectory, view?.lastApproval)
@@ -380,32 +394,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const chats = useMemo(() => [
     ...linkedChats(view, catalog, names, needsApproval), ...sideChats(view),
   ], [view?.birth, view?.asides, catalog, names, needsApproval])
-  const [attention, setAttention] = useState(() => new Map())
-  useEffect(() => {
-    const scopeId = info?.sessionScope
-    const clear = (session) => {
-      tree.activity.get(scopeId)?.delete(session)
-      setAttention((previous) => {
-        if (!previous.has(session)) return previous
-        const next = new Map(previous)
-        next.delete(session)
-        return next
-      })
-    }
-    clear(id)
-    return bridge.onEvent((notice) => {
-      if (notice.type === 'session/attention' && notice.sessionId !== id) {
-        if (scopeId && notice.event?.startsWith('turn/')) {
-          if (!tree.activity.has(scopeId)) tree.activity.set(scopeId, new Map())
-          tree.activity.get(scopeId).set(notice.sessionId, notice.event)
-        }
-        setAttention((previous) => new Map(previous).set(notice.sessionId, notice.event))
-      }
-      if ((notice.type === 'question/pending' && !notice.item) || notice.record?.fact?.type === 'turn/start')
-        clear(notice.sessionId)
-      if (notice.type === 'disconnected') setAttention(new Map())
-    })
-  }, [id, info?.sessionScope, bridge, tree])
   useEffect(() => {
     if (withoutWorkspace) return
     let active = true,
@@ -580,6 +568,16 @@ function Workbench({ location, tree, videoFor, images, side }) {
     if (embedded) return sideOwner.openPage(next)
     setPage(next)
   }
+  const findMessages = (scope, query = '') => {
+    const saved = searchMemory.current
+    if (!(scope === 'session' && historical && !jump.reading && saved?.scope === scope &&
+        saved.sessionScope === info?.sessionScope && saved.sessionId === id && saved.birth === view?.birth &&
+        saved.positions?.[saved.index]?.anchor === jump.anchor && !query)) {
+      searchMemory.current = { scope, query, sessionScope: info?.sessionScope, sessionId: id, birth: view?.birth }
+    }
+    requestSearch((previous) => previous + 1)
+    openPage('search')
+  }
   const closePage = () => {
     // Restore the document's active element even if the window lost OS focus
     // while the page was open. Never activate or raise the native window.
@@ -588,6 +586,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
   }
   const pageTitle = page === 'search' ? '搜尋會話' : page === 'library' ? '專案' : '設定'
   const [editProject, setProjectEditor] = useState(null)
+  const [branchPoint, setBranchPoint] = useState(null)
+  useEffect(() => {
+    if (panel !== 'branch-before') setBranchPoint(null)
+  }, [panel])
   function manageProjects(create = false, id) {
     setProjectEditor(create ? 'create' : (id ?? null))
     openPage('library')
@@ -625,6 +627,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setJump(null)
     select(id)
   }
+  const activity = useProjectActivity({
+    navigation, scope: info?.sessionScope, current: id, view, needsApproval, embedded,
+    thread: progress.thread, readingNavigation,
+    visible: !embedded && !page && !teamOpen && !historical && !panel && !offline,
+  })
+  navigation.activity = activity
   const closeModelPicker = useCallback(() => setPanel(null), [])
   const loadModels = useCallback(async (refresh = false) => {
     if (withoutWorkspace) return
@@ -669,11 +677,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
     titleKey = info && preferenceKey(info.sessionScope, 'titles')
   const recoveryKey = !embedded && info && id ? JSON.stringify([info.sessionScope, id]) : null
   useLayoutEffect(() => {
-    if (view?.birth && view.sessionId === id)
+    if (view && view.sessionId === id && (!embedded || view.birth))
       tree.drafts.put(info?.sessionScope, id, view.birth, { draft, attachments, attempt })
     if (sideOwner && view && view.sessionId === id)
-      sideOwner.store.saveSideDraft(sideOwner.key, { draft, attachments, attempt, birth: view.birth })
-  }, [info?.sessionScope, id, view?.birth, draft, attachments, attempt, tree])
+      sideOwner.store.saveSideDraft(sideOwner.key, view.birth ? null : { draft, attachments, attempt })
+  }, [info?.sessionScope, id, view?.sessionId, view?.birth, draft, attachments, attempt, tree, embedded, sideOwner])
   const rememberRecovery = (currentDraft = draftRef.current, currentAttempt = attemptRef.current) => {
     if (!recoveryKey || activeComposerRecovery !== recoveryKey) return
     writeComposerRecovery(recoveryStorage(), info.sessionScope, id, {
@@ -903,7 +911,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
           setDraft(retained.draft)
           setAttachments(retained.attachments)
           setAttempt(retained.attempt)
-          rememberRecovery(retained.draft, retained.attempt)
+          if (first.birth) rememberRecovery(retained.draft, retained.attempt)
         }
         if (embedded && !retained && !first.birth) {
           const initial = { text: '', references: [sideOwner.reference] }
@@ -930,6 +938,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
         }
       })
       .catch((e) => {
+        if (sideOwner?.seed) sideOwner.seed.deliver = false
         if (scope.current !== current) return
         if (jump?.expectedBirth && jump.origin && jump.origin !== id && e.code === 'RELATION_UNAVAILABLE') {
           relationReturn.current = {
@@ -1044,6 +1053,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const references = useComposerReferences({
     bridge,
     sessionId: id,
+    birth: view?.birth,
+    selectionVersion: view?.selectionVersion,
     disabled: addDisabled,
     scope,
     editor,
@@ -1280,6 +1291,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
   // and apply the checkpoint to the following requests without a second step.
   const runCompact = async (instructions = '') => {
     if (!view || offline || sendingLock.current || compacting || attemptRef.current) return
+    const original = draftRef.current
+    if (attachments.length || recording || imageBusy || original.references?.length || references.busy()) {
+      setIssue(ui('壓縮只接受文字指示。請先移除附件和引用。'))
+      return
+    }
     if (!selectedModel || !available) {
       setIssue('請先選擇模型。')
       return
@@ -1308,7 +1324,13 @@ function Workbench({ location, tree, videoFor, images, side }) {
       })
       if (scope.current !== here) return
       const outcome = manualCompactOutcome(result)
-      if (outcome.done) setCompactionDone(outcome.done)
+      if (outcome.done) {
+        setCompactionDone(outcome.done)
+        if (draftRef.current === original && sendingLock.current === lock) {
+          sendingLock.current = null
+          changeDraft({ text: '' })
+        }
+      }
       if (outcome.issue) setIssue(outcome.issue)
     } catch (e) {
       if (scope.current === here) setIssue(e.message)
@@ -1447,11 +1469,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
     }
     showTab(key)
   }
-  function showTab(key) {
+  function showTab(key, seed) {
     if (key === 'outputs') setOutputFocus(null)
     setPanel(null)
     navDrawer.close()
-    toolTabs.show(key)
+    toolTabs.show(key, seed)
   }
   function openSideChat(key, seed) {
     if (!view?.birth || embedded) return
@@ -1459,8 +1481,22 @@ function Workbench({ location, tree, videoFor, images, side }) {
     if (!target) return
     closeTeam()
     progress.close()
-    showTool(target)
-    if (seed) toolTabs.saveSideDraft(target, seed)
+    showTab(target, seed)
+  }
+  function parentReference() {
+    return conversationTarget({ name: titleFor(names, id),
+      folder: { id: info.sessionScope, path: info.workspace }, s: { id, birth: view.birth } })
+  }
+  function askAboutSelection(label, text) {
+    if (!allowSideSession || offline || scope.current?.id !== id) return false
+    try {
+      const references = mergeReferences([], [parentReference(), selectionReference(label, text)])
+      // Opening a side draft never carries the one-shot /btw delivery flag.
+      openSideChat(undefined, { draft: { text: '', references }, attachments: [], attempt: null })
+    } catch (error) {
+      setIssue(error.message)
+      return false
+    }
   }
   function openAgent(key, title) {
     if (!key) return
@@ -1534,6 +1570,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
       editor.current?.focus()
       return
     }
+    if (key === 'compact') {
+      void runCompact()
+      return
+    }
     changeDraft({ ...draftRef.current, text: '' })
     if (key === 'settings' || key === 'usage') {
       openPage(key === 'settings' ? 'general' : 'usage')
@@ -1546,10 +1586,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
     }
     if (key === 'fork') {
       setPanel('branch')
-      return
-    }
-    if (key === 'compact') {
-      void runCompact()
       return
     }
     if (key === 'review') {
@@ -1602,30 +1638,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
       return launchTool(key.split(':')[0], from, key)
     toolTabs.reopen(key, from)
   }
-  const shortcutTarget = useRef(null)
-  shortcutTarget.current = !embedded && !panel && !page && view ? launchTool : null
-  useEffect(() => {
-    const keydown = (e) => {
-      if (
-        !shortcutTarget.current ||
-        e.repeat ||
-        e.isComposing ||
-        !e.ctrlKey ||
-        !e.altKey ||
-        e.shiftKey ||
-        e.metaKey ||
-        e.getModifierState('AltGraph')
-      )
-        return
-      const kind = launchers.find((k) => 'Key' + panelTools[k].shortcut === e.code)
-      if (kind) {
-        e.preventDefault()
-        void shortcutTarget.current(kind)
-      }
-    }
-    window.addEventListener('keydown', keydown)
-    return () => window.removeEventListener('keydown', keydown)
-  }, [])
   const active = view?.live
   const { queued, steering } = composerPending(view)
   const requestedNew = useRef(location.create)
@@ -1641,7 +1653,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
     if (!page && !panel) editor.current?.focus({ preventScroll: true })
   }, [view?.sessionId, page, panel])
   const sessions = catalog.some((item) => item.id === id) || !id ? catalog : [{ id }, ...catalog]
-  const routing = resolveDelivery(draft, Boolean(active), followUp)
+  const hasMedia = Boolean(attachments.length || recording)
+  const routing = resolveDelivery(draft, Boolean(active), followUp, hasMedia)
   if (allowSideSession && routing.kind === 'aside') routing.needsTurn = false
   const delivery = routing.hint
   const pendingAttempt = Boolean(attempt)
@@ -1680,20 +1693,17 @@ function Workbench({ location, tree, videoFor, images, side }) {
     const compactCommand = !draftRef.current.delivery &&
       /^\/compact(?:\s+([\s\S]*))?$/u.exec(draftRef.current.text.trim())
     if (compactCommand) {
-      changeDraft({ ...draftRef.current, text: '' })
       void runCompact(compactCommand[1]?.trim() ?? '')
       return
     }
     if (!canSend) return
-    const route = resolveDelivery(draftRef.current, Boolean(active), followUp)
+    const route = resolveDelivery(draftRef.current, Boolean(active), followUp, hasMedia)
     if (route.kind === 'aside' && embedded) return setIssue('請從主對話新增側邊對話。')
     if (route.kind === 'aside' && allowSideSession) {
       if (recording) return setIssue('請先移除影片再開啟側邊對話。')
       const refs = draftRef.current.references ?? []
-      const reference = conversationTarget({ name: titleFor(names, id),
-        folder: { id: info.sessionScope, path: info.workspace }, s: { id, birth: view.birth } })
       let linked
-      try { linked = mergeReferences(refs, [reference]) }
+      try { linked = mergeReferences(refs, [parentReference()]) }
       catch (error) { setIssue(error.message); return }
       const seed = { draft: sideMessageDraft(route.text, linked), attachments, attempt: null,
         deliver: Boolean(route.text.trim() || refs.length || attachments.length) }
@@ -1731,6 +1741,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
     void send()
   }, [canSend, draft, view, sideOwner])
   const goalText = draft.delivery ? null : goalCommand(draft.text)
+  const alternateSend = routing.alternate && !stopping && !compacting && canSend
+    ? () => {
+        if (draftRef.current !== draft || references.busy()) return
+        return routing.alternate === 'steer' ? sendControl('steer') : send()
+      }
+    : undefined
   const goalRequested = goalText !== null
   const mainLabel = goalRequested ? ui(goalText ? '建立並開始' : '查看會話目標') : routing.label
   const serviceStatus = useServiceStatus(bridge, view?.sessionId)
@@ -1770,21 +1786,40 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const folderName = info?.workspace && folderLabel(
     navigation.state?.folders.find((f) => f.id === info.sessionScope) ?? { path: info.workspace },
   )
+  const canCreate = Boolean(info) && !creating && !navigation.opening && !modeBusy && !offline
+  const quickMode = panel?.startsWith('quick:') ? panel.slice(6) : null
+  const commandsForWindow = useWorkbenchCommands({
+    embedded, panel, page, setPanel, setPage, findMessages, openPage, showTool, launchTool, toolTabs,
+    sidebar: navDrawer, view, info, sessions, navigation, sort, editor, progress, teamTrigger, activity,
+    create: newConversation, canCreate, canChooseModel: !!view && !offline && !pendingAttempt && !sending,
+    loadModels, canOpenGoal, openSideChat, canSeeProgress: !!view && !emptyChat && !offline && !historical,
+    readingNavigation: historical || emptyChat ? undefined : readingNavigation,
+    allowSideSession, offline,
+  })
+  const quickButton = (
+    <button type="button" className="neo-quick-trigger"
+      aria-keyshortcuts="Control+K" aria-label="快速開啟" title={ui('快速開啟') + ' · Ctrl+K'}
+      aria-haspopup="dialog" aria-expanded={!!quickMode}
+      onClick={() => setPanel('quick:all')}>
+      <Search size={15} aria-hidden="true" /><kbd>Ctrl K</kbd>
+    </button>
+  )
   const header = page ? (
     <TitleBar
       bridge={chromeBridge}
       title={pageTitle}
-      leading={
+      leading={<>
         <button type="button" className="neo-icon" aria-label="返回會話" title="返回會話" onClick={closePage}>
           <ArrowLeft size={17} aria-hidden="true" />
         </button>
-      }
+        {quickButton}
+      </>}
     />
   ) : (
     <TitleBar
       bridge={chromeBridge}
       title=""
-      leading={
+      leading={<>
         <button
           className="neo-icon"
           title="切換側欄"
@@ -1794,7 +1829,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
         >
           <PanelLeft size={17} />
         </button>
-      }
+        {quickButton}
+      </>}
     >
       {!withoutWorkspace && (
         <LanguageStatus
@@ -1886,14 +1922,17 @@ function Workbench({ location, tree, videoFor, images, side }) {
         page={page}
         ready={Boolean(info)}
         report={setIssue}
-        openPage={openPage}
+        openPage={(next) => {
+          if (next === 'search') findMessages(info ? 'workspace' : 'all')
+          else openPage(next)
+        }}
         homeOpen={!page && navDrawer.visible}
         homeButtonRef={navDrawer.home}
         onOpenWorkspace={withoutWorkspace ? () => void navigation.open() : undefined}
         onHome={page ? () => setPage(null) : navDrawer.toggle}
         onHomePointerEnter={navDrawer.enterHome}
         onHomePointerLeave={navDrawer.leave}
-        canCreate={Boolean(info) && !creating && !navigation.opening && !modeBusy && !offline}
+        canCreate={canCreate}
         onCreate={newConversation}
       />
       {header}
@@ -1931,7 +1970,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
           disabled={creating || navigation.opening || modeBusy || !info || offline}
           sort={sort}
           needsApproval={needsApproval}
-          attention={new Map([...(tree.activity.get(info?.sessionScope) ?? []), ...attention])}
+          activity={activity}
           unavailableSessions={unavailableSessions}
         />
       </div>
@@ -1969,8 +2008,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 />
               ) : page === 'search' && desktop ? (
                 <ConversationSearch
+                  key={searchRequest}
                   bridge={bridge}
                   info={desktop}
+                  sessionId={id}
+                  birth={view?.birth}
+                  memory={searchMemory}
                   navigation={navigation}
                   close={closePage}
                 />
@@ -2099,6 +2142,16 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 <InheritedConversation key={id} bridge={bridge} id={id} count={view.branch.inheritedTurns} />
               )}
               <div className="neo-thread-body" ref={progress.thread}>
+                {view?.birth && !page && !panel && !offline && !historical && !emptyChat && (
+                  <MessageSelection
+                    key={diagnosticScope} thread={progress.thread} records={view.records}
+                    aside={allowSideSession ? askAboutSelection : undefined}
+                    branch={embedded || !fileAccess.editDirectory || navigation.opening ? undefined : (fact) => {
+                      setBranchPoint({ scope: diagnosticScope, id: fact.inputId, text: fact.text })
+                      setPanel('branch-before')
+                    }}
+                  />
+                )}
                 {view && !emptyChat && !historical && !embedded && (
                   <SessionProgress
                     commands={commands}
@@ -2137,8 +2190,15 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     key={jump.sequence}
                     bridge={bridge}
                     sessionId={id}
+                    sessionScope={info.sessionScope}
+                    reading={!!jump.reading}
+                    memory={jump.reading ? undefined : searchMemory}
+                    onResults={() => openPage('search')}
                     initial={view.passage}
-                    latest={() => setJump(null)}
+                    latest={() => {
+                      tree.readingPositions.delete(readingScope)
+                      setJump(null)
+                    }}
                   />
                 ) : withoutWorkspace ? (
                   <WorkspaceStart
@@ -2181,6 +2241,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     bridge={bridge}
                     sessionId={id}
                     rows={rows}
+                    records={view.records}
+                    readingMemory={tree.readingPositions}
+                    readingScope={readingScope}
+                    readingNavigation={readingNavigation}
+                    onReadingHistory={embedded ? undefined : (anchor) => {
+                      if (!view.birth || !anchor || scope.current?.id !== id) return
+                      setJump({ sessionId: id, expectedBirth: view.birth, anchor, reading: true })
+                    }}
                     assistantPreview={preview}
                     running={Boolean(active)}
                     history={view.nextBefore || paging ? { earlier: older, loading: paging } : undefined}
@@ -2246,27 +2314,27 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     繼續處理 {queued.length} 筆排隊訊息
                   </button>
                 )}
-                {queued.map((item) => (
-                  <div className="neo-queued" key={item.inputId}>
-                    <span>
-                      {isTeammateNotice(item) ? '隊友已回報，等待主代理整理。' : (
-                        <>
-                          排隊中{item.selection ? ' · ' + modelText(item.selection) : ''}
-                        {item.images?.length ? ' · ' + item.images.length + ' 張圖片' : ''} · {item.text}
-                        {item.referenceNames?.length ? ' · ' + item.referenceNames.join('、') : ''}
-                        </>
-                      )}
-                    </span>
-                    <button
-                      className="neo-icon"
-                      title="取消排隊"
-                      aria-label="取消排隊"
-                      onClick={() => stop(item.inputId)}
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                ))}
+                {view?.birth && (
+                  <QueuedMessages
+                    key={diagnosticScope} owner={diagnosticScope} sessionId={id} birth={view.birth}
+                    bridge={bridge} queued={queued} modelText={modelText} held={tree.returned}
+                    disabled={offline || stopping} report={setIssue} refresh={() => reload((n) => n + 1)}
+                    take={canUseComposer && !compacting && !draft.text && !draft.delivery &&
+                      !hasMedia && !draft.references?.length ? (text) => {
+                        if (draftRef.current !== draft || references.busy() || imageActivity.busy()) return false
+                        if (changeDraft({ text, delivery: 'queue' }) === false) return false
+                        setIssue('')
+                        const input = editor.current
+                        requestAnimationFrame(() => {
+                          if (input && input === editor.current && input.value === text && !input.closest('[hidden]')) {
+                            input.focus({ preventScroll: true })
+                            input.setSelectionRange(text.length, text.length)
+                          }
+                        })
+                        return true
+                      } : undefined}
+                  />
+                )}
                 {steering.map((s) => (
                   <div className="neo-queued" key={s.steerId}>
                     <span>
@@ -2463,6 +2531,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
                           onPaste={pasteImages}
                           command={draft.delivery ? undefined : runSlash}
                           send={routeDraft}
+                          alternateSend={alternateSend}
+                          history={view?.sessionId === id && view?.birth && !draft.delivery &&
+                            !draft.references?.length && !hasMedia && !imageBusy && !references.pending
+                            ? { scope: info?.sessionScope, sessionId: id, birth: view.birth, records: view.records }
+                            : null}
                         />
                       </>
                     }
@@ -2555,7 +2628,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
                               ? '停止目前回合'
                               : !goalRequested && routing.needsTurn
                                 ? '目前沒有進行中的回合'
-                                : mainLabel
+                                : alternateSend
+                                  ? mainLabel + ' · Ctrl+Enter ' + ui(routing.alternate === 'steer'
+                                    ? '引導目前回合' : '加入下一回合佇列')
+                                  : mainLabel
                           }
                           disabled={
                             primaryStops
@@ -2672,6 +2748,15 @@ function Workbench({ location, tree, videoFor, images, side }) {
           </div>
         </div>
       </ChatProviders>
+      {!embedded && quickMode && (
+        <QuickOpen
+          key={diagnosticScope} mode={quickMode} commands={commandsForWindow}
+          navigation={navigation} sessions={sessions} current={id} scope={info?.sessionScope}
+          hasFiles={!!view && !offline} sort={sort} findMessages={findMessages}
+          close={closeModelPicker}
+          openFile={(path) => { setPage(null); toolTabs.openFile(path, undefined, true) }}
+        />
+      )}
       {panel === 'permissions' && view && (
         <ConversationPermissions
           key={id}
@@ -2723,11 +2808,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
           selection={available ? choiceOf(selectedModel) : null}
           disabled={offline || navigation.opening} close={() => setPanel(null)} />
       )}
-      {panel === 'branch' && view && (
+      {(panel === 'branch' || (panel === 'branch-before' && branchPoint?.scope === diagnosticScope)) && view && (
         <BranchDialog
           key={id}
           bridge={bridge}
           sessionId={id}
+          prompt={panel === 'branch-before' ? branchPoint : undefined}
           close={() => setPanel(null)}
           create={branchSession}
           sharesDirectory={fileAccess.editDirectory}
@@ -2765,7 +2851,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
       {!embedded && !withoutWorkspace && <ComputerUseConsent bridge={bridge} />}
     </div>
   )
-  return <ComposerDrag.Provider value={references.drag}>{workbench}</ComposerDrag.Provider>
+  return (
+    <ComposerDrag.Provider value={references.drag}>
+      <SelectionDraft.Provider value={references.selectionDraft}>{workbench}</SelectionDraft.Provider>
+    </ComposerDrag.Provider>
+  )
 }
 
 initializeAppearance()
@@ -2781,7 +2871,9 @@ function Desktop() {
       initialSessions: new Map(),
       collapsed: new Set(),
       activity: new Map(),
-      waiting: new Map(),
+      returned: returnedMessages(),
+      searchMemory: { current: null },
+      readingPositions: new Map(),
       dates: new Map(),
       questions: createQuestionDrafts(),
       drafts: conversationDrafts(),

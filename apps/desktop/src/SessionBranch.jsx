@@ -2,12 +2,12 @@ import { uiText } from './ui-language.mjs'
 import React, { useEffect, useRef, useState } from 'react'
 import { SettingsDialog } from '../build/retained.mjs'
 
-export function BranchDialog({ bridge, sessionId, close, create, showRelations, sharesDirectory }) {
+export function BranchDialog({ bridge, sessionId, close, create, showRelations, sharesDirectory, prompt }) {
   const [rows, setRows] = useState([]),
     [next, setNext] = useState(null),
-    [selected, setSelected] = useState(''),
-    [mode, setMode] = useState('latest')
-  const [loading, setLoading] = useState(true),
+    [selected, setSelected] = useState(prompt?.id ?? ''),
+    [mode, setMode] = useState(prompt ? 'before' : 'latest')
+  const [loading, setLoading] = useState(!prompt),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const alive = useRef(true),
@@ -29,11 +29,11 @@ export function BranchDialog({ bridge, sessionId, close, create, showRelations, 
   }
   useEffect(() => {
     alive.current = true
-    void load()
+    if (!prompt) void load()
     return () => {
       alive.current = false
     }
-  }, [sessionId])
+  }, [sessionId, prompt])
   async function make() {
     if (lock.current) return
     lock.current = true
@@ -48,28 +48,28 @@ export function BranchDialog({ bridge, sessionId, close, create, showRelations, 
       if (alive.current) setBusy(false)
     }
   }
-  const chosen = rows.find((r) => r.inputId === selected)
+  const chosen = prompt ?? rows.find((r) => r.inputId === selected)
   return (
     <SettingsDialog
       title="建立會話分支"
       closeLabel="關閉"
       className="neo-picker neo-branch-dialog"
       onClose={close}
-      initialFocusSelector="select"
+      initialFocusSelector={prompt ? '.neo-branch-submit' : 'select'}
     >
       {sharesDirectory && <p>新對話會在同一個目錄工作，共用磁碟上的檔案。這個操作不會建立 Git 分支。</p>}
       <button type="button" className="neo-action" onClick={showRelations}>
         查看相關會話
       </button>
-      <label>
+      {prompt ? <blockquote className="neo-branch-prompt">{prompt.text}</blockquote> : <label>
         繼承範圍
         <select value={mode} disabled={busy} onChange={(e) => setMode(e.target.value)}>
           <option value="latest">到最近完成的回答</option>
           <option value="before">在選定的提問之前</option>
           <option value="through">到選定回合的回答</option>
         </select>
-      </label>
-      {mode !== 'latest' && (
+      </label>}
+      {!prompt && mode !== 'latest' && (
         <>
           <label>
             來源提問
