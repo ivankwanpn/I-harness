@@ -19,7 +19,11 @@ it('keeps the received report without a spurious human cancellation on retired c
   const delivered = row({kind:'host', purpose:'teammate'})
   expect(delivered).toHaveLength(1)
   expect(delivered[0]).toMatchObject({ kind:'other',label:'team' })
-  expect(row({kind:'human'})).toHaveLength(2)
+  expect(row({ kind: 'human' })).toEqual([{
+    kind: 'other', id: 'outcome:2', label: 'input/cancelled', seqs: [2, 1],
+    title: '已取消排隊，未送至模型', detail: 'A recorded result',
+  }])
+  expect(row(undefined)).toMatchObject([{ role: 'user', text: 'A recorded result' }, { label: 'input/cancelled' }])
 })
 
 it('renders the composer before its session and model directory arrive, then scopes preferences to the chosen conversation', () => {
@@ -223,8 +227,11 @@ it('shows the original late report inline after a stopped wait, without turning 
   }
   expect(rows(stopped, late).at(-1)).toMatchObject({ kind: 'other', label: 'team' })
   expect(rows(stopped, { type: 'turn/start', inputId: 'new' }, late, { ...cancelled }).at(-1)).toMatchObject({ kind: 'other', label: 'team' })
-  expect(rows(stopped, { ...message, origin: { kind: 'human' } }, { ...cancelled }).filter(r => r.role === 'user'))
-    .toMatchObject([{ text: message.text }])
+  const human = { ...message, origin: { kind: 'human' } }
+  expect(rows(stopped, human).at(-1)).toMatchObject({ role: 'user', text: message.text })
+  const withdrawn = rows(stopped, human, { ...cancelled })
+  expect(withdrawn.some(r => r.label === 'team' || r.id.startsWith('teammate-report:') || r.role)).toBe(false)
+  expect(withdrawn.at(-1)).toMatchObject({ label: 'input/cancelled', detail: message.text })
 })
 
 it('expands only the exact stopped wait after another child with identical text already woke the lead', () => {

@@ -28,7 +28,7 @@ export function conversationDrafts() {
     if (!valid(folder, id, birth)) return
     const owner = key(folder, id)
     drafts.delete(owner)
-    if (state.draft.text || state.draft.references?.length || state.attachments?.length || state.attempt)
+    if (state.draft.text || state.draft.references?.length || state.attachments?.length || state.attempt || state.omitted)
       drafts.set(owner, { birth, state })
   }
   function sideTabs(folder, scope) {
@@ -172,7 +172,7 @@ export function takeComposerRecovery(storage, scope, id) {
     const attempt = storedAttempt(row.attempt)
     if (attempt && draft.text !== attempt.payload.text)
       return { draft: { ...(draft.delivery && { delivery: draft.delivery }), text: attempt.payload.text }, attempt }
-    return { draft, attempt }
+    return { draft, attempt, ...(row.omitted === true && !attempt && { omitted: true }) }
   } catch {
     remove(storage, key)
     return empty
@@ -184,9 +184,12 @@ export function writeComposerRecovery(storage, scope, id, state) {
   const key = composerRecoveryKey(scope, id)
   if (!key) return false
   const attempt = storedAttempt(state?.attempt)
+  // A notice can survive an ordinary reload. It contains no path, name,
+  // type, byte count, quoted text or handle to the discarded data.
+  const omitted = state?.omitted === true && !attempt
   let draft = cleanDraft(state?.draft)
   if (attempt) draft = { ...(draft.delivery && { delivery: draft.delivery }), text: attempt.payload.text }
-  if (!draft.text && !attempt) {
+  if (!draft.text && !attempt && !omitted) {
     remove(storage, key)
     return true
   }
@@ -197,6 +200,7 @@ export function writeComposerRecovery(storage, scope, id, state) {
         version: VERSION,
         owner: { scope, sessionId: id },
         draft,
+        ...(omitted && { omitted: true }),
         ...(attempt && { attempt }),
       }),
     )

@@ -1,3 +1,12 @@
+.neo-draft-missing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--ih-muted);
+  font-size: 12px;
+  padding-inline: 6px;
+}
 .neo-followup-hint {
   margin-inline-start: auto;
   display: inline-flex;

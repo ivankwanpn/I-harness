@@ -2301,6 +2301,9 @@ async function hostForWorkspace(
           : undefined,
         actor.log.records()[0].digest,
       )
+      if (currentPane.view?.id === id && currentPane.view.timelineFirst > 1 &&
+          (fact.type === 'turn/start' || fact.type === 'input/cancelled'))
+        attachEarlierPrompt(displayed, actor.entryAt, actor.session.input(fact.inputId), currentPane.view.timelineFirst)
       if (fact.type === 'turn/start' && displayed.startedAt !== undefined)
         actor.live.startedAt = displayed.startedAt
       if (isGoalV3RoundInput(fact.inputId))
@@ -3443,7 +3446,26 @@ async function hostForWorkspace(
     }
     return snapshot
   }
-  function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision, snapshot) {
+  // A queued prompt can predate the loaded page by an entire tool-heavy turn.
+  // Carry only visible data verified against this journal's own admission.
+  function attachEarlierPrompt(row, lookup, input, first) {
+    if (!first || !input || input.admitted >= first || input.admitted >= row.revision ||
+        input.inputId !== row.fact.inputId || input.origin?.kind !== 'human') return
+    const entry = lookup(input.admitted)
+    const original = entry?.record.fact
+    if (entry?.record.revision !== input.admitted || original?.type !== 'input/admitted' ||
+        original.inputId !== input.inputId || original.origin?.kind !== 'human') return
+    row.promptAdmission = {
+      revision: input.admitted,
+      historyAnchor: entry.anchor,
+      fact: {
+        type: 'input/admitted', inputId: original.inputId, origin: { kind: 'human' }, text: original.text,
+        ...(original.images && { images: original.images }),
+        ...(original.references && { references: original.references.map(({ name }) => ({ name })) }),
+      },
+    }
+  }
+  function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision, snapshot, earlier) {
     const row = displayRecord(record),
       reference = sourceLink(record, lookup, knownTurn)
     // A reading bookmark points back to this exact committed event. It is
@@ -3456,6 +3478,9 @@ async function hostForWorkspace(
     }
     if (historyEntry?.anchor && historyEntry.record?.revision === record.revision)
       row.historyAnchor = historyEntry.anchor
+    if (earlier && (record.fact.type === 'turn/start' || record.fact.type === 'input/cancelled') &&
+        !earlier.admissions.has(record.fact.inputId))
+      attachEarlierPrompt(row, lookup, snapshot.inputs.find(i => i.inputId === record.fact.inputId), earlier.first)
     if (snapshot) attachRetiredReport(row, reportsBySnapshot.get(snapshot))
     if (snapshot && isGoalV3RoundInput(record.fact.inputId) && record.fact.type.startsWith('turn/'))
       attachGoalOutcome(row, snapshot.inputs.find(i => i.inputId === record.fact.inputId), lookup)
@@ -3545,6 +3570,9 @@ async function hostForWorkspace(
     const page = snapshot.page({ limit: 64, before })
     const first = page.events[0]?.revision,
       last = page.events.at(-1)?.revision
+    const earlier = first > 1 && {
+      first, admissions: new Set(page.events.filter(r => r.fact.type === 'input/admitted').map(r => r.fact.inputId)),
+    }
     const steering = snapshot.steering?.filter(
       (s) =>
         (!before && s.status === 'pending') ||
@@ -3566,6 +3594,7 @@ async function hostForWorkspace(
           approvalOrigins.get(snapshot),
           snapshot.approvalRevisionAt(record.revision),
           snapshot,
+          earlier,
         ),
       ),
       ...(steering?.length && { steering }),
@@ -3742,6 +3771,7 @@ async function hostForWorkspace(
     }
     const actor = actors.get(id)
     const page = pageResult(pane.view.snapshot)
+    pane.view.timelineFirst = page.events[0]?.revision
     const latestCommands = capture.commands?.get(opened?.birth)
     if (latestCommands) localCommands = mergeCommandActivity(localCommands, latestCommands)
     const visibleJobs = new Map(jobRows.map((job) => [job.id, job]))
@@ -3765,7 +3795,14 @@ async function hostForWorkspace(
       if (record.revision <= page.headRevision) continue
       if (record.revision !== page.headRevision + 1)
         reject('VIEW_CHANGED', 'Reopen the conversation to read its latest prefix.')
-      page.events.push(record)
+      // These appends may have been sent before this view became current.
+      const input = states.get(record.fact.inputId)
+      if (!record.promptAdmission && input?.admitted < pane.view.timelineFirst &&
+          (record.fact.type === 'turn/start' || record.fact.type === 'input/cancelled')) {
+        const displayed = { ...record }
+        attachEarlierPrompt(displayed, opened.snapshot.entryAt, input, pane.view.timelineFirst)
+        page.events.push(displayed)
+      } else page.events.push(record)
       page.headRevision = record.revision
       const steering = steeringAfter(page.steering ?? [], record)
       if (steering.length) page.steering = steering

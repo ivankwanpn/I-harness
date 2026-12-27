@@ -6,6 +6,7 @@ import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
 import { shellFailed, shellResult } from './shell-result.mjs'
 import { confirmedCommand, mergeCommandActivity, runningCommand } from './command-activity.mjs'
 import { isTeammateNotice, teammateReport } from './team-results.mjs'
+import { humanPrompt, promptAdmissions } from './prompt-admission.mjs'
 export const phaseText = {
   requesting: '等待模型回應',
   receiving: '模型已開始回應',
@@ -404,15 +405,30 @@ export function earlierPage(view, page) {
   }
 }
 
-export function timelineRows(records, steering = [], historical = false, pendingQuestion, toolLabel = (name) => name, localCommands = [], retry) {
+function promptText(input) {
+  return [
+    ...(input.references ?? []).map(ref => uiText('引用「{name}」', { name: ref.name })),
+    input.inputId?.startsWith('video:') ? '[影片附件] ' + input.text : input.text,
+  ].filter(Boolean).join('\n')
+}
+
+export function timelineRows(records, steering = [], historical = false, pendingQuestion, toolLabel = (name) => name, localCommands = [], retry, pending = []) {
   const rows = [],
     calls = new Map(),
     steps = new Map()
   const terminalStarts = new Map()
+  const inputs = promptAdmissions(records, historical), promptAt = new Map()
   const teammateReports = new Map()
   const backgroundStarts = new Map()
   const finished = new Set(localCommands.filter(job => !runningCommand(job) && job.status !== 'unconfirmed').map(job => job.id))
-  for (const { revision, fact, teammateReportOnly, teammateReportText, teammateReportParent } of records) {
+  for (const record of records) {
+    const { revision, fact, teammateReportOnly, teammateReportText, teammateReportParent } = record
+    // A later prompt can be queued before the current answer. In the main
+    // timeline pair it with its own start or withdrawal, keeping its original
+    // admission as the message anchor. Search passages retain journal order.
+    if (!historical && (fact.type === 'turn/start' || fact.type === 'input/cancelled') &&
+        humanPrompt(inputs.get(fact.inputId)) && inputs.get(fact.inputId).revision < revision)
+      promptAt.set(fact.inputId, revision)
     if (['input/cancelled', 'turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type))
       terminalStarts.set(fact.inputId, fact.start)
     // Admission, live steering and retirement all refer to the same report.
@@ -432,9 +448,12 @@ export function timelineRows(records, steering = [], historical = false, pending
     })
   }
   const statuses = new Map(steering.map((s) => [s.steerId, s.status]))
-  const inputs = new Map(
-    records.filter((r) => r.fact.type === 'input/admitted').map((r) => [r.fact.inputId, r]),
-  )
+  if (!historical) for (const item of pending) {
+    const input = inputs.get(item.inputId)
+    if (item.status === 'queued' && humanPrompt(input) && item.admitted === input.revision &&
+        !promptAt.has(item.inputId) && !terminalStarts.has(item.inputId))
+      promptAt.set(item.inputId, null) // The queue dock owns this admission for now.
+  }
   const batches = new Map()
   const asking =
     !historical &&
@@ -464,12 +483,12 @@ export function timelineRows(records, steering = [], historical = false, pending
   } of records) {
     const turn = { id: f.inputId, complete: terminalStarts.has(f.inputId) }
     const goal = goalOrigin(f, origin)
-    const message = (role, text) => ({
+    const message = (role, text, at = revision) => ({
       kind: 'message',
-      id: 'message:' + revision,
+      id: 'message:' + at,
       role,
       text,
-      seqs: [revision],
+      seqs: [at],
       turn,
       ...(role === 'assistant' && { stepStartSeq: steps.get(f.inputId) ?? revision }),
     })
@@ -527,6 +546,22 @@ export function timelineRows(records, steering = [], historical = false, pending
       })
       continue
     }
+    if (f.type === 'input/admitted' && promptAt.has(f.inputId)) continue
+    const placed = promptAt.get(f.inputId) === revision ? inputs.get(f.inputId) : undefined
+    if (placed && f.type === 'input/cancelled') {
+      rows.push({
+        id: 'outcome:' + revision,
+        kind: 'other',
+        label: f.type,
+        title: uiText('已取消排隊，未送至模型'),
+        detail: [
+          promptText(placed.fact),
+          ...(placed.fact.images ?? []).map(image => image.name ? uiText('圖片「{name}」', { name: image.name }) : uiText('圖片')),
+        ].filter(Boolean).join('\n'),
+        seqs: [revision, placed.revision],
+      })
+      continue
+    }
     if (goal) {
       rows.push({
         id: 'goal-input:' + revision,
@@ -537,14 +572,13 @@ export function timelineRows(records, steering = [], historical = false, pending
         seqs: [revision],
         turn,
       })
-    } else if (f.type === 'input/admitted')
+    } else if (f.type === 'input/admitted' || placed) {
+      const input = placed?.fact ?? f
       rows.push({
-        ...message('user', [
-          ...(f.references ?? []).map((ref) => uiText('引用「{name}」', { name: ref.name })),
-          f.inputId?.startsWith('video:') ? '[影片附件] ' + f.text : f.text,
-        ].filter(Boolean).join('\n')),
-        ...(f.images && { imageRefs: f.images, imageInputId: f.inputId }),
+        ...message('user', promptText(input), placed?.revision ?? revision),
+        ...(input.images && { imageRefs: input.images, imageInputId: input.inputId }),
       })
+    }
     if (historical && (f.type === 'aside/admitted' || f.type === 'aside/end')) {
       rows.push({
         id: 'aside:' + revision,

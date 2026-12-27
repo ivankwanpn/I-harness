@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { promptAdmissions, promptRecordAt } from './prompt-admission.mjs'
 
 // The virtual list mounts a small overscan on both sides. A mounted row
 // alone does not establish that it was on screen.
@@ -19,8 +20,7 @@ function remember(memory, scope, position, items, records) {
   const item = items.find(row => row.id === id)
   const turn = item?.turn?.id ?? (id.startsWith('work:') ? id.slice(5) : undefined)
   const revision = item?.seqs?.[0] ?? Number(/^(?:activity:)?(?:tool|outcome|change|approval|steer|message):(\d+)(?:$|:)/u.exec(id)?.[1])
-  const record = records.find(r => r.revision === revision) ??
-    (turn && records.find(r => r.fact.inputId === turn && r.fact.type === 'input/admitted'))
+  const record = promptRecordAt(records, revision) ?? (turn && promptAdmissions(records).get(turn))
   // Only row identity, offset and the host's exact history cursor survive
   // unmounting. No message text, DOM node, or rendered pages are retained.
   memory.delete(scope)
@@ -33,7 +33,7 @@ function remember(memory, scope, position, items, records) {
 
 function prompts(items, records) {
   const ids = new Set()
-  for (const { revision, fact, origin } of records) {
+  for (const { revision, fact, origin } of promptAdmissions(records).values()) {
     if (fact.type !== 'input/admitted' || origin?.kind === 'goal') continue
     if (fact.origin ? fact.origin.kind !== 'human' : /^(?:team-review|team-report|teammate):/u.test(fact.inputId)) continue
     ids.add('message:' + revision)
@@ -166,7 +166,7 @@ export function useTimelineReading(container, {
     }
     function restore() {
       const { records } = current.current
-      const event = saved.revision && records.find(r => r.revision === saved.revision)
+      const event = saved.revision && promptRecordAt(records, saved.revision)
       if (saved.anchor && event && event.historyAnchor !== saved.anchor) return
       if (jump(saved.id, saved.top, false)) return
       if (saved.anchor && saved.revision < records[0]?.revision) {
@@ -178,7 +178,7 @@ export function useTimelineReading(container, {
       const diff = current.current.records[0]?.revision - saved.revision
       // The host's live page covers 64 events. Distant bookmarks use an
       // explicit history window instead of opening an unbounded page chain.
-      if (!(diff > 0 && diff <= 64 && older(restore))) restore()
+      if (!(diff > 0 && diff <= 64 && !promptRecordAt(current.current.records, saved.revision) && older(restore))) restore()
     }
     if (navigation) navigation.current = { step, jump, latest }
     const sampleRow = () => {

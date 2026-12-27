@@ -704,19 +704,33 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const selectKey = info && preferenceKey(info.sessionScope, 'selected'),
     titleKey = info && preferenceKey(info.sessionScope, 'titles')
   const recoveryKey = !embedded && info && id ? JSON.stringify([info.sessionScope, id]) : null
+  const [missingAttachments, setMissingAttachments] = useState(false)
+  const hasLocalContent = Boolean(attachments.length || recording || draft.references?.length)
   useLayoutEffect(() => {
     if (view && view.sessionId === id && (!embedded || view.birth))
-      tree.drafts.put(info?.sessionScope, id, view.birth, { draft, attachments, attempt })
+      tree.drafts.put(info?.sessionScope, id, view.birth, {
+        draft, attachments, attempt, ...(missingAttachments && !hasLocalContent && { omitted: true }),
+      })
     if (sideOwner && view && view.sessionId === id)
       sideOwner.store.saveSideDraft(sideOwner.key, view.birth ? null : { draft, attachments, attempt })
-  }, [info?.sessionScope, id, view?.sessionId, view?.birth, draft, attachments, attempt, tree, embedded, sideOwner])
-  const rememberRecovery = (currentDraft = draftRef.current, currentAttempt = attemptRef.current) => {
+  }, [info?.sessionScope, id, view?.sessionId, view?.birth, draft, attachments, attempt, tree, embedded, sideOwner,
+    missingAttachments, hasLocalContent])
+  const rememberRecovery = (currentDraft = draftRef.current, currentAttempt = attemptRef.current,
+    omitted = missingAttachments || Boolean(attachments.length || recording)) => {
     if (!recoveryKey || activeComposerRecovery !== recoveryKey) return
     writeComposerRecovery(recoveryStorage(), info.sessionScope, id, {
       draft: currentDraft,
       attempt: currentAttempt,
+      omitted: omitted || Boolean(currentDraft.references?.length),
     })
   }
+  useLayoutEffect(() => {
+    if (view?.sessionId !== id || !recoveryKey || activeComposerRecovery !== recoveryKey) return
+    // Preserve an unacknowledged omission across reloads. Either replacing
+    // the missing content or dismissing the notice updates the same draft.
+    if (hasLocalContent) setMissingAttachments(false)
+    rememberRecovery()
+  }, [recoveryKey, view?.sessionId, hasLocalContent, missingAttachments])
   const forgetRecovery = () => {
     if (!recoveryKey || activeComposerRecovery !== recoveryKey) return
     clearComposerRecovery(recoveryStorage(), info.sessionScope, id)
@@ -871,13 +885,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
       const initial = prefill.current.get(id)
       prefill.current.delete(id)
       const restoredAttempt = initial ? null : recovered.attempt
+      setMissingAttachments(!initial && recovered.omitted === true)
       attemptRef.current = restoredAttempt
       setAttempt(restoredAttempt)
       const local = initial ? messageDraft(initial.text ?? '') : recovered.draft
       draftRef.current = local
       setDraft(local)
       setAttachments(initial?.attachments ?? [])
-      if (initial && local.text) rememberRecovery(local, null)
+      if (initial) rememberRecovery(local, null, Boolean(initial.attachments?.length))
     }
     let buffer = [],
       ready = false
@@ -933,12 +948,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
         const retained = temp && temp.birth === first.birth ? temp :
           returning && tree.drafts.get(info.sessionScope, id, first.birth)
         if (retained) {
+          setMissingAttachments(retained.omitted === true)
           draftRef.current = retained.draft
           attemptRef.current = retained.attempt
           setDraft(retained.draft)
           setAttachments(retained.attachments)
           setAttempt(retained.attempt)
-          if (first.birth) rememberRecovery(retained.draft, retained.attempt)
+          if (first.birth)
+            rememberRecovery(retained.draft, retained.attempt, Boolean(retained.omitted || retained.attachments?.length))
         }
         if (embedded && !retained && !first.birth) {
           const initial = { text: '', references: [sideOwner.reference] }
@@ -1004,8 +1021,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
         toolLabel,
         view?.localCommands,
         view?.retry,
+        view?.pending,
       ),
-    [view?.records, view?.steering, view?.question?.scope, view?.localCommands, view?.retry, id, language],
+    [view?.records, view?.steering, view?.question?.scope, view?.localCommands, view?.retry, view?.pending, id, language],
   )
   const launchSelection = info?.modelConfigured ? { profile: info.profile, model: info.model } : null
   const candidateModel =
@@ -1056,6 +1074,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const changeDraft = (value, { keepGoalStatus = false } = {}) => {
     if (attemptRef.current || sendingLock.current) return false
     setDraftIssue('')
+    if (!value.text) setMissingAttachments(false)
     if (!keepGoalStatus) goalEntry.current?.onDraftChange?.()
     draftRef.current = value
     setDraft(value)
@@ -1173,6 +1192,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       setAttempt(null)
       goalEntry.current?.onDraftChange?.()
       draftRef.current = { text: '' }
+      setMissingAttachments(false)
       setDraft({ text: '' })
       forgetRecovery()
       if (kind === 'submit') setAttachments([])
@@ -2315,6 +2335,13 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 <CompactionNotice status={compaction} done={compactionDone} />
               </div>
               <div className="neo-dock" hidden={withoutWorkspace}>
+                {missingAttachments && view && !hasLocalContent && (
+                  <div className="neo-draft-missing">
+                    <span role="status">先前的附件或引用未保留，送出前請重新加入。</span>
+                    <button type="button" className="neo-icon" aria-label="關閉"
+                      onClick={() => setMissingAttachments(false)}><X size={14} /></button>
+                  </div>
+                )}
                 {view?.live?.changeRevision && !historical && <LiveChanges turn={view.live} />}
                 {!withoutWorkspace &&
                   (!info ||

@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import {
   composerRecoveryKey,
+  conversationDrafts,
   takeComposerRecovery,
   writeComposerRecovery,
   clearComposerRecovery,
@@ -105,6 +106,40 @@ it('round-trips a text submit attempt so retry keeps its idempotency fields', ()
       },
     },
   })
+})
+
+it('keeps just an omission bit for local-only attachments, including an otherwise empty draft', () => {
+  const storage = memoryStorage()
+  for (const text of ['', 'check the source']) {
+    const draft = { text, references: [{ name: 'private.txt', content: 'sensitive' }] }
+    expect(writeComposerRecovery(storage, scope, session, { draft, omitted: true })).toBe(true)
+    expect(storage.getItem(key)).not.toMatch(/private|sensitive|references|content/)
+    expect(takeComposerRecovery(storage, scope, session)).toEqual({ draft: { text }, attempt: null, omitted: true })
+    writeComposerRecovery(storage, scope, session, { draft: { text } })
+    expect(takeComposerRecovery(storage, scope, session).omitted).toBeUndefined()
+  }
+})
+
+it.each(['', 'a draft'])('keeps an omission until dismissal across reloads and a switch for %j', text => {
+  const storage = memoryStorage()
+  const drafts = conversationDrafts()
+  const first = { draft: { text }, attempt: null, omitted: true }
+  const birth = 'a'.repeat(64)
+  writeComposerRecovery(storage, scope, session, first)
+  const loaded = takeComposerRecovery(storage, scope, session)
+  drafts.put(scope, session, birth, loaded)
+  clearComposerRecoveries(storage)
+  expect(drafts.get(otherScope, session, birth)).toBeUndefined()
+  expect(drafts.get(scope, session, 'b'.repeat(64))).toBeUndefined()
+  const restored = drafts.get(scope, session, birth)
+  expect(restored).toEqual(first)
+  writeComposerRecovery(storage, scope, session, restored)
+  expect(takeComposerRecovery(storage, scope, session)).toEqual(first)
+  const dismissed = { draft: restored.draft, attempt: null }
+  drafts.put(scope, session, birth, dismissed)
+  writeComposerRecovery(storage, scope, session, dismissed)
+  expect(takeComposerRecovery(storage, scope, session)).toEqual(dismissed)
+  expect(drafts.get(scope, session, birth)).toEqual(text ? dismissed : undefined)
 })
 
 it('never writes attachments, file bytes or unrelated payload fields', () => {

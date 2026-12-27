@@ -235,6 +235,32 @@ it('steps between human prompts, supports repeated jumps and lets manual scrolli
   expect(area().scrollTop).toBe(bottom())
 })
 
+it('uses the original earlier admission for prompt navigation and reading bookmarks', async () => {
+  const key = scope('queued')
+  const promptAdmission = turns(1, 3)[0]
+  const records = [
+    ...turns(4, 8),
+    { revision: 20, historyAnchor: '20.digest', fact: { type: 'turn/start', inputId: 'turn-3' }, promptAdmission },
+    { revision: 21, historyAnchor: '21.digest', fact: { type: 'turn/end', inputId: 'turn-3', start: 20, answer: 'Done' } },
+    ...turns(5, 22),
+  ]
+  await render(key, records)
+  await tick()
+  await command('jump', 'message:22')
+  await command('step', -1)
+  expect(query('[aria-current="step"]')).toBe(row('message:3'))
+  expect(offset('message:3')).toBe(8)
+  await read(area().scrollTop + 18)
+  await render(scope('other'))
+  await tick()
+  expect(memory.get(key)).toMatchObject({ id: 'message:3', revision: 3, anchor: '3.digest' })
+  const earlier = vi.fn()
+  await render(key, records, { history: { earlier, loading: false } })
+  await tick()
+  expect(offset('message:3')).toBe(-10)
+  expect(earlier).not.toHaveBeenCalled()
+})
+
 it('isolates side chats, branches, generation changes and anchored history, with a single shortcut for deep history', async () => {
   const a = scope('A')
   memory.set(a, { id: 'message:3', top: -4, revision: 3, anchor: '3.digest' })

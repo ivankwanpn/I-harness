@@ -71,9 +71,28 @@ it('uses only started human inputs, without attachment data, system turns or que
     { revision: 28, fact: { type: 'steer/admitted', origin: { kind: 'human' }, text: 'Updated goal' } },
   ]
   expect(loadedPrompts(rows)).toEqual([
-    { text: 'Line 1\nLine 2', revision: 22, oldest: 22 },
-    { text: 'Read this', revision: 19, oldest: 1 },
+    { text: 'Line 1\nLine 2', admissions: [22] },
+    { text: 'Read this', admissions: [19, 1] },
   ])
+})
+
+it('recalls in actual start order across a queue boundary and keeps the same cursor after prepending', async () => {
+  const [early, start] = prompt(3, 'Earlier admission')
+  const [delayed, next] = prompt(4, 'Other prompt')
+  const page = [
+    { ...next, revision: 8, promptAdmission: delayed },
+    { ...start, revision: 10, promptAdmission: early },
+  ]
+  await render({ history: { ...history, records: page } })
+  await press('ArrowUp')
+  expect(field().value).toBe('Earlier admission')
+  await render({ history: { ...history, records: [early, delayed, ...page] } })
+  await press('ArrowUp')
+  expect(field().value).toBe('Other prompt')
+  await press('ArrowUp')
+  expect(field().value).toBe('Other prompt')
+  await press('ArrowDown')
+  expect(field().value).toBe('Earlier admission')
 })
 
 it('keeps the admission and caret across paging and repeated messages, then returns to the untouched draft', async () => {

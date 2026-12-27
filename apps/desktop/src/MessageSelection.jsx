@@ -2,8 +2,8 @@ import React, { useContext, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { GitBranch, MessageSquarePlus, Quote } from 'lucide-react'
 import { SelectionDraft } from './selection-draft.jsx'
+import { promptRecordAt } from './prompt-admission.mjs'
 import { ui } from './ui-language.mjs'
-import './message-selection.css'
 import './message-selection.css'
 
 function selectedPassage(container) {
@@ -101,7 +101,7 @@ export function MessageSelection({ thread, records, aside, branch }) {
   }, [passage, aside, branch])
   if (!passage || !draft) return null
   const revision = Number(passage.row.slice('message:'.length))
-  const fact = records.find((r) => r.revision === revision)?.fact
+  const fact = promptRecordAt(records, revision)?.fact
   const prompt = fact?.type === 'input/admitted' && fact.origin?.kind === 'human'
   if (!prompt && fact?.type !== 'turn/end') return null
   const label = prompt ? ui('提問節錄') : ui('回覆節錄')

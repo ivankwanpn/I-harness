@@ -542,5 +542,6 @@
   "返回上一個對話": ["返回上一个对话","Go back in chat history"],
   "前進至下一個對話": ["前进到下一个对话","Go forward in chat history"],
   "無法開啟先前的對話，已回到原處。": ["无法打开之前的对话，已返回原处。","Could not open the previous conversation. Returned to the original chat."],
-  "節錄保留在本機，模型需要時再讀取。": ["选段保留在本机，模型需要时再读取。","The excerpt stays on this device until the model requests it."]
+  "節錄保留在本機，模型需要時再讀取。": ["选段保留在本机，模型需要时再读取。","The excerpt stays on this device until the model requests it."],
+  "先前的附件或引用未保留，送出前請重新加入。": ["之前的附件或引用未保留，发送前请重新加入。","Attachments or references were not restored. Add them again before sending."]
 }
