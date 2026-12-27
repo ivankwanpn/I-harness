@@ -353,6 +353,26 @@ it.each(['edit', 'clear', 'replace'])('uses the existing automatic round for %s 
   expect(packets).toHaveLength(replace ? 4 : 3)
 }, 35000)
 
+it.each(['Continue as planned.', '繼續按原計劃執行'])('does not let "%s" waive an undelivered file', async text => {
+  const f = await activeRound({ scripted: true, initialObjective: 'Create invoice.md.' })
+  await f.steer(text)
+  const first = await f.next()
+  f.release()
+  expect(first.messages.at(-1)).toMatchObject({ role: 'user', content: text })
+  first.reply(f.call('update_goal', 'edit', {
+    action: 'edit', ...goalArgs(f.created.ref), objective: 'Summarize the invoice number.',
+  }))
+  const edited = await f.next('edit')
+  const { goal } = f.value(edited.result)
+  expect(goal.revision).toBe(2)
+  edited.reply(f.call('update_goal', 'finish', { action: 'complete', ...goalArgs(goal) }))
+  const denied = await f.next('finish', 'GOAL_TOOL_VERIFICATION_REQUIRED')
+  expect(denied.result.content).toContain('invoice.md')
+  expect((await f.rpc('goal-v3/read')).goal.status).toBe('active')
+  expect(await readdir(f.workspace)).toEqual(['invoice.txt'])
+  await f.rpc('cancel', { inputId: f.inputId })
+}, 35000)
+
 it('preserves the panel sign-off requirement after an autonomous edit', async () => {
   const f = await activeRound({
     scripted: true, park: false, initialObjective: 'Summarize this invoice and wait for my final approval.',

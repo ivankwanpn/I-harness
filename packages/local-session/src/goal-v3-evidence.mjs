@@ -4,6 +4,7 @@ import { judgeRun, judgeVitestRun } from '@ih-neo/proposal-verifier'
 import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { programReceipts } from './ptc-receipts.mjs'
 import { goalConstraintSource } from './session-goal-v3.mjs'
+import { continuationRequested, holdRequested } from './operator-stop.mjs'
 import { teammateChildSessionId } from './teammates-actor-host.mjs'
 import { checkEvidence } from './teammate-verification.mjs'
 import {
@@ -237,10 +238,14 @@ function sources(history, goal, ctx, events) {
   const directed = new Set()
   const cached = new Map()
   if (events?.some(({ command: c }) => c.type === 'edit' && c.actor === 'model' && c.expected.id === goal.ref.id)) {
+    // Use the same resume and status semantics as the desktop. Neither
+    // "continue" nor a progress question retires an outstanding deliverable.
+    const mayRedirect = text => !continuationRequested(text) && !holdRequested(text)
     for (const turn of history.inputs) {
-      const human = turn.origin?.kind === 'human'
-      const steers = applied.filter(s => s.inputId === turn.inputId && s.start === turn.start && !s.steerId.startsWith('goal-edit:'))
-      if (!human && !(turn.origin?.goalId === goal.ref.id && steers.length)) continue
+      const human = turn.origin?.kind === 'human' && mayRedirect(turn.text)
+      const steers = applied.filter(s => s.inputId === turn.inputId && s.start === turn.start &&
+        !s.steerId.startsWith('goal-edit:') && mayRedirect(s.text))
+      if (!human && !((turn.origin?.kind === 'human' || turn.origin?.goalId === goal.ref.id) && steers.length)) continue
       const rows = operations(history, turn)
       cached.set(turn, rows)
       let since = turn.start
