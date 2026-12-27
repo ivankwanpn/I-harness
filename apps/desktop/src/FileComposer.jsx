@@ -10,6 +10,7 @@ import React, {
 import { createPortal } from 'react-dom'
 import { File, Folder } from 'lucide-react'
 import { fileMention, insertFileMention } from './file-mention.mjs'
+import { usePromptHistory } from './composer-history.mjs'
 import { goalCommand, matchingSlash, SlashMenu } from './SlashMenu.jsx'
 import { uiText } from './ui-language.mjs'
 
@@ -172,6 +173,8 @@ export function FileComposer({
   onChange,
   onPaste,
   send,
+  alternateSend,
+  history,
   command,
 }) {
   const [selection, setSelection] = useState([0, 0]),
@@ -182,6 +185,16 @@ export function FileComposer({
   const listId = useId(),
     controller = useRef(null)
   const [slashIndex, setSlashIndex] = useState(0)
+  const recall = usePromptHistory({
+    history, editor, sessionId, text, disabled,
+    replace(next) {
+      const caret = [next.length, next.length]
+      setSelection(caret)
+      // Recalling a prompt ending in @path is not a new file search.
+      setDismissed(JSON.stringify([next, caret]))
+      onChange(next)
+    },
+  })
   const slash =
     command && focused && !disabled && !composing && dismissed !== text
       ? matchingSlash(text, ...selection)
@@ -189,6 +202,8 @@ export function FileComposer({
   const idx = slash?.length ? Math.min(slashIndex, slash.length - 1) : 0
   const hint = goalPrompt && !composing && /^\/(?:goal|目標|目标) $/iu.test(text)
     ? uiText('輸入目標，代理會持續執行') : ''
+  const historyHint = focused && !composing && recall.browsing
+    ? uiText('僅取回文字 · ↑ ↓ 瀏覽 · Esc 返回草稿') : ''
   const choose = (key) => {
     if (editor.current?.value !== text) return
     setDismissed(text)
@@ -223,8 +238,9 @@ export function FileComposer({
           ref={editor}
           className="composer-input"
           aria-label="訊息"
-          aria-description={hint || undefined}
-          placeholder={placeholder ?? '輸入提示…  / 命令，@ 檔案'}
+          aria-description={hint || historyHint || undefined}
+          placeholder={placeholder ?? (focused && recall.available && !composing
+            ? uiText('輸入提示… / 命令，@ 檔案，↑ 歷史') : '輸入提示…  / 命令，@ 檔案')}
           value={text}
           disabled={disabled}
           aria-autocomplete="list"
@@ -243,6 +259,7 @@ export function FileComposer({
             locate(e.currentTarget)
           }}
           onChange={(e) => {
+            recall.reset()
             setDismissed(null)
             setSlashIndex(0)
             locate(e.currentTarget)
@@ -284,13 +301,27 @@ export function FileComposer({
               e.preventDefault()
               return
             }
+            if (!visible && !slash?.length && recall.key(e)) {
+              e.preventDefault()
+              e.stopPropagation()
+              return
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
+              if (e.ctrlKey || e.metaKey) {
+                if (e.repeat || e.altKey || (e.ctrlKey && e.metaKey) || visible || slash?.length) return
+                if (alternateSend) {
+                  e.stopPropagation()
+                  void alternateSend()
+                  return
+                }
+              }
               void send()
             }
           }}
         />
         {hint && <span className="neo-goal-hint" aria-hidden="true"><span>{text}</span>{hint}</span>}
+        {historyHint && <small aria-hidden="true" className="muted">{historyHint}</small>}
       </div>
       {!!slash?.length && (
         <SlashMenu

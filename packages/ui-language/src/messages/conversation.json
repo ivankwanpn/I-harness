@@ -1,4 +1,6 @@
 {
+  "輸入提示… / 命令，@ 檔案，↑ 歷史": ["输入提示词… / 命令，@ 文件，↑ 历史", "Enter a prompt… / commands, @ files, ↑ history"],
+  "僅取回文字 · ↑ ↓ 瀏覽 · Esc 返回草稿": ["仅取回文字 · ↑ ↓ 浏览 · Esc 返回草稿", "Text only · ↑ ↓ Browse · Esc Return to draft"],
   "這筆工具紀錄未包含可定位的版本。": ["无法根据这条工具记录定位文件版本。", "This tool record doesn’t identify a file version."],
   "分析範圍 ·": ["分析范围 ·", "Analysis scope · "],
   "這一頁沒有命中": ["本页没有匹配项", "No matches on this page"],

@@ -66,11 +66,17 @@ export function sideMessageDraft(text, references) {
   return { text, references, ...(/^\s*\//u.test(text) && { delivery: 'queue' }) }
 }
 
-export function resolveDelivery(draft, active, preference) {
+export function resolveDelivery(draft, active, preference, hasMedia = false) {
   const known = draftDelivery(draft)
   const command = !known && /^\/(btw|steer|queue)(?:\s+([\s\S]*))?$/u.exec(draft.text)
   const explicit = command ? slashDelivery(command[1]) : known
-  const kind = explicit ?? (active && !draft.references?.length ? preference : 'queue')
+  // Only a plain follow-up can steer. Use one decision for the button, Enter and
+  // its one-shot alternative. Explicit slash commands keep their own semantics.
+  const plain = active && !hasMedia && !draft.references?.length
+  const kind = explicit ?? (plain ? preference : 'queue')
+  const alternate = plain && !explicit && draft.text.trim() && !/^\s*\//u.test(draft.text)
+    ? kind === 'queue' ? 'steer' : 'queue'
+    : undefined
   const control = kind !== 'queue'
   const needsTurn = !active && (control || Boolean(command))
   const label =
@@ -89,6 +95,7 @@ export function resolveDelivery(draft, active, preference) {
     text: command ? (command[2] ?? '') : draft.text,
     typed: Boolean(command),
     hint: explicit,
+    alternate,
   }
 }
 
