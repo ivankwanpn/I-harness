@@ -1,6 +1,7 @@
 import { Children, isValidElement, memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowDown, Brain, ChevronRight, CircleAlert } from "lucide-react"
-import { elementScroll, useVirtualizer } from "@tanstack/react-virtual"
+import { elementScroll, observeElementOffset, useVirtualizer } from "@tanstack/react-virtual"
+import { flushSync } from "react-dom"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { activityLabel, outcomeLabel, type TimelineRow } from "./project.ts"
@@ -185,6 +186,7 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
   const readingDirection = useRef<"up" | "down">("up")
   const pointerReading = useRef(false)
   const observedScrollTop = useRef(0)
+  const reportOffset = useRef<Parameters<typeof observeElementOffset>[1] | undefined>(undefined)
   const touchY = useRef<number | undefined>(undefined)
   const located = useRef<number | undefined>(undefined)
   const [showLatest, setShowLatest] = useState(false)
@@ -205,6 +207,11 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
     count: itemCount,
     getItemKey: itemKey,
     getScrollElement: () => parentRef.current,
+    observeElementOffset: (instance, report) => {
+      const detach = observeElementOffset(instance, report)
+      reportOffset.current = report
+      return () => { reportOffset.current = undefined; detach?.() }
+    },
     estimateSize: () => 56,
     overscan: 8,
     // Resolve the existing row key before the virtualizer renders the new
@@ -226,6 +233,16 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
         // reconciles on later frames, which can undo a wheel gesture before
         // Chromium delivers its scroll event. ResizeObserver handles later growth.
         writeScroll(Math.max(0, element.scrollHeight - element.clientHeight), {}, virtualizer)
+        // An inactive renderer can apply the write without delivering a
+        // scroll event. Report the actual offset as a finished movement.
+        const actual = element.scrollTop
+        if (Math.abs(actual - (virtualizer.scrollOffset ?? 0)) > 1) {
+          const sync = () => reportOffset.current?.(actual, false)
+          // A newly loaded occluded window may get just this frame. When
+          // jumping across a virtual range, mount its end before yielding.
+          if ((virtualizer.range?.endIndex ?? -1) < virtualizer.options.count - 1) flushSync(sync)
+          else sync()
+        }
       }
     })
   }, [virtualizer, historical, targetSeq, writeScroll])

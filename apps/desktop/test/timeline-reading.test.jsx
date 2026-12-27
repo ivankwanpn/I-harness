@@ -87,9 +87,9 @@ beforeEach(async () => {
   const proto = window.HTMLElement.prototype
   Object.defineProperties(proto, {
     offsetWidth: { get() { return 296 } },
-    offsetHeight: { get() { return this.closest('[hidden]') ? 0 : this.classList.contains('timeline') ? 168 : 56 } },
+    offsetHeight: { configurable: true, get() { return this.closest('[hidden]') ? 0 : this.classList.contains('timeline') ? 168 : 56 } },
     clientHeight: { get() { return this.offsetHeight } },
-    scrollHeight: { get() { return Number.parseInt(this.firstElementChild?.style.height || 0) + 20 } },
+    scrollHeight: { configurable: true, get() { return Number.parseInt(this.firstElementChild?.style.height || 0) + 20 } },
   })
   proto.getBoundingClientRect = function () {
     const height = this.offsetHeight
@@ -119,6 +119,57 @@ afterEach(async () => {
     dom.window.close()
     vi.unstubAllGlobals()
   }
+})
+
+// An inactive Chromium renderer can run the initial follow frame and apply
+// scrollTop, but not deliver its scroll event or another frame after reload.
+function singleFrame() {
+  const frames = new Map()
+  let id = 0
+  window.requestAnimationFrame = fn => { frames.set(++id, fn); return id }
+  window.cancelAnimationFrame = key => frames.delete(key)
+  const proto = window.HTMLElement.prototype
+  Object.defineProperties(proto, {
+    offsetHeight: { get() { return this.classList.contains('timeline') ? 589 : this.dataset.index % 2 ? 1000 : 81 } },
+    scrollHeight: { get() { return Number.parseInt(this.firstElementChild?.style.height || 0) + 22 } },
+  })
+  proto.scrollTo = function ({ top }) {
+    this.scrollTop = Math.max(0, Math.min(this.scrollHeight - this.clientHeight, top))
+  }
+  const scroll = vi.fn()
+  document.addEventListener('scroll', scroll, true)
+  return async () => {
+    expect(frames.size).toBe(1)
+    const [run] = frames.values()
+    frames.clear()
+    await act(async () => run())
+    expect(scroll).not.toHaveBeenCalled()
+    expect(frames.size).toBe(0)
+  }
+}
+
+it('mounts the end of a reopened timeline with only one frame and no scroll event', async () => {
+  const frame = singleFrame()
+  await render(scope('A'), turns(7))
+  expect(row('message:21')).toBeNull()
+  await frame()
+  expect(area().scrollTop).toBe(7000)
+  expect(area().scrollTop).toBe(bottom())
+  expect(offset('message:21')).toBe(-423)
+  expect(query('.timeline-latest')).toBeNull()
+})
+
+it.each(['wheel', 'pointerdown'])('a %s gesture cancels the pending follow frame during a live turn', async type => {
+  const frame = singleFrame()
+  await render(scope('A'), turns(7).slice(0, -1), { running: true })
+  await act(async () => {
+    area().dispatchEvent(type === 'wheel' ? new window.WheelEvent(type, { bubbles: true, deltaY: -20 })
+      : new window.MouseEvent(type, { bubbles: true }))
+    area().scrollTop = 200
+  })
+  await frame()
+  expect(area().scrollTop).toBe(200)
+  expect(query('.timeline-latest')).not.toBeNull()
 })
 
 it('restores the partially read row after switching and prepending, then follows only on request', async () => {
