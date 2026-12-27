@@ -832,9 +832,9 @@ const server = http.createServer(async (req, res) => {
           proof.primary = ['停止回合', '加入下一回合佇列', '停止回合']
           gate.resolve()
           await ends(4)
-          // After the viewport changes Chromium can report a previous
-          // relatedTarget for the first synthetic move without sending its
-          // pointerout. Start over the real editor before moving to the ring.
+          // The first synthetic move after a resize can report a previous
+          // relatedTarget without sending pointerout. Both that direct entry
+          // and a subsequent move from the editor must open the same tip.
           await wait(() => ui("!!document.querySelector('.session-composer [data-action=composer-primary][type=submit]')"),
             8000, 'idle composer after the fourth reply')
           await settled()
@@ -845,8 +845,6 @@ const server = http.createServer(async (req, res) => {
             return document.elementFromPoint(x, y) === field && { x, y }
           })()`)
           if (!from) throw Error('No visible composer at the start of the hover path')
-          win.webContents.sendInputEvent({ type: 'mouseMove', ...from })
-          await settled()
           const ring = "document.querySelector('.neo-context-indicator')",
             point = await ui(
               '(()=>{const r=' +
@@ -854,9 +852,15 @@ const server = http.createServer(async (req, res) => {
                 '.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()',
             )
           win.webContents.sendInputEvent({ type: 'mouseMove', ...point })
+          await wait(() => ui("!!document.querySelector('.neo-context-tip')"), 8000, 'first hover')
+          proof.firstHover = await ui("document.querySelector('.neo-context-tip').textContent")
+          win.webContents.sendInputEvent({ type: 'mouseMove', ...from })
+          await wait(() => ui("!document.querySelector('.neo-context-tip')"), 8000, 'back to editor')
+          win.webContents.sendInputEvent({ type: 'mouseMove', ...point })
           await wait(() => ui("!!document.querySelector('.neo-context-tip')"), 8000, 'hover')
           proof.hoverFromComposer = true
           proof.tooltip = await ui("document.querySelector('.neo-context-tip').textContent")
+          if (proof.firstHover !== proof.tooltip) throw Error('Context reading changed on repeated entry')
           await capture('context-hover')
           win.webContents.sendInputEvent({ type: 'mouseMove', x: 45, y: 100 })
           await wait(() => ui("!document.querySelector('.neo-context-tip')"), 8000, 'tooltip dismissal')

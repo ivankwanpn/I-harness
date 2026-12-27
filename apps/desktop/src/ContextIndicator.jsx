@@ -78,11 +78,12 @@ export function ContextIndicator({ view, current, click }) {
         aria-label={title}
         aria-describedby={open ? id : undefined}
         disabled={!view}
-        onPointerEnter={(e) => {
-          if (e.pointerType !== 'touch') {
-            setHover(true)
-            hide(false)
-          }
+        onPointerOver={({ pointerType, currentTarget, relatedTarget }) => {
+          // React's pointerenter can depend on a missing pointerout from
+          // the previous control. Only entry from outside resets dismissal.
+          if (pointerType === 'touch' || (relatedTarget?.nodeType && currentTarget.contains(relatedTarget))) return
+          setHover(true)
+          hide(false)
         }}
         onPointerLeave={() => setHover(false)}
         onFocus={(e) => {
