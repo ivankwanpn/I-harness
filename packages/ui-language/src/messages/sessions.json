@@ -106,7 +106,6 @@
   "只傳送對話引用，模型需要時可讀取這個對話。": ["仅发送对话引用，模型可在需要时读取这个对话。","Only the reference is sent. The model can read this chat as needed."],
   "只傳送工作區路徑，模型需要時再讀取。": ["仅发送工作区路径，模型按需读取。","Only the workspace path is sent. The model can read it as needed."],
   "模型需要時可查看這份第一層項目清單。": ["模型可按需查看这份第一层项目清单。","The model can request this list of top-level names."],
-  "檔案節錄保留在本機，模型需要時再讀取。": ["文件摘录保留在本地，模型按需读取。","Text stays on this device until the model requests it."],
   "僅預覽最近的內容": ["仅预览最近的内容","Showing the most recent messages"],
   "僅預覽部分內容": ["仅预览部分内容","Partial preview"],
   "無法讀取這一頁，請重新選擇對話。": ["无法读取此页，请重新选择对话。","Choose the chat again to read this page."],

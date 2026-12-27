@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BookMarked, X } from 'lucide-react'
 import { Timeline } from '../build/retained.mjs'
+import { openWorkspaceLink } from './workspace-links.mjs'
 import { sameImages } from '@ih-neo/core'
 import { useTimelineSources, recordedToolContext } from './TimelineSources.jsx'
 import { useReasoningRows } from './ModelPresentation.jsx'
@@ -10,7 +11,7 @@ import './timeline-reading.css'
 
 /** The retained virtual list exposes mounted row IDs. Fetch original images only for visible user rows. */
 export function AttachmentTimeline({
-  bridge, sessionId, rows, openSource, openOutput, approval,
+  bridge, sessionId, rows, openSource, openOutput, openFile, approval,
   records, readingScope, readingMemory, readingNavigation, onReadingHistory, ...props
 }) {
   const container = useRef(null),
@@ -145,7 +146,8 @@ export function AttachmentTimeline({
     records, readingScope, readingMemory, readingNavigation, history: props.history,
   })
   return (
-    <div className="neo-timeline-area" ref={container}>
+    <div className="neo-timeline-area" ref={container}
+      onClick={event => openWorkspaceLink(event, visible, openFile)}>
       <Timeline rows={visible} {...props} readingRef={readingScope ? readingRef : undefined} />
       {shortcut && onReadingHistory && <div className="neo-reading-history">
         <button type="button" onClick={() => onReadingHistory(shortcut)}>

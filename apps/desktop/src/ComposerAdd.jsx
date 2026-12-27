@@ -21,6 +21,16 @@ import { workspaceReference } from './composer-references.mjs'
 
 const symbols = { file: FileText, conversation: MessageCircle, folder: Folder }
 
+function referenceCaption(item) {
+  if (item.kind !== 'file' || !item.id) return item.name
+  // Keep the full provenance in the title and the attachment. In the chip
+  // and preview heading, leave room for the path and selected line numbers.
+  return item.name.replace(
+    / · (?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?= · |$)/gu,
+    value => value.slice(0, 13) + '…',
+  )
+}
+
 function ReferencePreview({ item, close, bridge, sessionId }) {
   const [data, setData] = useState(null)
   const [error, issue] = useState('')
@@ -48,7 +58,7 @@ function ReferencePreview({ item, close, bridge, sessionId }) {
     }
   }, [item, bridge, sessionId])
   return (
-    <SettingsDialog className="neo-reference-preview" title={item.name} closeLabel="關閉預覽" onClose={close}>
+    <SettingsDialog className="neo-reference-preview" title={referenceCaption(item)} closeLabel="關閉預覽" onClose={close}>
       <p>
         {item.location && <strong>{item.location} · </strong>}
         {item.kind === 'conversation'
@@ -57,7 +67,7 @@ function ReferencePreview({ item, close, bridge, sessionId }) {
             ? '只傳送工作區路徑，模型需要時再讀取。'
             : item.kind === 'folder'
               ? '模型需要時可查看這份第一層項目清單。'
-              : '檔案節錄保留在本機，模型需要時再讀取。'}
+              : '節錄保留在本機，模型需要時再讀取。'}
       </p>
       {error ? (
         <p role="alert">{error}</p>
@@ -102,7 +112,7 @@ export function ReferenceStrip({ items = [], disabled, remove, pending, bridge, 
               onClick={() => inspect(item)}
             >
               <Icon size={14} aria-hidden="true" />
-              <span dir="auto">{item.name}</span>
+              <span dir="auto">{referenceCaption(item)}</span>
               {item.truncated && <small>節錄</small>}
             </button>
             <button

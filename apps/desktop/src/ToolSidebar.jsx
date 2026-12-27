@@ -645,7 +645,6 @@ export function ToolSidebar({
 }) {
   const prefix = useId(),
     strip = useRef(null)
-  const [fileSelections, setFileSelections] = useState(() => new Map())
   const [browseQuery, setBrowseQuery] = useState('')
   const [tabError, setTabError] = useState('')
   const [overflow, setOverflow] = useState(false)
@@ -700,14 +699,7 @@ export function ToolSidebar({
   const filePanel = current === 'files' || current.startsWith('picker:') || current.startsWith('file:')
   const selected = tabs.indexOf(current)
   function chooseFile(path, revision, permanent, hit) {
-    store.openFile(path, current, permanent)
-    const open = new Set(store.snapshot().tabs)
-    setFileSelections((previous) => {
-      const next = new Map([...previous].filter(([key]) => open.has(key)))
-      const key = 'file:' + path
-      next.set(key, { revision, hit, sequence: (previous.get(key)?.sequence ?? 0) + 1 })
-      return next
-    })
+    store.openFile(path, current, permanent, { revision, hit })
   }
   const focusCurrent = () =>
     strip.current?.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true })
@@ -768,12 +760,6 @@ export function ToolSidebar({
     // Closing a background tab doesn't change the selection, but can remove the focused button.
     if (before.current !== key && closing?.contains(document.activeElement)) focusCurrent()
     store.close(key, page)
-    if (key.startsWith('file:'))
-      setFileSelections((previous) => {
-        const next = new Map(previous)
-        next.delete(key)
-        return next
-      })
     if (before.current === key && !store.snapshot().visible) returnFocus()
   }
   guestAction.current = (action) => {
@@ -808,7 +794,7 @@ export function ToolSidebar({
           if (
             e.defaultPrevented ||
             e.isComposing ||
-            e.target.closest('.xterm') ||
+            e.target.closest('.xterm, .neo-terminal-find') ||
             !(e.ctrlKey || e.metaKey) ||
             e.altKey
           )
@@ -1002,7 +988,7 @@ export function ToolSidebar({
               sessionId={view.sessionId}
               workspace={workspace}
               path={current.startsWith('file:') ? current.slice(5) : undefined}
-              selection={fileSelections.get(current)}
+              selection={store.fileSelection(current)}
               query={browseQuery}
               setQuery={setBrowseQuery}
               choose={chooseFile}

@@ -88,6 +88,9 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
   }
   const listeners = new Set()
   const labels = new Map()
+  // File positions, search hits and their previews are scoped to this live
+  // tab set. Persist only the existing file tab names, never search contents.
+  const fileSelections = new Map()
   const sources = new Map()
   const turnPaths = new Map()
   const sideDrafts = memory?.drafts ?? new Map()
@@ -145,6 +148,7 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
     }
   }
   function set(next) {
+    for (const key of fileSelections.keys()) if (!next.tabs.includes(key)) fileSelections.delete(key)
     if (!scope) return
     if (delivery && (!next.visible || next.current !== delivery.key)) dropDelivery()
     state = next
@@ -218,9 +222,13 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
       for (const notify of listeners) notify()
     },
     preview: () => preview,
-    openFile(path, from, permanent = false) {
+    fileSelection: key => fileSelections.get(key),
+    openFile(path, from, permanent = false, { revision, hit, location } = {}) {
       const key = 'file:' + path
       if (!validTab(key)) return
+      // Every explicit open replaces the old target for this path. A file
+      // link must not reveal an older version pinned by a content search.
+      fileSelections.set(key, { revision, hit, location, sequence: (fileSelections.get(key)?.sequence ?? 0) + 1 })
       const existing = state.tabs.includes(key)
       const replace = from === 'files' || from?.startsWith('picker:') ? from : preview
       const index = state.tabs.indexOf(replace)

@@ -1,0 +1,73 @@
+.neo-file-preview { container: neo-preview / inline-size; }
+.neo-file-navigation {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-block: 4px;
+  background: var(--ih-sidebar);
+}
+.neo-file-navigation .neo-side-tools {
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-bottom: 0;
+}
+.neo-file-navigation .neo-file-path {
+  flex: 1 1 6em;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.neo-file-navigation .neo-icon, .neo-file-preview .neo-file-copy {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  vertical-align: middle;
+}
+.neo-file-navigation [aria-pressed=true] { color: var(--ih-accent); background: var(--ih-selected); }
+.neo-file-find, .neo-file-paging {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 5px;
+  color: var(--ih-muted);
+  font-size: 12px;
+}
+.neo-file-find input {
+  flex: 1 1 90px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 7px;
+  font: inherit;
+  color: var(--ih-text);
+  background: var(--ih-field);
+  border: 1px solid var(--ih-divider);
+  border-radius: var(--ih-radius-control);
+}
+.neo-file-find [role=status], .neo-file-paging [role=status] {
+  min-width: 0;
+  margin-inline-end: auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.neo-file-find small { display: block; }
+.neo-file-preview .neo-file-focus { scroll-margin-block-start: 90px; }
+.neo-file-focus:empty { border-inline-start: 2px solid var(--ih-accent); }
+.neo-file-copy [role=status] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.neo-file-copy[data-result=done] { color: var(--ih-success); }
+.neo-file-copy[data-result=error] { color: var(--ih-danger); }
+.neo-file-preview .neo-selection-tools { align-items: center; gap: 4px; }
+.neo-file-preview .neo-selection-tools .neo-file-copy {
+  pointer-events: auto;
+  background: var(--ih-panel);
+  border: 1px solid var(--ih-divider);
+}
+@container neo-preview (max-width: 320px) {
+  .neo-file-find input { flex-basis: 100%; }
+  .neo-file-find [role=status] { flex: 1; }
+  .neo-file-preview .neo-file-focus { scroll-margin-block-start: 130px; }
+}

@@ -20,12 +20,11 @@ export function selectedTextRange(node, text, selection) {
   return { start: before.length, end: before.length + value.length, text: value }
 }
 
-export function fileSelectionLabel(file, anchor, range) {
-  const { path, content, version, revision, offset } = file
+export function fileSelectionLines(file, anchor, range) {
+  const { path, content, version, offset } = file
   const pinnedLine = anchor && version && Number.isSafeInteger(offset) && anchor.version === version && anchor.path === path &&
     (anchor.lineOffset === offset || anchor.offset === offset) && Number.isSafeInteger(anchor.line) && anchor.line > 0
   let line = offset === 0 ? 1 : pinnedLine ? anchor.line : undefined
-  let location = path
   if (line !== undefined) {
     let start = line
     // Count a CRLF once. A selected final newline belongs to its preceding line.
@@ -33,12 +32,23 @@ export function fileSelectionLabel(file, anchor, range) {
       if (content[i] === '\n' || (content[i] === '\r' && content[i + 1] !== '\n')) line++
       if (i < range.start) start = line
     }
-    location += ':' + start + (start === line ? '' : '-' + line)
-  } else if (Number.isSafeInteger(offset)) {
-    const first = offset + new TextEncoder().encode(content.slice(0, range.start)).length
-    location += ' · ' + uiText('位元組位置 {offset}', { offset: first })
+    return { line: start, endLine: line }
   }
-  return [location, revision, version].filter(Boolean).join(' · ')
+}
+
+export function fileSelectionPath(file, anchor, range) {
+  const lines = fileSelectionLines(file, anchor, range)
+  if (lines) return file.path + ':' + lines.line + (lines.line === lines.endLine ? '' : '-' + lines.endLine)
+}
+
+export function fileSelectionLabel(file, anchor, range) {
+  const { path, content, version, revision, offset } = file
+  let location = fileSelectionPath(file, anchor, range)
+  if (!location && Number.isSafeInteger(offset)) {
+    const first = offset + new TextEncoder().encode(content.slice(0, range.start)).length
+    location = path + ' · ' + uiText('位元組位置 {offset}', { offset: first })
+  }
+  return [location || path, revision, version].filter(Boolean).join(' · ')
 }
 
 export function SelectionButton({ disabled, add }) {
@@ -53,11 +63,11 @@ export function SelectionButton({ disabled, add }) {
   )
 }
 
-export function SelectionRegion({ sessionId, source, text, label, children }) {
+export function SelectionRegion({ sessionId, source, text, label, rangeAction, children }) {
   const draft = useContext(SelectionDraft)
   const region = useRef(null)
   const [range, setRange] = useState()
-  const enabled = draft && draft.sessionId === sessionId && !!text
+  const enabled = (draft ? draft.sessionId === sessionId : !!rangeAction) && !!text
   useLayoutEffect(() => setRange(undefined), [draft?.owner, source, text])
   const pre = () => region.current?.querySelector('pre')
   function capture(event) {
@@ -86,7 +96,7 @@ export function SelectionRegion({ sessionId, source, text, label, children }) {
     const selection = doc.getSelection()
     // Tabbing to the button can collapse the selection. The captured
     // range remains valid only within this exact, unchanged source.
-    if (selection?.isCollapsed && doc.activeElement === region.current.querySelector('.neo-selection-add')) return true
+    if (selection?.isCollapsed && region.current.querySelector('.neo-selection-tools')?.contains(doc.activeElement)) return true
     const live = selectedTextRange(node, text, selection)
     return live?.start === range.start && live.end === range.end
   }
@@ -97,7 +107,7 @@ export function SelectionRegion({ sessionId, source, text, label, children }) {
     doc.addEventListener('selectionchange', changed)
     return () => doc.removeEventListener('selectionchange', changed)
   }, [range])
-  if (!draft) return children
+  if (!draft && !rangeAction) return children
   const add = () => {
     if (!matches() || draft.append(label(range), range.text)) setRange(undefined)
   }
@@ -106,7 +116,8 @@ export function SelectionRegion({ sessionId, source, text, label, children }) {
       {children}
       {enabled && range && (
         <div className="neo-selection-tools">
-          <SelectionButton disabled={draft.disabled} add={add} />
+          {draft && <SelectionButton disabled={draft.disabled} add={add} />}
+          {rangeAction?.(range, matches)}
         </div>
       )}
     </div>

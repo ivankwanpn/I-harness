@@ -33,6 +33,7 @@ export function HistoricalConversation({
   directoryId,
   openSource,
   openOutput,
+  openFile,
 }) {
   const [search] = useState(() => {
     if (reading) return
@@ -164,6 +165,7 @@ export function HistoricalConversation({
         key={JSON.stringify([page.events[0]?.revision, index])}
         bridge={bridge}
         openSource={openSource}
+        openFile={openFile}
         openOutput={openOutput}
         sessionId={sessionId}
         rows={passageRows(page, reading)}
