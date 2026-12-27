@@ -60,6 +60,28 @@
 }
 .neo-session-row > [data-session-id] { width: 100%; min-width: 0; }
 .neo-session-row > [data-session-id] > span { flex: 1; }
+/* Keep the same title width and a free column for every activity signal. */
+.neo-session-row > [data-session-id]:has(> .neo-session-hint) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0 6px;
+  padding-block: 4px;
+}
+.neo-session-row > [data-session-id]:has(> .neo-session-hint) > :is(svg,i) { grid-row: 1 / 3; }
+.neo-session-row > [data-session-id]:has(> .neo-session-hint) > span { grid-area: 1 / 2; }
+.neo-session-row > [data-session-id] > .neo-session-hint {
+  grid-area: 2 / 2;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ih-muted);
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
 .neo-sidebar .neo-nav-more, .neo-sidebar nav button.neo-nav-more {
   position: absolute;
   top: 50%;

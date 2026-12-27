@@ -145,6 +145,23 @@ it('selects an action by alias or its binding and honours IME and key repeat', a
   expect(props.navigation.bridge.request).not.toHaveBeenCalled()
 })
 
+it('lets a short hint distinguish same-title chats without renaming or reordering them', async () => {
+  const ids = ['qa-a1', 'qa-b2']
+  const sessions = ids.map((id, i) => ({ id, birth: 'private-log-' + i, updatedAt: 2 - i }))
+  await render({ mode: 'conversations', current: 'other', sessions, navigation: {
+    ...props.navigation, state: { projects: [], folders: [local] }, label: () => '相同的提問',
+  } })
+  await wait()
+  expect(labels()).toEqual(['相同的提問', '相同的提問'])
+  expect(rows().map(row => row.querySelector('small').textContent)).toEqual(['Studio · #qa-a', 'Studio · #qa-b'])
+  expect(rows()[1].title).not.toContain('private-log')
+  await type('qa-b')
+  await wait()
+  expect(rows()[0].title).toContain('#qa-b')
+  await press('Enter')
+  expect(props.navigation.pickConversation).toHaveBeenCalledExactlyOnceWith(local, 'qa-b2')
+})
+
 it('keeps the selected chat anchored when another folder finishes reading', async () => {
   let resolve
   props.navigation.bridge.request = vi.fn(() => new Promise(done => { resolve = done }))

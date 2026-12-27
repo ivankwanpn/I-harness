@@ -3,7 +3,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ChevronDown, ChevronUp, Ellipsis, LoaderCircle, MessageCircleQuestion, MessageSquare, Monitor,
   Pin, ShieldAlert, X, SquarePen } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import { folderLabel } from './project-rows.mjs'
+import { folderLabel, projectHints } from './project-rows.mjs'
 import { sessionActivity } from './project-activity.mjs'
 import { preferenceKey } from './workspace-preferences.mjs'
 import { uiText } from './ui-language.mjs'
@@ -109,6 +109,48 @@ export function useSessionLists(bridge, folders, omit, observedSessions) {
   return { data, retry: reader.retry }
 }
 
+// Prefer a short public ID fragment at either end (UUIDs and named sessions
+// often share different ends). Activity order and birth are not display IDs.
+function sessionFragments(rows) {
+  const ids = rows.map(row => row.s.id)
+  const count = new Set(ids).size
+  if (count === 1) return []
+  const longest = ids.reduce((size, id) => Math.max(size, id.length), 0)
+  for (let size = 4; size < longest; size++) {
+    const prefixes = ids.map(id => id.slice(0, size))
+    if (new Set(prefixes).size === count) return prefixes
+    const suffixes = ids.map(id => id.slice(-size))
+    if (new Set(suffixes).size === count) return suffixes
+  }
+  return ids
+}
+
+function distinguishSessions(rows) {
+  for (const group of Map.groupBy(rows, row => row.name).values()) {
+    if (group.length < 2) continue
+    const folders = [...new Set(group.map(row => row.folder))]
+    const sources = folders.map(folder => {
+      // Reuse project disambiguation without exposing a user's home path.
+      const parts = folder.path.split(/[\\/]/).filter(Boolean)
+      const home = parts.findLastIndex(part => /^(users|home)$/i.test(part))
+      const path = (home < 0 ? parts : parts.slice(home + 2)).join('/')
+      return { id: folder.id, name: folderLabel(folder), primary: { path } }
+    })
+    const suffixes = projectHints(sources)
+    const labels = new Map(sources.map(source => [source.id,
+      folders.length === 1 ? '' : suffixes.get(source.id)?.split('/')[0] || source.name]))
+    for (const [label, peers] of Map.groupBy(group, row => labels.get(row.folder.id))) {
+      const ids = sessionFragments(peers)
+      const byId = Map.groupBy(peers, row => row.s.id)
+      peers.forEach((row, i) => {
+        // Even the public ID may be identical across private home directories.
+        const source = byId.get(row.s.id).length === 1 ? label : label + ' ' + (folders.indexOf(row.folder) + 1)
+        row.hint = [source, ids[i] && '#' + ids[i]].filter(Boolean).join(' · ')
+      })
+    }
+  }
+}
+
 export function sessionRows(project, data, { scope, local, unavailableSessions, label, order, query = '' }) {
   const rows = [],
     issues = []
@@ -143,6 +185,7 @@ export function sessionRows(project, data, { scope, local, unavailableSessions, 
       rows.push({ folder, s, active, name, ...(pinned && { pinned: true }) })
     }
   }
+  distinguishSessions(rows)
   if (order === 'name') rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   else rows.sort((a, b) => (b.s.updatedAt ?? 0) - (a.s.updatedAt ?? 0))
   if (rows.some((r) => r.pinned)) rows.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
@@ -191,6 +234,7 @@ export function SessionList({
         )
       : items
   const remaining = items.length - brief.length
+  const visibleNames = remaining && !showAll ? Map.groupBy(brief, row => row.name) : null
   const fold = () => {
     const more = (nav.tree.more ??= new Set())
     if (showAll) more.delete(project.id)
@@ -201,6 +245,8 @@ export function SessionList({
     <nav className="neo-nav-sessions" aria-label="會話">
       {(showAll ? items : brief).map((row) => {
         const { folder, s, active, name, pinned, selected, waiting, unread } = row
+        const hint = visibleNames?.get(name).length === 1 ? undefined : row.hint
+        const caption = hint ? name + ' · ' + hint : name
         const key = identity(folder, s)
         const available = menu && !!s.birth && !nav.opening
         const openMenu = available ? (e) => menu.sessionMenu(e, project, row, key) : undefined
@@ -222,7 +268,7 @@ export function SessionList({
                   : undefined
               }
               aria-current={selected ? 'page' : undefined}
-              title={project.folders.length > 1 ? name + ' · ' + folder.path : name}
+              title={project.folders.length > 1 ? caption + ' · ' + folder.path : caption}
               onClick={() => {
                 close()
                 if (active) choose(s.id)
@@ -235,6 +281,7 @@ export function SessionList({
                 <MessageSquare size={13} aria-hidden="true" />
               )}
               <span>{name}</span>
+              {hint && <small className="neo-session-hint" dir="auto">{hint}</small>}
               {row.hasDraft && <SquarePen size={13} aria-label="有未送出的草稿" />}
               {waiting === 'approval/pending' && <ShieldAlert className="neo-session-wait" size={14} aria-label="待核準" />}
               {waiting === 'question/pending' && <MessageCircleQuestion className="neo-session-wait" size={14} aria-label="等待回答" />}
@@ -251,7 +298,7 @@ export function SessionList({
               <button
                 type="button"
                 className="neo-icon neo-nav-more"
-                aria-label={uiText('對話選項 {name}', { name })}
+                aria-label={uiText('對話選項 {name}', { name: caption })}
                 title="對話操作"
                 aria-haspopup="menu"
                 aria-expanded={menu.current === key}

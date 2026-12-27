@@ -113,14 +113,15 @@ export function QuickOpen({
       waiting ||= found.loading
       partial ||= found.issues.length > 0
       const hint = hintsById.get(project.id)
-      for (const { folder, s, name, pinned } of found.rows) {
+      for (const { folder, s, name, pinned, hint: chatHint } of found.rows) {
         if (s.id === current && folder.id === scope && section === 'all' && !text) continue
         const status = navigation.activity?.status(folder.id, s.id, s.birth)
         const id = chatId(folder.id, s.id, s.birth)
         const visit = rank.get(id)
         matches.push({
           id, Icon: MessageSquare, label: name,
-          detail: [project.name, hint || (project.folders.length > 1 && folderLabel(folder))].filter(Boolean).join(' · '),
+          detail: [project.name, hint, chatHint || (!hint && project.folders.length > 1 && folderLabel(folder))]
+            .filter(Boolean).join(' · '),
           names: folder.path, badge: activityText(status), pinned, time: s.updatedAt ?? 0,
           visit, run: () => visit ? navigation.visits.go(visit) : navigation.pickConversation(folder, s.id),
         })
