@@ -433,7 +433,8 @@ integration.each([
   ['edit', 'ask-changes', { action: 'edit', objective: 'Different task.' }],
 ])('applies the automatic reporting exception narrowly for %s', async (scenario, approval, change) => {
   const automatic = scenario !== 'manual turn'
-  const permitted = scenario === 'own completion'
+  const edited = scenario === 'edit'
+  const permitted = scenario === 'own completion' || edited
   const f = await fixture('terminal', { action: 'complete', goal_id: 'A', revision: 1, ...change })
   const first = await f.control({
     birth: null, expectedSeq: 0, command: create('A', 1), ...(automatic && { start: { ...start, approval } }),
@@ -455,7 +456,7 @@ integration.each([
   await f.wait(e => e.record?.fact.type === 'turn/end')
   if (automatic) await vi.waitFor(async () => {
     expect((await f.read()).goal).toMatchObject({
-      status: permitted ? 'complete' : 'blocked', roundsStarted: 1, roundsClosed: 1, openRound: null,
+      status: scenario === 'own completion' ? 'complete' : 'blocked', roundsStarted: 1, roundsClosed: 1, openRound: null,
     })
   }, { timeout: 9000 })
   else expect((await f.read()).goal).toMatchObject({ status: 'active', revision: 1, roundsStarted: 0 })
@@ -471,7 +472,17 @@ integration.each([
   expect(live).toHaveLength(1)
   let coldOrigin
   if (permitted) {
-    expect((await f.read()).goal.completion.actor).toBe('model')
+    const { goal } = await f.read()
+    if (edited) {
+      // The UI event omits raw content. Check what the model actually
+      // received before the round closed at its original one-round limit.
+      expect(JSON.parse(f.requests[1].text).goal).toMatchObject({
+        id: 'A', revision: 2, objective: change.objective, phase: 'active', roundsStarted: 1, maxGoalRounds: 1,
+      })
+      expect(goal).toMatchObject({ id: 'A', revision: 3, objective: change.objective,
+        blockedReason: { code: 'round-limit' } })
+      expect(goal.completion).toBeUndefined()
+    } else expect(goal.completion.actor).toBe('model')
     expect(live[0].approvalOrigin).toBe('host')
     expect(decisions[0].approvalOrigin).toBe('host')
     await f.close()

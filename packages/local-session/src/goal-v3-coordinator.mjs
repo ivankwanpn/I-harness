@@ -129,7 +129,7 @@ export function goalV3RoundPrompt({ objective, round, maxGoalRounds, goal }) {
       ? `Arguments for update_goal at admission: ${JSON.stringify({ goal_id: goal.ref.id, revision: goal.ref.revision })}. ` +
         'Use get_goal only if context is missing or the goal may have changed.'
       : 'Call get_goal for the current objective, id, revision and phase.',
-    'Keep the user’s requested outcome as the goal. Track intermediate steps such as finding the cause, implementing a fix and running checks in the todo list.',
+    'Keep the user’s requested outcome as the goal. Use the todo list for concrete work such as diagnosing, fixing and testing. Keep goal controls, readback and the final reply out of the list. Update verified todos before closing the goal.',
     'Before closing, compare each original requirement and later user correction with evidence. Your own edits cannot waive a requirement. Continue until all deliverables are verified.',
     'Verify every requested file, test and deliverable at its final version. Check original results behind teammate reports. Reuse valid evidence.',
     'If work remains, make progress and leave the goal active. Check existing operations before repeating them.',
