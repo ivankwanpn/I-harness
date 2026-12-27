@@ -1,0 +1,12 @@
+.neo-manual-terminal .neo-terminal-bar {min-width:0;min-height:36px;flex:none}
+.neo-manual-terminal .neo-terminal-bar .neo-icon {width:25px;height:26px;color:var(--ih-muted)}
+.neo-manual-terminal .neo-terminal-bar .neo-icon:disabled {opacity:.45}
+.neo-terminal-find {display:flex;flex:1;align-items:center;min-width:0;gap:2px}
+.neo-terminal-find input[type=search] {
+  min-width:0;flex:1;height:26px;padding:2px 5px;border:1px solid var(--ih-divider);
+  border-radius:var(--ih-radius-control);color:var(--ih-text);background:var(--ih-field);font:inherit;font-size:12px
+}
+.neo-terminal-find input[type=search]:focus {border-color:var(--ih-accent);outline:none}
+.neo-terminal-find [role=status] {
+  max-width:30%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ih-muted);font-size:11px
+}

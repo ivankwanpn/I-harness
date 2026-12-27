@@ -1,7 +1,9 @@
 import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
 import { GitCommands } from './GitCommands.jsx'
+import { TerminalBar } from './TerminalBar.jsx'
 import { SelectionButton, SelectionDraft } from './selection-draft.jsx'
 import { uiText } from './ui-language.mjs'
 import '@xterm/xterm/css/xterm.css'
@@ -31,11 +33,16 @@ function TerminalSelection({ terminal, sessionId, id }) {
 export function ManualTerminal({ bridge, sessionId, id, restart }) {
   const mount = useRef(null),
     paste = useRef(null),
+    restoreFocus = useRef(false),
     [status, setStatus] = useState({}),
     [retry, setRetry] = useState(0)
   useEffect(() => {
     const box = mount.current,
       watch = crypto.randomUUID()
+    const initial = document.activeElement
+    const tab = box.closest('[role="tabpanel"]')?.getAttribute('aria-labelledby')
+    const takeFocus = (tab && initial === document.getElementById(tab)) ||
+      (initial === document.body && (!retry || restoreFocus.current))
     const css = getComputedStyle(box)
     const terminal = new Terminal({
       fontFamily: 'Consolas, monospace',
@@ -49,7 +56,9 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
       },
     })
     const fit = new FitAddon()
+    const search = new SearchAddon()
     terminal.loadAddon(fit)
+    terminal.loadAddon(search)
     terminal.open(box)
     let alive = true,
       ready = false,
@@ -69,6 +78,7 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
     function accept(event) {
       if (event.type === 'terminal/resync' || (event.type === 'terminal/data' && event.from > offset)) {
         ready = false
+        restoreFocus.current = box.contains(document.activeElement)
         setStatus((s) => ({ ...s, recovering: true }))
         terminal.write('', () => {
           if (alive) setRetry((n) => n + 1)
@@ -143,7 +153,7 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
           acknowledge(painted)
           ended = snapshot.exited
           setStatus({
-            terminal, sessionId, id,
+            terminal, search, sessionId, id,
             pid: snapshot.pid,
             cwd: snapshot.cwd,
             exited: ended,
@@ -153,11 +163,8 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
           for (const event of buffer) accept(event)
           buffer = []
           resize()
-          if (
-            document.activeElement?.closest('.neo-tool-sidebar') ||
-            document.activeElement === document.body
-          )
-            terminal.focus()
+          // A late attach must not take focus from another tab or editor.
+          if (takeFocus && ready && !ended && document.activeElement === initial) terminal.focus()
         })
       })
       .catch(report)
@@ -174,17 +181,16 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
   }, [bridge, sessionId, id, retry])
   return (
     <div className="neo-manual-terminal">
-      {status.cwd && (
-        <div className="neo-terminal-bar">
+      {status.terminal && status.sessionId === sessionId && status.id === id && !status.recovering && (
+        <TerminalBar terminal={status.terminal} search={status.search}>
           <div className="neo-terminal-location" title={status.cwd}>
             本機終端機 · 實體工作區 · {status.cwd}
           </div>
-          {status.sessionId === sessionId && status.id === id && !status.recovering &&
-            <TerminalSelection terminal={status.terminal} sessionId={sessionId} id={id} />}
-          {!status.exited && !status.error && !status.recovering && (
+          <TerminalSelection terminal={status.terminal} sessionId={sessionId} id={id} />
+          {!status.exited && !status.error && (
             <GitCommands insert={(command) => paste.current?.(command)} />
           )}
-        </div>
+        </TerminalBar>
       )}
       <div className="neo-terminal-emulator" ref={mount} aria-label="互動式終端機" />
       {status.exited && (

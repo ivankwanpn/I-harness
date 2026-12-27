@@ -1,4 +1,10 @@
 {
+  "搜尋終端機": ["搜索终端", "Find in terminal"],
+  "往上搜尋": ["向上搜索", "Find above"],
+  "往下搜尋": ["向下搜索", "Find below"],
+  "無相符項目": ["无匹配项", "No match"],
+  "關閉搜尋": ["关闭搜索", "Close search"],
+  "回到底部": ["回到底部", "Jump to bottom"],
   "目標未能繼續": ["目标未能继续","Goal could not continue"],
   "已撤回本次完整存取權，但無法儲存撤回紀錄。重新開啟前請檢查儲存權限。": ["已撤回本次完全访问权限，但无法保存撤回记录。重新打开前请检查存储权限。","Full access is off, but the revocation could not be saved. Check storage permissions before reopening."],
   "無法核對代審結果。": ["无法核对代审结果。", "Couldn’t verify the delegated review result."],
