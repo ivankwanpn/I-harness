@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { useSettingsTarget } from './SettingsTarget.jsx'
+import { SettingsLeave, useSettingsLeave } from './SettingsLeave.jsx'
 import { DevicePrices } from './UsagePricing.jsx'
 import './settings-directory.css'
 import { BarChart3, Folder, Info, SlidersHorizontal, Network, Users } from 'lucide-react'
@@ -54,10 +55,14 @@ const scopeHints = {
   automations: '選擇工作區以查看及管理排程。新增排程時，在要接收任務的會話中操作。',
 }
 
-export function WorkbenchSettings({
+export function WorkbenchSettings({ leaveRef, ...props }) {
+  return <SettingsLeave leaveRef={leaveRef}><SettingsPage {...props} /></SettingsLeave>
+}
+
+function SettingsPage({
   bridge,
   section,
-  navigate,
+  navigate: go,
   info,
   nav,
   view,
@@ -68,6 +73,12 @@ export function WorkbenchSettings({
   showDiagnostics,
 }) {
   const [search, filter] = useState('')
+  const block = useSettingsLeave()
+  function navigate(next) {
+    if (next === section) return
+    const leave = () => go(next)
+    if (!block(leave)) leave()
+  }
   const sectionKey = ['mcp', 'language', 'market', 'web-search'].includes(section) ? 'extensions' : section
   const target = useSettingsTarget(bridge, info, nav)
   const folder = target.info.workspace

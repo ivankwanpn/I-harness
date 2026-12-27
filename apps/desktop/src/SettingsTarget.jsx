@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderOpen } from 'lucide-react'
 import { folderLabel } from './project-rows.mjs'
+import { useSettingsLeave } from './SettingsLeave.jsx'
 
 function targetBridge(bridge, token) {
   return {
@@ -17,6 +18,7 @@ function targetBridge(bridge, token) {
 }
 
 export function useSettingsTarget(bridge, info, nav) {
+  const block = useSettingsLeave()
   const [pick, set] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, issue] = useState('')
@@ -42,8 +44,12 @@ export function useSettingsTarget(bridge, info, nav) {
     () => (pick?.token ? targetBridge(bridge, pick.token) : bridge),
     [bridge, pick?.token],
   )
-  async function choose(id) {
-    if (busy) return
+  function choose(id) {
+    if (busy || (id !== null && id === chosen.sessionScope)) return
+    const leave = () => switchTarget(id)
+    if (!block?.(leave)) return leave()
+  }
+  async function switchTarget(id) {
     issue('')
     if (id === info.sessionScope || id === '') {
       release(selected.current)

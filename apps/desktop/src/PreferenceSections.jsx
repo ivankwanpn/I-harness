@@ -5,6 +5,7 @@ import { FollowUpSetting } from './FollowUpSetting.jsx'
 import { WorkModelPreference, useWorkModelChoices } from './WorkControls.jsx'
 import { RoleModelSettings } from './RoleModels.jsx'
 import { ReviewerSetting } from './ReviewerSetting.jsx'
+import { useSettingsChanges } from './SettingsLeave.jsx'
 
 export function Group({ title, action, children }) {
   return (
@@ -58,6 +59,7 @@ function SubagentCapacity({ bridge }) {
   const count = Number(value)
   const invalid = !!draft && (!/^\d+$/.test(value) || !Number.isSafeInteger(count) || count < 1)
   const changed = !!draft && count !== saved?.maxActiveSubagents
+  useSettingsChanges(changed || invalid, saving)
   const stale = !saving && changed && saved.revision !== draft.revision
   const canSave = changed && !stale && !invalid && !error && !saving
   function reset() {

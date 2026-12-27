@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Plus, CalendarClock, Bell, Clock3 } from 'lucide-react'
 import { WorkModelControl } from './WorkControls.jsx'
+import { useSettingsChanges } from './SettingsLeave.jsx'
 const statuses = { active: '啟用中', paused: '已暫停', finished: '已完成', deleted: '已刪除' }
 const delivery = {
   planned: '已排定',
@@ -32,6 +33,8 @@ export function AutomationSettings({ bridge, view, choice }) {
   const { rows, error: listError, loading } = list
   const unavailable = busy || loading || Boolean(listError)
   const intent = useRef(null)
+  const initialTime = useRef('')
+  useSettingsChanges(editing && Boolean(text.trim() || interval || at !== initialTime.current || kind !== 'reminder'), editing && busy)
   useEffect(() => {
     let live = true
     const off = bridge.onEvent((e) => {
@@ -138,7 +141,8 @@ export function AutomationSettings({ bridge, view, choice }) {
     confirm(null)
     write('')
     repeat('')
-    date(localTime(Date.now() + 10 * 60000))
+    initialTime.current = localTime(Date.now() + 10 * 60000)
+    date(initialTime.current)
     type('reminder')
     setRoutes([])
     reportModelError('')

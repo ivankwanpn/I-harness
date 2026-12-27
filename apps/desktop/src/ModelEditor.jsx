@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Check } from 'lucide-react'
+import { useSettingsChanges } from './SettingsLeave.jsx'
 
 const limits = [
   ['contextWindow', '上下文視窗'],
@@ -56,6 +57,9 @@ export function ModelEditor({ bridge, row, model, protocols, busy, change, close
       active = false
     }
   }, [bridge, row.id, row.revision, model.id])
+  const changed = draft ? changes(original, draft) : {}
+  const dirty = Object.keys(changed).length > 0
+  const saveModel = useSettingsChanges(dirty, busy)
   if (!draft)
     return (
       <div className="neo-model-pending">
@@ -65,7 +69,6 @@ export function ModelEditor({ bridge, row, model, protocols, busy, change, close
         </button>
       </div>
     )
-  const changed = changes(original, draft)
   const duplicate = draft.id.trim() !== model.id && row.models.some((m) => m.id === draft.id.trim())
   const invalid = limits.some(
     ([key]) =>
@@ -73,7 +76,7 @@ export function ModelEditor({ bridge, row, model, protocols, busy, change, close
       (!/^\d+$/.test(draft[key]) || !Number.isSafeInteger(+draft[key]) || +draft[key] < 1),
   )
   const errorText = duplicate ? '這條連線已有相同識別碼的模型。' : invalid ? 'Token 上限須為正整數。' : ''
-  const blocked = busy || !!errorText || !draft.id.trim() || !Object.keys(changed).length
+  const blocked = busy || !!errorText || !draft.id.trim() || !dirty
   const bind = (key) => ({
     value: draft[key],
     disabled: busy,
@@ -89,9 +92,11 @@ export function ModelEditor({ bridge, row, model, protocols, busy, change, close
     <form
       className="neo-pref-form neo-model-editor"
       aria-label={'編輯模型 ' + model.id}
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault()
-        if (!blocked && (await change('edit-model', { model: model.id, fields: changed }, row))) close()
+        if (!blocked) return saveModel(async () => {
+          if (await change('edit-model', { model: model.id, fields: changed }, row)) close()
+        })
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && !e.nativeEvent.isComposing && !busy) {

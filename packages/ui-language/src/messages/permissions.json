@@ -1,4 +1,10 @@
 {
+  "要捨棄尚未儲存的設定嗎？": ["要舍弃尚未保存的设置吗？", "Discard unsaved settings?"],
+  "繼續編輯": ["继续编辑", "Keep editing"],
+  "捨棄變更並離開": ["舍弃更改并离开", "Discard changes and leave"],
+  "儲存此項會捨棄同一連線的其他未儲存變更，要繼續嗎？": ["保存此项会舍弃同一连接的其他未保存更改。要继续吗？", "Saving this setting will discard other unsaved changes to this connection. Continue?"],
+  "捨棄其他變更並儲存": ["舍弃其他更改并保存", "Discard other changes and save"],
+  "正在儲存設定，請稍後再切換。": ["正在保存设置，请稍后再切换。", "Settings are being saved. Please try again in a moment."],
   "改檔或執行指令前先問我": ["修改文件或执行命令前先问我","Ask before edits or commands"],
   "由 AI 代審，必要時再問我": ["由 AI 代审，必要时再问我","Let AI review and ask me when needed"],
   "可直接改檔、連網及執行指令": ["可直接修改文件、联网和执行命令","Allow edits, network access and commands"],

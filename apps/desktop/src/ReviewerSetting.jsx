@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react'
 import { WorkModelControl } from './WorkControls.jsx'
+import { useSettingsChanges } from './SettingsLeave.jsx'
+const differs = (a, b) => a?.model !== b?.model || (a?.profile ?? null) !== (b?.profile ?? null) ||
+  (a?.reasoningEffort ?? null) !== (b?.reasoningEffort ?? null)
 export function ReviewerSetting({ bridge, directory }) {
   const { routes } = directory
   const dirty = React.useRef(false)
@@ -10,6 +13,7 @@ export function ReviewerSetting({ bridge, directory }) {
     [busy, work] = useState(false),
     [error, issue] = useState(''),
     [r, refresh] = useState(0)
+  useSettingsChanges(differs(pick, pref?.reviewer?.selection), busy)
   useEffect(() => {
     let alive = true
     const read = ++generation.current
@@ -84,7 +88,7 @@ export function ReviewerSetting({ bridge, directory }) {
               routes={routes}
               current={pick && { ...current, ...pick }}
               select={(value) => {
-                dirty.current = true
+                dirty.current = differs(value, pref?.reviewer?.selection)
                 select(value)
               }}
               error={error || directory.error}

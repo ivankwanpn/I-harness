@@ -3,6 +3,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bridgeErrorCode } from './bridge-errors.mjs'
 import { CatalogPicker } from './CatalogPicker.jsx'
 import { ModelEditor } from './ModelEditor.jsx'
+import { useSettingsChanges, useSettingsLeave } from './SettingsLeave.jsx'
 import {
   Cable,
   Copy,
@@ -30,15 +31,19 @@ const labels = {
 function ModelList({ bridge, row, busy, change, editing, edit }) {
   const [expanded, expand] = useState(false)
   const [draft, update] = useState('')
+  const saveModels = useSettingsChanges(Boolean(draft.trim()))
+  const setDefault = useSettingsChanges(false, busy)
   const locked = busy || editing !== null
-  async function add(e) {
+  function add(e) {
     e.preventDefault()
     if (locked) return
-    const models = readModels(draft)
-    if (models.length && (await change('models', { models }, row))) {
-      update('')
-      expand(false)
-    }
+    return saveModels(async () => {
+      const models = readModels(draft)
+      if (models.length && (await change('models', { models }, row))) {
+        update('')
+        expand(false)
+      }
+    })
   }
   return (
     <>
@@ -128,7 +133,7 @@ function ModelList({ bridge, row, busy, change, editing, edit }) {
                     <button
                       type="button"
                       disabled={locked}
-                      onClick={() => change('default', { model: m.id }, row)}
+                      onClick={() => setDefault(() => change('default', { model: m.id }, row))}
                     >
                       設為預設
                     </button>
@@ -227,20 +232,36 @@ function ProviderDetails({ row, busy, change, bridge }) {
   const [removing, askRemove] = useState(false)
   const locked = busy || editing !== null
   const input = useRef(null)
+  const [keyPending, markKey] = useState(false)
+  const block = useSettingsLeave()
+  const saveKey = useSettingsChanges(keyPending)
+  const saveName = useSettingsChanges(name.trim() !== row.name.trim())
+  function toggleKey() {
+    const toggle = () => {
+      markKey(false)
+      show(!manage)
+    }
+    if (!keyPending || !block?.(toggle)) toggle()
+  }
   const canEnterKey = !row.readOnlyReason && !row.credentialIssue && row.credentialWritable !== false
-  async function store(e) {
+  function store(e) {
     e.preventDefault()
-    if (locked) return
+    if (!locked) return saveKey(storeKey)
+  }
+  async function storeKey() {
     const field = input.current
     const value = field.value
     if (!value.trim()) return
     field.value = ''
+    markKey(false)
     if (await change('credential', { value }, row)) show(false)
   }
-  async function label(e) {
+  function label(e) {
     e.preventDefault()
     if (locked) return
-    if (await change('rename', { name: name.trim() }, row)) edit(false)
+    return saveName(async () => {
+      if (await change('rename', { name: name.trim() }, row)) edit(false)
+    })
   }
   return (
     <div className="neo-provider-settings">
@@ -260,7 +281,7 @@ function ProviderDetails({ row, busy, change, bridge }) {
             </button>
           )}
           {canEnterKey && row.credential && (
-            <button type="button" disabled={locked} onClick={() => show((v) => !v)} aria-expanded={manage}>
+            <button type="button" disabled={locked} onClick={toggleKey} aria-expanded={manage}>
               <KeyRound size={14} />
               管理金鑰
             </button>
@@ -329,6 +350,7 @@ function ProviderDetails({ row, busy, change, bridge }) {
               disabled={locked}
               maxLength={16384}
               autoComplete="new-password"
+              onInput={event => markKey(!event.currentTarget.validity.valueMissing)}
               required
               placeholder={row.credential ? '輸入新金鑰以取代原設定' : '輸入這條連線的金鑰'}
             />
@@ -349,6 +371,7 @@ function ProviderCreate({ data, busy, create, cancel }) {
     [url, endpoint] = useState(''),
     [models, editModels] = useState('')
   const needEndpoint = !['gemini', 'bedrock'].includes(protocol)
+  useSettingsChanges(Boolean(id || name.trim() || url.trim() || models.trim() || protocol !== 'openai-completions'))
   return (
     <form
       className="neo-pref-card neo-pref-form"
@@ -438,6 +461,8 @@ export function ConnectionsSettings({ bridge, navigate }) {
   const [error, issue] = useState(''),
     [rev, refresh] = useState(0)
   const generation = useRef(0)
+  const block = useSettingsLeave()
+  useSettingsChanges(false, busy)
   useEffect(() => {
     const serial = ++generation.current
     const off = bridge.onEvent((e) => {
@@ -483,8 +508,11 @@ export function ConnectionsSettings({ bridge, navigate }) {
   const configured = rows.filter((r) => r.configured || r.credential)
   const available = rows.filter((r) => !r.configured && !r.credential)
   function open(id) {
-    issue('')
-    pick(selected === id ? null : id)
+    const switchRow = () => {
+      issue('')
+      pick(selected === id ? null : id)
+    }
+    if (!block?.(switchRow)) switchRow()
   }
   function entry(row) {
     const expanded = selected === row.id

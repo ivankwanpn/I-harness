@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { ListPlus, RefreshCw, Search } from 'lucide-react'
+import { useSettingsChanges } from './SettingsLeave.jsx'
 
 export function CatalogPicker({ bridge, row, change, busy }) {
   const active = useRef(0)
@@ -8,6 +9,7 @@ export function CatalogPicker({ bridge, row, change, busy }) {
     [pending, loading] = useState(false)
   const [query, search] = useState(''),
     [selected, pick] = useState(new Set())
+  const saveModels = useSettingsChanges(Boolean(items && selected.size))
   useEffect(
     () => () => {
       active.current++
@@ -128,10 +130,10 @@ export function CatalogPicker({ bridge, row, change, busy }) {
                 type="button"
                 disabled={!selected.size || busy}
                 className="neo-pref-primary"
-                onClick={async () => {
+                onClick={() => saveModels(async () => {
                   if (await change('catalog', { version: items.version, models: [...selected] }, row))
                     set(undefined)
-                }}
+                })}
               >
                 加入所選模型
               </button>

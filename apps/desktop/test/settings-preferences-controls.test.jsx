@@ -428,6 +428,258 @@ const webDefaults = {
   revision:0, searchProvider:'off', fetchProvider:'off', count:10, maxUses:5,
   searchBilling:'auto',fetchBilling:'auto',hasEnvKey:false,accounts:[{id:'ds',name:'DeepSeek'}],
 }
+
+const attemptLeave = async (ref, action = vi.fn()) => {
+  let blocked
+  await act(async () => { blocked = ref.current(action) })
+  return blocked
+}
+
+it('keeps the edited settings on Escape and runs only the original confirmed navigation once', async () => {
+  const leaveRef = React.createRef()
+  const moved = vi.fn()
+  const navigate = next => {
+    const commit = () => moved(next)
+    if (!leaveRef.current(commit)) commit()
+  }
+  const bridge = bridgeFor({
+    'extensions/list': () => ({ entries: [] }),
+    'settings/web-search': () => webDefaults,
+  })
+  await render(<WorkbenchSettings section="web-search" info={info} bridge={bridge} navigate={navigate} leaveRef={leaveRef} />)
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await change(named('搜尋服務'), 'deepseek')
+  await click('網頁搜尋')
+  expect(find('dialog')).toBeNull()
+  await click('關於 I-Harness')
+  expect(document.activeElement).toBe(button('繼續編輯'))
+  await key(find('dialog'), 'Escape', true)
+  expect(find('dialog')).toBeTruthy()
+  await key(find('dialog'), 'Escape')
+  expect(find('dialog')).toBeNull()
+  expect(moved).not.toHaveBeenCalled()
+  expect(named('搜尋服務').value).toBe('deepseek')
+  await change(named('搜尋服務'), 'off')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await change(named('搜尋服務'), 'deepseek')
+  await click('關於 I-Harness')
+  const another = vi.fn()
+  expect(await attemptLeave(leaveRef, another)).toBe(true)
+  await click('捨棄變更並離開')
+  expect(moved.mock.calls).toEqual([['about']])
+  expect(another).not.toHaveBeenCalled()
+  expect(find('dialog')).toBeNull()
+  await render(null)
+  expect(leaveRef.current).toBeNull()
+})
+
+it('blocks leaving during a save, keeps a failed edit and requires a fresh navigation after success', async () => {
+  const leaveRef = React.createRef()
+  const pending = Promise.withResolvers()
+  const save = vi.fn().mockImplementationOnce(() => pending.promise)
+    .mockImplementationOnce(next => ({ ...webDefaults, ...next, revision: 1 }))
+  const bridge = bridgeFor({
+    'extensions/list': () => ({ entries: [] }),
+    'settings/web-search': () => webDefaults,
+    'settings/save-web-search': save,
+  })
+  await render(<WorkbenchSettings section="web-search" info={info} bridge={bridge} leaveRef={leaveRef} />)
+  await change(named('搜尋服務'), 'deepseek')
+  await click('儲存搜尋設定')
+  const go = vi.fn()
+  expect(await attemptLeave(leaveRef, go)).toBe(true)
+  expect(find('dialog')).toBeNull()
+  expect(find('.neo-settings-saving')).toBeTruthy()
+  await act(async () => pending.reject(Error('write failed')))
+  expect(find('.neo-settings-saving')).toBeNull()
+  expect(await attemptLeave(leaveRef, go)).toBe(true)
+  await click('繼續編輯')
+  await click('儲存搜尋設定')
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(go).not.toHaveBeenCalled()
+  expect(await attemptLeave(leaveRef, go)).toBe(false)
+})
+
+it('guards an edited schedule including a workspace switch but ignores its suggested date', async () => {
+  const leaveRef = React.createRef()
+  const choose = vi.fn(() => ({ opened: false }))
+  const bridge = bridgeFor({ 'automations/list': () => [], 'settings/choose-folder': choose })
+  const nav = { state: { folders: [{ id: 'other', path: '/elsewhere' }] } }
+  await render(<WorkbenchSettings section="automations" bridge={bridge} nav={nav} info={info} view={view} leaveRef={leaveRef} />)
+  await click('新增排程')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await change(find('form textarea'), 'keep the schedule')
+  await change(named('切換工作區'), 'other')
+  expect(choose).not.toHaveBeenCalled()
+  await click('繼續編輯')
+  expect(find('form textarea').value).toBe('keep the schedule')
+  await change(named('切換工作區'), 'other')
+  await click('捨棄變更並離開')
+  expect(choose.mock.calls).toEqual([[{ folderId: 'other' }]])
+  expect(find('form textarea').value).toBe('keep the schedule')
+  await change(find('form textarea'), '')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+})
+
+it('guards connection and model drafts, including an unsubmitted key without sharing the key', async () => {
+  const leaveRef = React.createRef()
+  const rows = ['one', 'two'].map(id => ({
+    id, name: id, protocol: 'openai-completions', revision: id, configured: true, renameWritable: true,
+    credential: false, credentialWritable: true, models: [{ id: 'tiny', name: 'Tiny' }],
+  }))
+  const bridge = bridgeFor({
+    'settings/providers': () => ({ rows, protocols: ['openai-completions', 'openai-responses'] }),
+    'settings/model': () => ({ fields: { id: 'tiny', name: 'Tiny' } }),
+    'settings/discover-models': () => ({ version: 'v', models: [{ id: 'extra', name: 'Extra' }] }),
+  })
+  await render(<WorkbenchSettings section="providers" bridge={bridge} info={info} leaveRef={leaveRef} />)
+  const openRow = index => act(async () => document.querySelectorAll('.neo-provider-summary')[index].click())
+  await openRow(0)
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await click('取得模型清單')
+  await change(named('篩選可用模型'), 'extra')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  const option = find('.neo-catalog input[type=checkbox]')
+  await act(async () => option.click())
+  expect(await attemptLeave(leaveRef)).toBe(true)
+  await click('繼續編輯')
+  await act(async () => option.click())
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await click('新增模型')
+  await change(find('textarea'), 'extra')
+  await openRow(1)
+  await click('繼續編輯')
+  expect(find('textarea').value).toBe('extra')
+  await change(find('textarea'), '')
+  await click('編輯模型 tiny')
+  const name = find('.neo-model-editor input[name=name]')
+  await change(name, 'A different name')
+  expect(await attemptLeave(leaveRef)).toBe(true)
+  await click('繼續編輯')
+  await change(name, 'Tiny')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await openRow(1)
+  const field = find('input[type=password]')
+  const secret = 'synthetic-unsubmitted-value'
+  await change(field, secret)
+  const value = Object.getOwnPropertyDescriptor(field, 'value')
+  Object.defineProperty(field, 'value', { configurable: true, get() { throw Error('Navigation inspected a key') } })
+  try {
+    await click('新增 API 連線')
+  } finally {
+    if (value) Object.defineProperty(field, 'value', value)
+    else delete field.value
+  }
+  expect(find('dialog').textContent).not.toContain(secret)
+  expect(JSON.stringify(localStorage)).not.toContain(secret)
+  await click('繼續編輯')
+  expect(find('input[type=password]')).toBe(field)
+  await change(field, '')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await click('新增 API 連線')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await change(find('.neo-pref-form input'), 'my-project')
+  const leave = vi.fn()
+  expect(await attemptLeave(leaveRef, leave)).toBe(true)
+  await click('捨棄變更並離開')
+  expect(leave).toHaveBeenCalledOnce()
+})
+async function editProviderWithSibling() {
+  const leaveRef = React.createRef()
+  const row = {
+    id: 'one', name: 'Original', revision: 'r1', protocol: 'openai-completions',
+    credentialWritable: true, renameWritable: true, configured: true, models: [{ id: 'tiny', name: 'Tiny' }],
+  }
+  const save = vi.fn(async patch => ({ rows: [{
+    ...row, name: patch.name ?? row.name, revision: 'r2', credential: patch.action === 'credential',
+  }] }))
+  const bridge = bridgeFor({
+    'settings/providers': () => ({ rows: [row] }),
+    'settings/change-provider': save,
+    'settings/model': () => ({ fields: { id: 'tiny', name: 'Tiny' } }),
+    'settings/discover-models': () => ({ version: 'v', models: [{ id: 'other', name: 'Other' }] }),
+  })
+  await render(<WorkbenchSettings section="providers" bridge={bridge} info={info} leaveRef={leaveRef} />)
+  await act(async () => find('.neo-provider-summary').click())
+  await click('重新命名')
+  const name = button('儲存名稱').form.querySelector('input')
+  await change(name, 'Renamed')
+  return { leaveRef, save, name }
+}
+
+it('checks sibling changes before saving a provider revision and retains both drafts after failure', async () => {
+  const { leaveRef, save, name } = await editProviderWithSibling()
+  await click('新增模型')
+  await change(find('textarea'), 'new-model')
+  await click('儲存名稱')
+  expect(save).not.toHaveBeenCalled()
+  await key(find('dialog'), 'Escape')
+  expect(save).not.toHaveBeenCalled()
+  expect(find('textarea').value).toBe('new-model')
+  expect(name.value).toBe('Renamed')
+  save.mockRejectedValueOnce(Error('write failed'))
+  await click('儲存名稱')
+  await click('捨棄其他變更並儲存')
+  expect(save.mock.calls).toEqual([[{ action: 'rename', id: 'one', revision: 'r1', name: 'Renamed' }]])
+  expect(find('textarea').value).toBe('new-model')
+  expect(name.value).toBe('Renamed')
+  await click('儲存名稱')
+  await click('捨棄其他變更並儲存')
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(find('.neo-provider-summary strong').textContent).toBe('Renamed')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+})
+
+it('defers key submission without clearing or staging the key while another edit is pending', async () => {
+  const { leaveRef, save, name } = await editProviderWithSibling()
+  const field = find('input[type=password]')
+  await change(field, 'temporary-test-value')
+  await click('儲存金鑰')
+  expect(save).not.toHaveBeenCalled()
+  expect(field.validity.valueMissing).toBe(false)
+  expect(find('dialog').textContent).not.toContain('temporary-test-value')
+  await click('繼續編輯')
+  expect(save).not.toHaveBeenCalled()
+  expect(field.validity.valueMissing).toBe(false)
+  await change(name, 'Original')
+  await click('儲存金鑰')
+  expect(save).toHaveBeenCalledOnce()
+  expect(find('dialog')).toBeNull()
+  expect(await attemptLeave(leaveRef)).toBe(false)
+})
+
+it.each([
+  ['models', '加入模型'],
+  ['edit-model', '儲存模型'],
+  ['catalog', '加入所選模型'],
+  ['default', '設為預設'],
+  ['credential', '儲存金鑰'],
+])('requires explicit confirmation before %s can discard a pending rename', async (action, submit) => {
+  const { leaveRef, save, name } = await editProviderWithSibling()
+  if (action === 'models') {
+    await click('新增模型')
+    await change(find('textarea'), 'new-model')
+  } else if (action === 'edit-model') {
+    await click('編輯模型 tiny')
+    await change(find('.neo-model-editor input[name=name]'), 'New model name')
+  } else if (action === 'catalog') {
+    await click('取得模型清單')
+    await click('全選符合項目')
+  } else if (action === 'credential') {
+    await change(find('input[type=password]'), 'synthetic')
+  }
+  await click(submit)
+  expect(save).not.toHaveBeenCalled()
+  await click('繼續編輯')
+  expect(name.value).toBe('Renamed')
+  expect(save).not.toHaveBeenCalled()
+  await click(submit)
+  await click('捨棄其他變更並儲存')
+  expect(save).toHaveBeenCalledOnce()
+  expect(save.mock.calls[0][0]).toMatchObject({ id: 'one', revision: 'r1', action })
+  expect(await attemptLeave(leaveRef)).toBe(false)
+})
+
 it('keeps search and fetch choices separate and sends only billing references', async () => {
   let state = webDefaults
   const save = vi.fn((next) => {
@@ -719,14 +971,14 @@ it('uses the active approval policy for the workspace, other project folders and
 const choice = { profile: 'first', model: 'example' }
 const replacement = { ...choice, profile: 'second' }
 
-async function openAgentPreferences(handlers) {
+async function openAgentPreferences(handlers, leaveRef) {
   const bridge = bridgeFor({
     'settings/question-wait': () => ({ revision: 1, idleMinutes: 5 }),
     'settings/subagent-capacity': () => ({ revision: 0, maxActiveSubagents: 8 }),
     'settings/role-models': () => ({ revision: 2, shared: null, byRole: {} }),
     ...handlers,
   })
-  await render(<WorkbenchSettings section="agents" info={info} bridge={bridge} />)
+  await render(<WorkbenchSettings section="agents" info={info} bridge={bridge} leaveRef={leaveRef} />)
   return bridge
 }
 
@@ -736,6 +988,19 @@ const agentDefaults = {
   models: () => ({ choices: [] }),
   'settings/reviewer': () => ({ revision: 0, reviewer: null }),
 }
+
+it('keeps a pending subagent limit but lets restored values leave without confirmation', async () => {
+  const leaveRef = React.createRef()
+  await openAgentPreferences(agentDefaults, leaveRef)
+  const field = named(capacityLabel)
+  expect(await attemptLeave(leaveRef)).toBe(false)
+  await change(field, '12')
+  expect(await attemptLeave(leaveRef)).toBe(true)
+  await click('繼續編輯')
+  expect(field.value).toBe('12')
+  await change(field, '8')
+  expect(await attemptLeave(leaveRef)).toBe(false)
+})
 
 it('offers one shared subagent limit and only saves a changed positive safe integer', async () => {
   const pending = Promise.withResolvers()
@@ -884,6 +1149,21 @@ it('keeps the review model after role preferences with its own selection and rev
   expect(button('儲存代審模型').disabled).toBe(true)
   expect(button('取消代審模型')).toBeUndefined()
   expect(roleModel()).toBe('role-model')
+})
+
+it('does not prompt for a reviewer selection restored to its original route', async () => {
+  const leaveRef = React.createRef()
+  await openAgentPreferences({
+    'settings/reviewer': () => ({ revision: 4, reviewer: { selection: choice } }),
+    models: () => ({ choices: [choice, replacement], preferred: choice }),
+  }, leaveRef)
+  await click('工作模型 · example')
+  await click('example · second')
+  expect(await attemptLeave(leaveRef)).toBe(true)
+  await click('繼續編輯')
+  await click('工作模型 · example')
+  await click('example · first')
+  expect(await attemptLeave(leaveRef)).toBe(false)
 })
 
 it('keeps an unsaved reviewer across model refreshes without falling back to another profile', async () => {

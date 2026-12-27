@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Globe, RefreshCw, Search } from 'lucide-react'
 import { ui } from './ui-language.mjs'
+import { useSettingsChanges } from './SettingsLeave.jsx'
 
 const fields = ['searchProvider', 'fetchProvider', 'count', 'maxUses', 'searchBilling', 'fetchBilling']
 const changed = (draft) => draft && fields.some((name) => draft[name] !== draft.saved[name])
@@ -138,6 +139,8 @@ export function WebSearchSettings({ bridge, showTools, showProviders }) {
       work(false)
     }
   }
+  const dirty = Boolean(changed(draft))
+  useSettingsChanges(dirty, busy)
   if (!draft)
     return error ? (
       <div role="alert">
@@ -149,7 +152,6 @@ export function WebSearchSettings({ bridge, showTools, showProviders }) {
     ) : (
       <p role="status">正在讀取搜尋設定…</p>
     )
-  const dirty = changed(draft)
 
   const disabled = busy || draft.stale
   const { searchProvider: search, fetchProvider: page } = draft
