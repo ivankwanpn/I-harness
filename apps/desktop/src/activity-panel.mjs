@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { runningCommand } from './command-activity.mjs'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { backgroundWork } from './agent-list.mjs'
 import { isTeammateNotice } from './team-results.mjs'
 import { belongsToLatestTurn, useTodoSnapshot } from './SessionTodos.jsx'
 
@@ -33,7 +33,7 @@ export function usePanelDismiss(panel, trigger, close, enabled) {
 
 // Width governs automatic visibility and dismissal only. Both panels
 // float over the thread at every width.
-export function useProgressDisplay(bridge, view, scope, blocked) {
+export function useProgressDisplay(bridge, view, scope, blocked, agents, commands) {
   const thread = useRef(null)
   const trigger = useRef(null)
   const [docked, dock] = useState(false)
@@ -63,9 +63,11 @@ export function useProgressDisplay(bridge, view, scope, blocked) {
   const tasks = view && list?.items.length && belongsToLatestTurn(list, view) ? list.items : []
   const done = tasks.filter((t) => t.status === 'completed').length
   const total = tasks.length
-  const shellCount = view?.localCommands?.filter(runningCommand).length ?? 0
-  const running = shellCount > 0 || Boolean(view?.live && total > done) || view?.jobs?.some((job) =>
-    job.owned && ['accepted', 'preparing', 'running', 'output', 'draining'].includes(job.status))
+  const work = useMemo(() => backgroundWork(view, agents, commands),
+    [view?.birth, view?.jobs, view?.localCommands, agents, commands])
+  // An independent agent changes the indicator, not the user's choice
+  // to keep the progress overlay closed while reading.
+  const automatic = work.shellCount > 0 || work.hasOwnedJob || Boolean(view?.live && total > done)
   // Keep an already visible wide panel available for review. Reopening
   // history alone never opens it. A new human turn starts a fresh auto view.
   const [shown, remember] = useState(null)
@@ -73,12 +75,12 @@ export function useProgressDisplay(bridge, view, scope, blocked) {
   const retain = docked && current && shown === scope &&
     (!view.live || total > 0 || isTeammateNotice(notice))
   useEffect(() => {
-    if (docked && running && !blocked) remember(scope)
+    if (docked && automatic && !blocked) remember(scope)
     else if (!retain) remember(null)
-  }, [scope, running, docked, blocked, retain])
-  const opened = intent?.scope === scope ? intent.open : retain || (docked && Boolean(running))
+  }, [scope, automatic, docked, blocked, retain])
+  const opened = intent?.scope === scope ? intent.open : retain || (docked && Boolean(automatic))
   return {
-    thread, trigger, snapshot, done, total, docked, close, running, shellCount,
+    thread, trigger, snapshot, done, total, docked, close, ...work, running: Boolean(automatic || work.agentCount),
     visible: !blocked && opened,
     toggle: () => choose({ scope, open: blocked || !opened }),
   }

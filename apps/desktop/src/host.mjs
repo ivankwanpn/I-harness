@@ -2301,6 +2301,8 @@ async function hostForWorkspace(
           : undefined,
         actor.log.records()[0].digest,
       )
+      if (fact.type === 'turn/start' && displayed.startedAt !== undefined)
+        actor.live.startedAt = displayed.startedAt
       if (isGoalV3RoundInput(fact.inputId))
         attachGoalOutcome(displayed, actor.session.input(fact.inputId), actor.entryAt)
       if (fact.type === 'input/cancelled' && fact.inputId.startsWith('teammate:'))
@@ -2410,6 +2412,8 @@ async function hostForWorkspace(
           start: notice.start,
           step: notice.step,
           text: '',
+          ...(actor.live?.inputId === notice.inputId && actor.live.start === notice.start &&
+            actor.live.startedAt !== undefined && { startedAt: actor.live.startedAt }),
           ...(actor.live?.start === notice.start &&
             actor.live.changeRevision && { changeRevision: actor.live.changeRevision }),
           selection: choiceOf(actor.session.input(notice.inputId)?.binding),
@@ -3445,6 +3449,11 @@ async function hostForWorkspace(
     // A reading bookmark points back to this exact committed event. It is
     // only used by the desktop when explicitly opening an older passage.
     const historyEntry = lookup?.(record.revision)
+    if (record.fact.type === 'turn/start' && historyEntry?.record?.revision === record.revision &&
+        historyEntry.record.fact.type === 'turn/start' && historyEntry.record.fact.inputId === record.fact.inputId) {
+      const startedAt = Date.parse(historyEntry.at)
+      if (Number.isFinite(startedAt) && startedAt >= 0) row.startedAt = startedAt
+    }
     if (historyEntry?.anchor && historyEntry.record?.revision === record.revision)
       row.historyAnchor = historyEntry.anchor
     if (snapshot) attachRetiredReport(row, reportsBySnapshot.get(snapshot))

@@ -88,7 +88,10 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       expect(await host.request('list')).toEqual([])
       await req('submit', { inputId: 'main', text: 'original task' })
       await entered.promise
-      const liveTurn = (await wait('turn/start', 'main')).record.revision
+      const started = (await wait('turn/start', 'main')).record
+      const liveTurn = started.revision
+      expect(started.startedAt).toEqual(expect.any(Number))
+      expect(started.startedAt).not.toBe(liveTurn)
       await expect(
         req('steer', { steerId: 'late', text: 'old correction', ifStartedAt: liveTurn - 1 }),
       ).rejects.toMatchObject({ code: 'STEER_TARGET_CLOSED' })
@@ -110,6 +113,7 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       const snap = await req('open', { draft: { steerId: 's', text: 'new requirement' } })
       expect(snap.draftReceipt).toEqual({ steerId: 's', matched: true })
       expect(snap.live.inputId).toBe('main')
+      expect(snap.live.startedAt).toBe(started.startedAt)
       expect(snap.asides.at(-1)).toMatchObject({ status: 'completed', answer: 'separate snapshot answer' })
       await host.request('open',{sessionId:'elsewhere'})
       deliver.resolve()
@@ -142,6 +146,9 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       await expect(
         reopened.request('steer', { sessionId: sid, steerId: 'new', text: 'idle stays idle' }),
       ).rejects.toMatchObject({ code: 'STEER_TARGET_CLOSED' })
+      const history = await reopened.request('open', { sessionId: sid })
+      expect(history.live).toBeNull()
+      expect(history.events.find(r => r.revision === liveTurn).startedAt).toBe(started.startedAt)
       expect(transportCalls).toBe(4)
     } finally {
       deliver.resolve()

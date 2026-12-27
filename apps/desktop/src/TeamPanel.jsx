@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Users, X } from 'lucide-react'
 import { AgentRows } from './AgentLine.jsx'
 import { agentTab } from './agent-tab.mjs'
-import { listedAgents } from './agent-list.mjs'
+import { activeAgents, activityCount, listedAgents } from './agent-list.mjs'
 import { isTeammateNotice } from './team-results.mjs'
 import { uiText, useLanguage } from './ui-language.mjs'
 import { TeamBoardControl } from './TeamBoardControl.jsx'
@@ -90,11 +90,12 @@ function AssignmentGroup({ view, data, agents, openAgent }) {
     ({ fact }) => (fact.type === 'input/admitted' && fact.inputId === 'team-report:' + team.id) ||
       (fact.type === 'steer/admitted' && fact.steerId === 'team-report:' + team.id)))
   const held = data.teams.some((team) => view.heldReports?.includes(team.id))
+  const active = activeAgents(tasks)
   return (
     <section className="neo-team-run">
       <div className="neo-team-kicker">
         <strong>{data.teams.some((t) => t.fromChat) ? '主代理分工' : '團隊紀錄'}</strong>
-        <span>{uiText('已完成 {count} / {total} 項任務', {
+        <span>{active > 0 && activityCount(active, tasks.length) + ' · '}{uiText('已完成 {count} / {total} 項任務', {
           count: tasks.filter((row) => row.status === 'completed').length, total: tasks.length,
         })}</span>
       </div>
@@ -129,7 +130,7 @@ export function TeamPanel({ bridge, view, close, trigger, data, agents, openAgen
       <section>
         <div className="neo-team-kicker">
           <strong>子代理</strong>
-          <span>{data ? members.length : '…'}</span>
+          <span>{data ? activityCount(activeAgents(members), members.length) : '…'}</span>
         </div>
         {members.length ? <AgentRows agents={members} openAgent={openAgent} label={uiText('子代理')} />
           : data && !data.error && <p className="neo-activity-empty neo-team-empty">{uiText('目前沒有子代理')}</p>}

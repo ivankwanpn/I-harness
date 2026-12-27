@@ -10,13 +10,13 @@ const view = { sessionId: 'dedicated', birth: 'a'.repeat(64), headRevision: 2, w
 const first = { sessionId: view.sessionId, revision: 3, turn: view.live,
   items: [{ id: 'a', status: 'completed', content: 'first' }, { id: 'b', status: 'in_progress', content: 'second' }] }
 function Chat({ current, blocked }) {
-  const progress = useProgressDisplay(bridge, current, JSON.stringify([current.sessionId, current.birth]), blocked)
+  const progress = useProgressDisplay(bridge, current, JSON.stringify([current.sessionId, current.birth]), blocked, current.agents)
   const panel = useRef(null)
   usePanelDismiss(panel, progress.trigger, progress.close, progress.visible && !progress.docked)
   return (
     <div ref={progress.thread}>
       <button id="toggle" ref={progress.trigger} onClick={progress.toggle} aria-expanded={progress.visible}
-        data-running={Boolean(progress.running)}>
+        data-running={Boolean(progress.running)} data-agents={progress.agentCount}>
         {progress.done}/{progress.total}
       </button>
       <aside hidden={!progress.visible} ref={panel}><button id="row">live</button></aside>
@@ -146,6 +146,19 @@ it('does not inherit a wide auto-open or current counts from an earlier plan on 
   }))
   expect(element('toggle').textContent).toBe('1/2')
   expect(open()).toBe(false)
+})
+
+it('signals a remaining agent without opening an overlay or requesting another roster', async () => {
+  const idle = { ...view, live: null, agents: [{ member: { status: 'running' } }] }
+  await render(idle)
+  await adjust(1400)
+  expect(open()).toBe(false)
+  expect(element('toggle').dataset.running).toBe('true')
+  expect(element('toggle').dataset.agents).toBe('1')
+  await render({ ...idle, agents: [{ member: { status: 'idle' } }] })
+  expect(open()).toBe(false)
+  expect(element('toggle').dataset.running).toBe('false')
+  expect(bridge.request.mock.calls).toEqual([['todos', { sessionId: view.sessionId, birth: view.birth }]])
 })
 
 it('keeps a visible plan through a Team report without attributing that work to the next input', async () => {

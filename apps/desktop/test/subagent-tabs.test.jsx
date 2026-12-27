@@ -462,6 +462,28 @@ it('keeps long activity lists in separate scroll regions without paging complete
   expect(find('.neo-todo-pages')).toBeNull()
 })
 
+it('counts active agents consistently and lists a delegated job only once', async () => {
+  const current = { ...view, live: null, jobs: [
+    { id: 'assigned', owned: true, title: 'Assigned job', status: 'running' },
+    { id: 'retained', owned: false, title: 'No owner', status: 'running' },
+    { id: 'other', owned: true, title: 'Background check', status: 'draining' },
+  ] }
+  const roster = { ...data, members: [{ ...members[0], status: 'running' }, members[1]],
+    teams: [{ ...team, phase: 'active', running: true,
+      tasks: [{ ...team.tasks[0], status: 'claimed', jobId: 'assigned' }] }] }
+  const agents = listedAgents(current, roster)
+  await render(<>
+    <SessionProgress visible bridge={bridge} view={current} agents={agents} progress={{ snapshot: {} }} />
+    <TeamPanel data={roster} bridge={bridge} view={current} agents={agents} close={() => {}} />
+  </>)
+  expect(find('.neo-progress-agents .neo-team-kicker span').textContent).toBe('進行中 2 / 3')
+  expect(find('.neo-progress-jobs .neo-team-kicker span').textContent).toBe('進行中 1 / 2')
+  expect(find('.neo-progress-jobs').textContent).not.toContain('Assigned job')
+  expect(find('.neo-team-float .neo-team-kicker span').textContent).toBe('進行中 1 / 2')
+  expect(find('.neo-team-run .neo-team-kicker').textContent).toContain('進行中 1 / 1')
+  expect(bridge.request.mock.calls.map(([name]) => name)).toEqual(['team-board/read'])
+})
+
 it('keeps the empty subagent section between a paged plan and a job', async () => {
   const items = Array.from({length: 7}, (_, i) => ({ id: 'todo-' + i, status: 'completed', content: 'step ' + i }))
   const progress = { snapshot: { list: { sessionId, items, turn } } }

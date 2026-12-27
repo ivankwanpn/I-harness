@@ -21,6 +21,41 @@ export const phaseText = {
   'verify-drain': '正在核對測試輸出與結束狀態',
 }
 
+const toolWait = new Map([
+  ['wait_agent', '等候子代理回報'],
+  ['run_command', '等候命令結果'],
+  ['run_local_command', '等候命令結果'],
+  ['verify_tests', '等候測試結果'],
+  ['run_workspace_check', '等候檢查結果'],
+  ['run_confined_snapshot_check', '等候檢查結果'],
+  ['verify_types', '等候型別檢查結果'],
+  ['run_code', '等候程式執行結果'],
+])
+
+// A committed request proves only which results are outstanding. Never
+// infer an inner command from a program, an argument preview or a prior turn.
+export function turnPhase(view) {
+  const live = view?.live
+  if (!live || view.unconfirmed || view.approval || view.question) return ''
+  if (view.gap) return uiText('正在讀取會話…')
+  const fallback = uiText(phaseText[live.phase] ?? phaseText.requesting)
+  if (live.phase !== 'tool' || !Number.isSafeInteger(live.step)) return fallback
+  const results = []
+  for (let i = (view.records?.length ?? 0) - 1; i >= 0; i--) {
+    const { fact, revision } = view.records[i]
+    if (revision <= live.step) break
+    if (fact.inputId !== live.inputId || fact.start !== live.start) continue
+    if (fact.type === 'tool/result') results.push(fact)
+    if (fact.type !== 'tool/request') continue
+    const done = new Set(results.filter(r => r.request === revision).map(r => r.callId))
+    const waiting = fact.calls.filter(call => !done.has(call.id))
+    if (!waiting.length) return uiText('已收到工具結果')
+    if (waiting.length > 1) return uiText('等候 {count} 項工具結果', { count: waiting.length })
+    return uiText(toolWait.get(waiting[0].name) ?? phaseText.tool)
+  }
+  return fallback
+}
+
 export function composerModel({
   draftChoice,
   sessionId,
@@ -278,6 +313,7 @@ export function applyNotice(view, notice) {
         i.inputId === f.inputId ? { ...i, status: 'started', start: r.revision } : i,
       )
       next.live = { inputId: f.inputId, start: r.revision, step: r.revision, text: '', phase: 'requesting' }
+      if (Number.isSafeInteger(r.startedAt) && r.startedAt >= 0) next.live.startedAt = r.startedAt
       const original = next.pending.find((i) => i.inputId === f.inputId)
       if (original?.selection) next.live.selection = original.selection
       next.live.approval = original?.approval ?? 'scoped'
@@ -327,6 +363,7 @@ export function applyNotice(view, notice) {
       step: notice.step,
       phase: notice.phase,
       text,
+      ...(same && view.live.startedAt !== undefined && { startedAt: view.live.startedAt }),
       ...(same && view.live.changeRevision && { changeRevision: view.live.changeRevision }),
       approval: (same ? view.live.approval : undefined) ?? original?.approval ?? 'scoped',
       approvalRevision: (same ? view.live.approvalRevision : undefined) ?? notice.start,
