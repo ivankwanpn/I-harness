@@ -53,7 +53,8 @@ export function composerPending(view) {
     if (isTeammateNotice(item)) {
       if (view.live && view.live.inputId === item.inputId && view.live.start === item.start &&
           (item.status === 'pending' || item.status === 'applied')) carried.add(item.steerId)
-    } else if (item.status === 'pending' || item.status === 'unapplied') steering.push(item)
+    } else if (!item.steerId?.startsWith('goal-edit:') &&
+        (item.status === 'pending' || item.status === 'unapplied')) steering.push(item)
   }
   const queued = view?.pending?.filter(item => item.status === 'queued' &&
     !(isTeammateNotice(item) && carried.has(item.inputId))) ?? []
@@ -434,6 +435,13 @@ export function timelineRows(records, steering = [], historical = false, pending
       ...(role === 'assistant' && { stepStartSeq: steps.get(f.inputId) ?? revision }),
     })
     const controlId = f.type === 'input/admitted' ? f.inputId : f.type === 'steer/admitted' ? f.steerId : null
+    if (f.type === 'steer/admitted' && f.origin?.kind === 'human' && f.steerId.startsWith('goal-edit:')) {
+      rows.push({
+        id: 'steer:' + revision, kind: 'other', label: 'goal', title: uiText('目標已更新'),
+        detail: f.text, seqs: [revision], turn,
+      })
+      continue
+    }
     if (/^team-(?:review|report):/.test(controlId ?? '')) {
       const change = controlId.startsWith('team-review:')
       rows.push({

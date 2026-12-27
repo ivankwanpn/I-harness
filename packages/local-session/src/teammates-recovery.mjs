@@ -1,11 +1,11 @@
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { completionUsage } from './teammate-usage.mjs'
-import { turnVerification } from './teammate-verification.mjs'
 import { localFailure } from './resource.mjs'
 import { finishObservedIntent } from './teammates-ledger.mjs'
 import {
   TEAMMATE_ACTOR_TERMINAL_FACTS,
   summarizeTeammateTurn,
+  teammateTurnVerification,
 } from './teammates-actor-host.mjs'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -40,6 +40,7 @@ function matchesDelivery(input, message, memberId) {
 export async function recoverChildStarts({ supervisor, ledger, workspace, actorHost }) {
   let inspected = await supervisor.inspect()
   const quarantined = new Set()
+  const verifiedQueues = new Map()
   for (const member of inspected.state.members) {
     if (!member.parentId || member.recovery || !['idle', 'offline'].includes(member.status)) continue
     const entry = inspected.dispatches.find(({ effect, dispatchId }) =>
@@ -64,7 +65,10 @@ export async function recoverChildStarts({ supervisor, ledger, workspace, actorH
         unresolved: inspected.unresolved,
         workspace, actorHost, limits: inspected.config.limits, coldQueue: entry ? undefined : queue,
       })
-      if (proof?.kind === 'queued') continue
+      if (proof?.kind === 'queued') {
+        verifiedQueues.set(member.id, queue)
+        continue
+      }
       if (proof?.kind === 'terminal') {
         turnId = message.id
         if (entry) {
@@ -82,7 +86,7 @@ export async function recoverChildStarts({ supervisor, ledger, workspace, actorH
     if (!turnId) quarantined.add(member.id)
     inspected = await supervisor.inspect()
   }
-  return { inspected, quarantined }
+  return { inspected, quarantined, verifiedQueues }
 }
 
 /**
@@ -174,7 +178,7 @@ export async function classifyRunningChild({
             !coldQueue[i].delivery?.separateTurn || !matchesDelivery(item, coldQueue[i], memberId)))
           readFailure = 'The committed queue does not match the independent assignments.'
       }
-      else if (member.role === 'test_engineer') verification = turnVerification(history, input.inputId, input.start)
+      else verification = teammateTurnVerification(member.role, history, input.inputId, input.start)
     }
     if (input) usage = await loc.turnUsage(log, input.inputId, input.start).catch(() => null)
   } catch (cause) {

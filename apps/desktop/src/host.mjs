@@ -395,8 +395,8 @@ async function hostForWorkspace(
   const teammateModeRoot = path.join(ws.root, '.teammates-mode')
   const ptcModeRoot = path.join(ws.root, '.ptc-mode')
   const teammateServiceRoot = path.join(ws.root, '.teammates-service')
-  // Explicit operator startup config only: renderer/model/child IPC can never add checks.
-  // This preview is unconfined; absent config keeps read/search/edit and exposes no test tool.
+  // Explicit operator check catalogs take precedence over project discovery.
+  // Renderer/model/child IPC cannot supply executable names or argument lists.
   // The operator must explicitly acknowledge that a configured check runs as the host user
   // without OS confinement. There is no model/renderer/UI switch for this acknowledgement.
   let workspaceCheckRuntime
@@ -462,6 +462,10 @@ async function hostForWorkspace(
       )
     }
   }
+  // A discovered test can only request a one-time native confirmation.
+  // This does not grant testExecute or change an existing team's policy.
+  const nativeWorkspaceChecks = config.workspaceChecks === undefined && !confinedSnapshotChecksFile &&
+    !ws.managedCommandIssue
   // Only capabilities with concrete, enforced child tools are advertised.
   // testExecute is added only for an explicit Desktop workspaceChecks or confined snapshot config.
   const teammateCapabilities = [
@@ -575,7 +579,7 @@ async function hostForWorkspace(
    */
   function confirmWorkspaceCheck(sessionId, birth, request, signal) {
     if (
-      !workspaceCheckRuntime ||
+      (!workspaceCheckRuntime && !nativeWorkspaceChecks) ||
       closed ||
       hostLifetime.signal.aborted ||
       signal?.aborted ||
@@ -1284,6 +1288,9 @@ async function hostForWorkspace(
         },
       ),
       ...(workspaceChecks ? { workspaceChecks } : {}),
+      ...(nativeWorkspaceChecks && {
+        confirmNativeWorkspaceCheck: (request, { signal }) => confirmWorkspaceCheck(id, birth, request, signal),
+      }),
       ...(confinedSnapshotChecks ? { confinedSnapshotChecks } : {}),
       ...(workspaceChecks || confinedSnapshotChecks ? { approveTool: desktopTeammateApprove } : {}),
     })
@@ -1533,6 +1540,18 @@ async function hostForWorkspace(
       notice(event) {
         if (!closed) post(id, { type: 'goal-v3/changed', event: event?.type ?? null })
       },
+      async steerObjective(inputId, goal, commandId) {
+        const actor = actors.get(id)
+        const input = actor?.session.input(inputId)
+        if (closed || input?.status !== 'started' || input.origin?.kind !== 'goal' ||
+            input.origin.goalId !== goal.ref.id || actor.live?.inputId !== inputId) return null
+        const steerId = 'goal-edit:' + createNodeHash('sha256').update(commandId).digest('hex')
+        // A panel edit is a user direction. The immutable admission and
+        // its accounting stay in place while the existing turn redirects.
+        const applied = await actor.session.steer(steerId, goal.objective, steerOrigin(actor.log, TURN_ORIGIN_HUMAN))
+        return applied.inputId === inputId && applied.start === input.start &&
+          ['pending', 'applied'].includes(applied.status) ? steerId : null
+      },
       async submit(dispatch) {
         if (!dispatch || dispatch.sessionId !== id)
           reject('GOAL_AUTHORITY_REQUIRED', '目標回合不屬於此會話。')
@@ -1584,8 +1603,11 @@ async function hostForWorkspace(
         // Only a creation bound to the user's Goal control can supply a
         // literal objective. Never promote the model's own goal prompt.
         let humanObjective
+        const store = await ws.goalV3(id, birth)
+        const constraint = await store.constraintObjective({
+          sessionId: id, id: dispatch.goalId, revision: dispatch.revision,
+        })
         if (approval === 'delegate' && !anchor.humanInputId) {
-          const store = await ws.goalV3(id, birth)
           const creation = await store.lookup(dispatch.goalId)
           const active = await store.read()
           if (creation?.type === 'create' && creation.actor === 'user' && creation.activationDigest &&
@@ -1601,7 +1623,8 @@ async function hostForWorkspace(
           undefined,
           undefined,
           approval,
-          { birth, fingerprint: anchor.fingerprint, goalV3Ticket: dispatch, humanObjective },
+          { birth, fingerprint: anchor.fingerprint, goalV3Ticket: dispatch, humanObjective,
+            readOnlyGoal: readOnlyAssignment(constraint) },
           undefined,
           undefined,
           origin,
@@ -1636,12 +1659,16 @@ async function hostForWorkspace(
           return { status: input.status, waitingForOperator: !!(approvals.get(id) || questions.get(id)) }
         // A later human direction replaces the original automatic plan.
         // Never treat Team messages or unanswered side questions as steering.
-        // A completed creator may have been steered into creating this
-        // goal. Ignore only directives already consumed at that request.
-        const boundary = input.origin?.kind === 'human' && Number.isSafeInteger(originRequest) &&
-          originRequest > input.start ? originRequest : input.start
+        // A change is already accounted for by its tool request or the
+        // precise direction issued by the Goal editor. Later input wins.
+        const edit = typeof originRequest === 'string'
+          ? snapshot?.steering?.find(s => s.inputId === inputId && s.start === input.start &&
+            s.origin?.kind === 'human' && s.steerId === originRequest)
+          : undefined
+        const boundary = Number.isSafeInteger(originRequest) && originRequest > input.start
+          ? originRequest : edit?.admitted ?? input.start
         const latest = snapshot?.steering?.findLast(s => s.inputId === inputId && s.start === input.start &&
-          s.origin?.kind === 'human' && s.status === 'applied' && s.resolved > boundary)
+          s.origin?.kind === 'human' && s.status === 'applied' && (edit ? s.admitted : s.resolved) > boundary)
         const queued = snapshot?.inputs.findLast(i => i.admitted > input.start && i.status !== 'cancelled' &&
           i.origin?.kind === 'human' && (holdRequested(i.text) || continuationRequested(i.text)))
         const directive = queued && queued.admitted > (latest?.admitted ?? 0) ? queued : latest
@@ -2030,7 +2057,7 @@ async function hostForWorkspace(
     }
     let result
     try {
-      result = await store.command(raw.commandId, async (current, find) => {
+      const commit = () => store.command(raw.commandId, async (current, find) => {
         if (find(raw.commandId)) return wanted
         const goal = current.goal
         if (raw.type === 'create') {
@@ -2054,6 +2081,10 @@ async function hostForWorkspace(
           reject('GOAL_V3_STALE_GOAL', `目標已被更新（目前修訂 ${goal.ref.revision}），已重新載入。`)
         return wanted
       })
+      const entry = goalV3Coordinators.get(id)
+      result = raw.type === 'edit' && entry?.birth === meta.birth
+        ? await entry.coordinator.change({ action: raw.type, commandId: raw.commandId, expected }, commit)
+        : await commit()
     } catch (cause) {
       if (['pause', 'clear'].includes(raw.type) && !['GOAL_V3_STALE_GOAL', 'GOAL_V3_COMMAND_REJECTED', 'GOAL_V3_NOT_FOUND'].includes(cause?.code)) {
         const entry = goalV3Coordinators.get(id)
@@ -2067,6 +2098,7 @@ async function hostForWorkspace(
           'stale-ref': '目標已被更新，已重新載入。',
           'round-limit': '已達輪數上限',
           'budget-exhausted': '已達 Token 停止門檻',
+          'usage-pending': '正在核對上一輪用量，確認仍在指定的 Token 停止門檻內後才能繼續。',
           'goal-complete': '目標已完成。',
           'unfinished-goal': '此會話已有未完成的目標。',
           'invalid-transition': '目前狀態不允許這個操作。',
@@ -2713,12 +2745,15 @@ async function hostForWorkspace(
             const actor = actors.get(id)
             const owner = operatorInputs.get(inputId)
             const input = actor?.session.input(inputId)
-            const origin = input?.origin
+            const origin = goalV3Coordinator.effectiveOrigin(inputId, input?.origin)
             let args
             try { args = JSON.parse(call.argumentsJson) } catch { /* Normal review below. */ }
             const direct = origin?.kind === 'human' && allowGoalSuggestion(inputId) &&
               ((call.name === 'create_goal' && goalTool.automatic === 'create') ||
                (call.name === 'update_goal' && args?.action === 'complete' && goalTool.automatic === 'complete'))
+            const change = (origin?.kind === 'human' || (origin?.kind === 'goal' && owner?.goalV3)) &&
+              !owner?.progressOnly && !sideParent(id) && call.name === 'update_goal' &&
+              ['edit', 'replace', 'clear'].includes(args?.action) && goalTool.automatic === args.action
             const terminal = owner?.goalV3 && owner.birth === actorBirth && origin?.kind === 'goal' &&
               call.name === 'update_goal' && origin.goalId === args?.goal_id && origin.revision === args.revision &&
               ['complete', 'blocked'].includes(args.action)
@@ -2729,7 +2764,7 @@ async function hostForWorkspace(
                 input?.status === 'started' && input.start === start && state?.inputId === inputId &&
                 state.start === start && state.policy === source.policy && state.revision === policyInfo.revision
             }
-            if ((direct || terminal) && current() && await authorizeEffect(inputId, 'tool')) {
+            if ((direct || change || terminal) && current() && await authorizeEffect(inputId, 'tool')) {
               context.signal.throwIfAborted()
               await audit({ kind: 'goal-control', decision: 'allow', tool: call.name, birth: actorBirth,
                 inputId, start, request, callId })
@@ -3220,6 +3255,7 @@ async function hostForWorkspace(
               }) : null
           const ownerId = goalV3Ticket?.anchor.humanInputId
           const readOnly = human ? readOnlyAssignment(text)
+            : scheduled?.readOnlyGoal ? true
             : ownerId ? readOnlyLead(actor.session.snapshot(), actor.session.input(ownerId))
             : teamNotice && readOnlyReport(actor, actor.session.snapshot(), id, inputId)
           actor.operatorInputs.set(inputId, {
@@ -4113,7 +4149,7 @@ async function hostForWorkspace(
       check()
       const member = roster.supported && roster.agents.find(item => !item.isRoot && item.id === p.memberId)
       if (!member) reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
-      const testTurn = member.role === 'test_engineer' && member.status === 'idle'
+      const testTurn = ['test_engineer', 'diagnostician'].includes(member.role) && member.status === 'idle'
         ? member.lastReceipt?.turnId : undefined
       const record = await ws.passiveTeammateActivity(owner.id, owner.birth, p.memberId, owner.fileReads.signal, testTurn)
       check()
@@ -5330,6 +5366,7 @@ async function hostForWorkspace(
           typeof p.steerId !== 'string' ||
           !p.steerId.trim() ||
           p.steerId.length > 200 ||
+          p.steerId.startsWith('goal-edit:') ||
           (kind === 'steer' && (typeof p.text !== 'string' || !p.text.trim()))
         )
           reject('INVALID_STEER', '請提供引導訊息的身分與原文。')

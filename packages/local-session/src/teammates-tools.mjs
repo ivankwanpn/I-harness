@@ -73,16 +73,21 @@ export function createTeammatesTools(service, options = {}) {
     }
   }
 
-  const roles = service.roleCapabilities && Object.fromEntries(
+  const roleViews = () => service.roleCapabilities && Object.fromEntries(
     CHILD_TEAMMATE_ROLES.map(role => [role, service.roleCapabilities(role)]),
   )
-  const offered = roles && Object.entries(roles).filter(([, caps]) => Object.keys(caps.checks).length)
+  const hasRoles = typeof service.roleCapabilities === 'function'
   // Keep ordinary tool frames small even for a host with a large check catalog.
   // Only the caller asking for capabilities gets every ID. Never include argv.
   function preflight() {
-    if (!roles) return 'Confirm the available tools before assigning edits or checks. '
-    const edit = roles.implementer.edit ? 'Use implementer for focused file and test edits.' : 'No child can edit files.'
+    if (!hasRoles) return 'Confirm the available tools before assigning edits or checks. '
+    const edit = service.roleCapabilities('implementer').edit ? 'Use implementer for focused file and test edits.' : 'No child can edit files.'
     const limits = edit + ' No child has general shell access. '
+    if (service.refreshWorkspaceChecks) return limits +
+      'Before assigning a check, call list_agents({includeCapabilities:true}) for current roles and workspaceChecks IDs, names and paths. ' +
+      'Assign a listed ID only to an eligible test_engineer or diagnostician. Each run requires approval. ' +
+      'If no child offers the needed check, as lead run it within your own permissions and approvals. Mark remaining checks unrun. '
+    const offered = Object.entries(roleViews()).filter(([, caps]) => Object.keys(caps.checks).length)
     if (!offered.length) return limits + 'No child checks are available. Even test_engineer can only assess the evidence. As lead, run needed verification yourself within your own permissions and approvals. Identify what you ran and mark remaining checks unrun. '
     const byRole = offered.map(([role, caps]) => role + ' ' + JSON.stringify(caps.checks)).join(', ')
     const snapshots = offered.some(([, caps]) => caps.checks.snapshot || caps.checks.snapshotCommands)
@@ -165,25 +170,26 @@ export function createTeammatesTools(service, options = {}) {
       name: 'list_agents',
       description:
         'List the lead and all non-dead teammates. capacity.active counts running or reserved children, excluding the lead and idle history. capacity.limit is shared by all roles. Each member shows role, status, slotOccupied, blocked, recovery and lastReceipt with typed failureCode such as MODEL_TRUNCATED. The eight most recently settled teammates include summaries. Use wait_agent with targets to read older results marked summaryOmitted. A quarantined member is blocked. Set includeUsage for per-agent foreground usage, including the lead. Missing costs are unknown.' +
-        (roles ? ' Set includeCapabilities to inspect current role permissions and check IDs before assigning work.' : ''),
+        (hasRoles ? ' Set includeCapabilities to inspect current role permissions and check IDs before assigning work.' : ''),
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: {
           includeUsage: { type: 'boolean' },
-          ...(roles && { includeCapabilities: { type: 'boolean' } }),
+          ...(hasRoles && { includeCapabilities: { type: 'boolean' } }),
         },
       },
     },
     execute(args, ctx) {
       return guarded(ctx, async () => {
-        if (!exactly(args, [], roles ? ['includeUsage', 'includeCapabilities'] : ['includeUsage']) ||
+        if (!exactly(args, [], hasRoles ? ['includeUsage', 'includeCapabilities'] : ['includeUsage']) ||
             Object.values(args).some(value => typeof value !== 'boolean'))
           return fail('INVALID_TEAMMATE_ARGUMENT', 'Use only the offered boolean options for list_agents.')
+        if (args.includeCapabilities) await service.refreshWorkspaceChecks?.(ctx.signal)
         const result = await service.listAgents({ includeUsage: !!args.includeUsage, signal: ctx.signal, compact: true })
         return { content: JSON.stringify({ root: result.root, agents: result.agents, revision: result.revision,
           capacity: result.capacity,
           ...(args.includeUsage && { usage: result.usage ?? null }),
-          ...(roles && args.includeCapabilities && { roles }) }) }
+          ...(args.includeCapabilities && { roles: roleViews(), workspaceChecks: service.workspaceCheckDetails?.() }) }) }
       })
     },
   }

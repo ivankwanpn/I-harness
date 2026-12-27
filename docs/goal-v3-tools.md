@@ -45,16 +45,16 @@ const tools = goalV3Tools({
 - 只允許已提交來源為 `{kind:'human'}` 的 live 工具回合；缺失、`host`、`goal`、未知來源一律 `GOAL_TOOL_AUTHORITY_REQUIRED`，不追加。
 - `objective` 必填，須為去除首尾空白後非空的字串。預設不設輪數上限或 Token 門檻。只有使用者明訂輪數上限時，模型才應傳入正安全整數 `max_goal_rounds`。其餘情況省略此欄位，若嚴格結構要求填數字則用 `0`。兩者都保存為 `maxGoalRounds: null`。工具不接受 Token 預算。
 - 舊版已存入的正數上限繼續有效。以同一呼叫座標重送舊版省略上限的建立要求，只讀回原先保存的 256 輪設定，不重新啟用。若已改題或更換目標，工具仍顯示最新狀態。
-- 已有未完成目標時回 `GOAL_TOOL_GOAL_EXISTS`。已完成目標可用精確引用替換，新目標 ID 為新命令 ID。曾清除目標的會話還須通過 `canCreateGoal`，確認此次輸入送出時已看到最近的清除序號或後繼目標的完成版本。無法核對時回 `GOAL_TOOL_STALE_REVISION`。`clear` 只供使用者控制入口使用，模型工具沒有此動作。
+- 已有未完成目標時回 `GOAL_TOOL_GOAL_EXISTS`。已完成目標可用精確引用替換，新目標 ID 為新命令 ID。曾清除目標的會話還須通過 `canCreateGoal`，確認此次輸入送出時已看到最近的清除序號或後繼目標的完成版本。無法核對時回 `GOAL_TOOL_STALE_REVISION`。未完成時可用 `update_goal` 按原引用調整或替換。
 - 寫入前需有可用協調器。無啟用介面或 `canArm()` 不為真時回 `GOAL_ACTIVATION_UNAVAILABLE`，不建立目標。寫入成功後才嘗試啟用。若此時啟用失敗，保留已保存的目標，回傳 `disarmed` 和 `GOAL_TOOL_ACTIVATION_FAILED`。
 
 ### `update_goal(goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason?)`
 
-- `goal_id`：非空且無首尾空白的精確字串；`revision`：正安全整數；`action`：`edit|pause|resume|complete|blocked`。不符者 `GOAL_TOOL_INVALID_UPDATE`，不改狀態。
+- `goal_id` 須是無首尾空白的精確字串，`revision` 須是正安全整數。可用的 `action` 有 `edit`、`replace`、`clear`、`pause`、`resume`、`complete` 和 `blocked`。
 - 不接受模型提供的 `actor`、`commandId`、`command_id`、`expected`、`budgetTokens`、`budget_tokens` 等欄位。工具結構沒有 `evidence` 參數。解析器只在 `complete` 相容空陣列 `evidence: []`，與省略等效。非空陣列或其他自填證據一律拒絕。
 - 先核對已宣告欄位的型別，再按動作決定哪些值生效。
-  - `objective`、`max_goal_rounds` 只在 `edit` 生效；其他 action 會忽略它們（型別仍須分別為 string／finite number）。
-  - `blocked_reason` 只在 `blocked` 必填且去除空白後非空；其他 action 忽略（型別仍須為 string；`''` 可被忽略）。
+  - `edit` 保留同一目標、輪次和已用額度。`replace` 以一筆命令換成新的非空 `objective` 和新的目標 ID，修訂從 1 開始。舊目標未完成時只承接剩餘限制，原已暫停則維持暫停。`clear` 回傳 `{goal:null}`，保留歷史，不記為完成。
+  - `blocked` 必須提供非空的 `blocked_reason`。`clear` 和 `replace` 不接受新的輪數上限或受阻原因，`clear` 也不接受新的目標文字。
   - `edit` 時省略 `max_goal_rounds` 或傳入 `0` 都保留原上限。只有使用者明訂新上限時才傳入正安全整數。模型不能清除上限或修改 Token 門檻。`objective:''` 代表未提供新目標，純空白字串無效。若兩者皆無有效替換，回傳 `GOAL_TOOL_INVALID_UPDATE`。
   - `blocked` 以 `reason:{code:'model-reported', message:trimmed}` 寫入；不允許模型選其他 code 或 `round-limit`。`blocked_reason` 缺失、空字串或全空白為 `GOAL_TOOL_INVALID_UPDATE`。
   - `complete` 會核對主機提供的[原始證據](../packages/local-session/src/goal-v3-evidence.mjs)。確認後以 `actor:'model'` 保存主機整理的證據參照。必要證據不足時回 `GOAL_TOOL_VERIFICATION_REQUIRED`，不追加完成命令。
@@ -83,15 +83,16 @@ const tools = goalV3Tools({
 | --- | --- | --- | --- |
 | `get_goal` | 任何 live 工具回合（含缺失來源） | 無命令 | 唯讀、無副作用、不查 `originFor` |
 | `create_goal` | 僅 `{kind:'human'}` | `user` | 缺失／`host`／`goal`／未知來源拒絕 |
-| `edit` 動作 | 僅 `{kind:'human'}` | `user` | 含 `objective`／`maxGoalRounds` 替換 |
+| `edit` | 使用者回合或執行中的本目標自動輪 | `model` | 只改目標文字。使用者回合明訂輪數時按原 `user` 控制處理。 |
+| `clear`、`replace` | 使用者回合或執行中的本目標自動輪 | `model` | 需要原 ID 和修訂。自動輪完成交接後只可回讀和回覆。 |
 | `pause` | 僅 `{kind:'human'}` | `user` | 不需中止自己的回合 |
 | `resume` | 僅 `{kind:'human'}` | `user` | 可重新啟用 `active` 或恢復 `blocked`。Desktop 另核對明確的接續指示和送出時的版本。`paused` 須由使用者操作控制列。 |
 | `complete` | `human` 或目前已准入的 `goal` 回合 | `model` | 兩種來源都要核對完成證據。桌面不提供手動結案按鈕。 |
 | `blocked` | `human`，或 exact 目前 admitted goal round | `model` | 直接人類可立即回報；goal 來源需達輪數門檻 |
 
-Goal 來源只授權 `complete`／`blocked` 這兩個終止報告，且必須在執行當下（序列化 builder 內）符合目前 v3 狀態：`status === 'active'`、`openRound !== null`、`openRound === roundsStarted`、`origin.goalId === goal.ref.id`、`origin.revision === goal.ref.revision`、`origin.round === goal.openRound`。舊回合、已關閉回合、錯誤 revision／round／goal id、非 active 目標全部以 `GOAL_TOOL_AUTHORITY_REQUIRED` 拒絕。指令參數中的 `goal_id`／`revision` 仍需與目前 ref 完全一致，否則 `GOAL_TOOL_STALE_REVISION`。
+自動輪可自行調整、清除或替換目標，無需等待新提示。主機核對目前執行者、會話、目標、修訂與開放輪次。只擁有過去回合的來源標記不足以更動目標。面板編輯或模型同輪 `edit` 會更新實際控制版本，原始回合與用量身分維持不變。
 
-聊天工具的 `create`、`edit`、`pause`、`resume` 記為 `user`。`complete` 和 `blocked` 一律記為 `model`。進度詢問、側聊或重新查到的版本不能代替送出時的接續授權。自訂主機若省略 `canResumeGoal`，恢復時仍檢查來源、修訂號與狀態。
+查原因、實作、跑測試等步驟應放入待辦。完成單一步驟不表示已達整體要求。模型自主修改同一目標時，原本的交付條件與仍有效的證據保留。真正改變工作範圍的使用者指示優先。改寫目標本身不能免除明訂的驗收。
 
 主對話收到需要持續處理的新工作時，模型可以直接使用 `create_goal`。主機在這次人類請求的第一步提供簡短指引，並依實際掛載的工具提示直接呼叫或使用 PTC。模型根據整段需求判斷，無須特定語言或指令。查詢狀態、討論、單步操作、暫停及接續既有工作不應另開目標。
 
@@ -101,9 +102,9 @@ Goal 來源只授權 `complete`／`blocked` 這兩個終止報告，且必須在
 
 - 主工作區已接納的新請求可以建立一個目標。前一項工作必須已結束，或在送出時已看見清除後的狀態。
 - 在建立的同一個人類回合內，須有成功建立且啟動的收據，才可為相同 ID 和修訂號的目標回報 `complete`。
-- 已授權的自動輪次可為自己正在執行的目標回報 `complete` 或 `blocked`。完成證據與受阻條件仍會核對。
+- 同一主對話可管理已確認版本的目標。已授權的自動輪可決定 `edit`、`clear` 或 `replace`，也可以回報 `complete` 或 `blocked`。完成證據與受阻條件仍會核對。
 
-以上規則不適用於其他對話、Git 提案、同名替代工具、須逐次確認或重新評估的操作。編輯、恢復、修改限制與檔案、命令和網路操作仍依原核准模式執行。
+以上規則不適用於其他對話、Git 提案、同名替代工具、須逐次確認或重新評估的操作。恢復、修改限制與檔案、命令和網路操作仍依原核准模式執行。
 
 ## 阻塞門檻
 
@@ -146,7 +147,7 @@ interface GoalArmRequest {
 - 沒有啟用介面時，已有目標的讀取回報 `disarmed`。若介面缺失、`canArm()` 不為真或拋錯，原本可執行的建立或恢復命令會在寫入前收到 `GOAL_ACTIVATION_UNAVAILABLE`。目標已暫停或引用過期等情況仍回報相應的具體錯誤。
 - 只有原命令生效後的目標 ID、修訂號與目前 `active` 目標完全相符，才會呼叫 `arm(request)`。回傳 `true` 表示指示獲接受。其他回傳值或例外會保留已提交狀態，回報 `disarmed` 和 `GOAL_TOOL_ACTIVATION_FAILED`。
 - 完全相同的重試可補做未完成的啟用。協調器會沿用相同的待處理指示，已完成的啟用不會再派工。新程序不能透過重播已完成的命令取得執行權。查看實際狀態請用 `coordinator.inspect()` 或 `goal-v3/read`。
-- `get_goal`／`edit`／`pause`／`complete`／`blocked` 只讀取 `activation()` 作為即時觀察，不呼叫 `arm`；coordinator 負責觀察耐久 phase 並自行解除。`activation` 不是重放權威，也不寫入日誌。
+- `change(request, commit)` 以同一協調器處理確認過的修訂及交接。`get_goal` 只讀。模型在本輪清除或替換後，原輪可回讀剛提交的結果、交付最後文字。替換目標等舊輪結束才派送。
 
 ## 穩定錯誤碼
 
@@ -169,6 +170,7 @@ interface GoalArmRequest {
 | `GOAL_TOOL_INVALID_TRANSITION` | 領域不允許的轉移（例如 pause 非 active、edit 降低 cap 低於已開始輪數） |
 | `GOAL_TOOL_ROUND_LIMIT` | resume 時已達 maxGoalRounds |
 | `GOAL_TOOL_BUDGET_EXHAUSTED` | resume 時使用者設定的 token 預算已耗盡（訊息不暴露數值） |
+| `GOAL_TOOL_USAGE_PENDING` | 已設 Token 門檻，待原始用量核對後才允許下一輪 |
 | `GOAL_TOOL_COMMAND_CONFLICT` | 相同座標+action 重用但參數不同，或領域 command-conflict |
 | `GOAL_TOOL_COMMAND_REJECTED` | 其他領域拒絕或 store 未提交 |
 | `GOAL_ACTIVATION_UNAVAILABLE` | 無 port／`canArm()` 非真，create 或 resume 在任何寫入前拒絕（或重放時仍無法 arm） |

@@ -387,6 +387,83 @@ describe('GoalV3Dock compact human controls', () => {
     expect(form()).toBeNull()
   })
 
+  it('edits an open round in the strip without consuming a composer draft or starting another round', async () => {
+    const entryRef = { current: null }, controlRef = { current: null }
+    const ensureFullAccess = vi.fn(), saved = Promise.withResolvers()
+    let current = viewOf({ activation: 'armed', goal: { revision: 2, roundsStarted: 1, openRound: 1 } })
+    const bridge = bridgeFor({ 'goal-v3/read': () => current, 'goal-v3/control': () => saved.promise })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} sessionBirth={birth}
+      entryRef={entryRef} controlRef={controlRef} approval="full-access" ensureFullAccess={ensureFullAccess} />)
+    compact('進行中的目標', '暫停持續工作')
+    await click('修改目標')
+    setValue(textOnlyForm(), '未保存的修改')
+    await act(async () => entryRef.current.onDraftChange())
+    expect(textOnlyForm().value).toBe('未保存的修改')
+    await click('取消')
+    expect(overview().textContent).toContain(current.goal.objective)
+    expect(commands(bridge)).toEqual([])
+
+    await click('修改目標')
+    const objective = '核對新資料\n保留上輪結果'
+    expect(textOnlyForm().value).toBe(current.goal.objective)
+    setValue(textOnlyForm(), objective)
+    await click('儲存修改')
+    expect(button('儲存修改').disabled).toBe(true)
+    expect(commands(bridge)).toEqual([{
+      sessionId, birth, command: { type: 'edit', expected: ref(2), objective, commandId: expect.any(String) },
+    }])
+    // The host publishes its changed event before the control reply.
+    current = viewOf({ activation: 'disarmed', goal: { ...current.goal, revision: 3, objective } })
+    await changed(bridge)
+    await act(async () => saved.resolve(current))
+    expect(form()).toBeNull()
+    compact('待繼續的目標', '繼續目標')
+    expect(overview().querySelector('.neo-goal-v3-objective').textContent).toBe(objective)
+    expect(controlRef.current).toEqual({ sessionId, birth, ref: ref(3), seq: 3 })
+    expect(commands(bridge)).toHaveLength(1)
+    expect(ensureFullAccess).not.toHaveBeenCalled()
+  })
+
+  it('never rebases an open-round edit onto a revision changed by another writer', async () => {
+    let current = viewOf({ activation: 'armed', goal: { revision: 2, roundsStarted: 1, openRound: 1 } })
+    const bridge = bridgeFor({
+      'goal-v3/read': () => current,
+      'goal-v3/control': () => { throw Object.assign(Error('目標已被更新'), { code: 'GOAL_V3_STALE_GOAL' }) },
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} sessionBirth={birth} />)
+    await click('修改目標')
+    setValue(textOnlyForm(), '舊版本草稿')
+    current = viewOf({ goal: { ...current.goal, revision: 3, objective: '另一處已儲存的內容' } })
+    await changed(bridge)
+    await click('儲存修改')
+    expect(commands(bridge)).toMatchObject([{ sessionId, birth, command: { type: 'edit', expected: ref(2) } }])
+    expect(form()).toBeNull()
+    expect(overview().textContent).toContain(current.goal.objective)
+    expect(document.querySelector('[role="alert"]').textContent).toContain('目標已被更新')
+  })
+
+  it.each(['new chat', 'replacement birth'])('ignores an old running edit reply after a %s', async change => {
+    const saved = Promise.withResolvers(), controlRef = { current: null }
+    const original = viewOf({ activation: 'armed', goal: { revision: 2, roundsStarted: 1, openRound: 1 } })
+    let current = original
+    const bridge = bridgeFor({ 'goal-v3/read': () => current, 'goal-v3/control': () => saved.promise })
+    const show = () => render(<GoalV3Dock bridge={bridge} sessionId={current.sessionId}
+      sessionBirth={current.birth} controlRef={controlRef} />)
+    await show()
+    await click('修改目標')
+    setValue(textOnlyForm(), '原會話的修改')
+    await click('儲存修改')
+    const target = change === 'new chat' ? 'another-session' : sessionId
+    current = { ...original, birth: 'b'.repeat(64), sessionId: target, ref: { ...original.ref, sessionId: target },
+      goal: { ...original.goal, objective: '新會話的目標' } }
+    await show()
+    await act(async () => saved.resolve(viewOf({ goal: { revision: 3, objective: '原會話的修改' } })))
+    expect(form()).toBeNull()
+    expect(overview().textContent).toContain('新會話的目標')
+    expect(controlRef.current).toMatchObject({ sessionId: target, birth: current.birth, ref: current.ref })
+    expect(commands(bridge)).toMatchObject([{ sessionId, birth, command: { type: 'edit', expected: ref(2) } }])
+  })
+
   it('shows only usage for a bare /goal, then delegates composition back to the original input', async () => {
     const entryRef = { current: null }
     const compose = vi.fn()

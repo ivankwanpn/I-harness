@@ -51,6 +51,7 @@ const coordinator = createGoalV3Coordinator({
 | --- | --- |
 | `captureAnchor(armRequest)` | 從已提交的直接人類前景輸入核對會話、出生摘要、模型路由與核准政策。成功回傳 `{ anchor, parkedThrough? }`，回傳 `null` 或拋錯會拒絕啟用。 |
 | `captureControlAnchor?(request)` | 面板使用 `armFromControl` 時必須提供。重新核對使用者選定的啟動設定。 |
+| `steerObjective?(inputId, goal, commandId)` | 把面板修改送入同一個正在執行的目標回合，回傳已接納的引導 ID。舊版指示不再派送。 |
 | `submit(dispatch)` | 接收 `sessionId`、`inputId`、`goalId`、`revision`、`round`、`text`、`origin`、`anchor`、`runId`、`parkedThrough` 和 `authorize(kind)`。主機在接收前、模型請求和工具生效前核對執行權。進入 `submit` 後拋錯視為派送結果未明。 |
 | `cancel(inputId)` | 要求取消本協調器持有的回合。仍須查明終態。 |
 | `turn(inputId, originRequest?)` | 回傳 `{ status, usage?, redirected?, waitingForOperator? }`。`originRequest` 供主機辨識建立或恢復指示的先後。`absent`、`queued`、`started` 均非終態。`usage` 可含 `knownTokens`、`complete`、`missing`、`partialAttempts`、`observationId`、`conflict`。沒有可信數值時用 `null` 或省略用量。 |
@@ -79,13 +80,14 @@ const coordinator = createGoalV3Coordinator({
 5. **輪數上限**　新目標預設無上限，`maxGoalRounds` 和 `rounds.remaining` 均為 `null`，`limitReached` 為 `false`。續輪提示只顯示目前輪次。使用者仍可隨時停止，完成、受阻及撤銷授權的規則也繼續生效。若已明訂上限或舊日誌記錄了上限，最後一輪關閉後仍為 `active` 時，`store.finalizeRoundLimit` 可寫入主機專用的 `blocked`、原因 `round-limit`，修訂號加一。即使上限只有一或兩輪，主機仍可按上限停派。
 6. **Token 停止門檻**　`budgetTokens` 預設為 `null`。未設門檻時，單純缺少用量不阻止成功回合後的正常續輪。已設門檻且缺漏使達額與否無法判定時，保留有效授權並以 `usage-pending` 等待重查。已達門檻時解除啟用，回報 `GOAL_BUDGET_EXHAUSTED`，目標仍可保持 `active`。修改目標文字不會重設門檻。進行中的回合仍可能超額。
 
-[原輪用量](../packages/local-session/src/goal-v3-usage.mjs)按會話出生摘要、目標、輪次、輸入、步驟和嘗試核對，涵蓋主代理的自動續輪。只有確定未送出的預留可解除。已驗收的目標可先結案。原目標 A 仍在時只補記已確認的正差額，重複收據不加帳，衝突保留待核。B 取代 A 後，可用 `store.usage(A)` 查 A 的歷史用量和超額，B 的數值、修訂號、狀態及派工均不變。補帳不重關舊輪，也不重新啟用目標。
+[原輪用量](../packages/local-session/src/goal-v3-usage.mjs)按會話出生摘要、目標、輪次、輸入、步驟和嘗試核對，涵蓋主代理的自動續輪。只有確定未送出的預留可解除。已驗收的目標可先結案。原目標 A 仍在時只補記已確認的正差額，重複收據不加帳，衝突保留待核。B 取代 A 後，可用 `store.usage(A)` 查 A 的歷史用量和超額，B 的已用量不會被 A 的帳目覆寫。若 B 接替尚未完成的 A，A 的晚到用量要從剩餘停止門檻扣回。補帳不重關舊輪，也不重新啟用目標。
 
 ## 生命週期權威與外部控制
 
 - 生命週期以 `store` 為準。`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear` 都會推進修訂號。主機在等待核准後及實際派送前重查執行權。清除或更換目標時，協調器只要求取消自己持有的舊目標輸入，已獲外部接收的工作仍須追蹤原結果。
 - 使用者停止建立目標的前景回合或正在執行的目標輪次時，`stop(inputId)` 會核對身分並嘗試保存主機 `pause`。未能確認停止時以 `hold` 暫停本機派工並顯示 `GOAL_STOP_UNCONFIRMED`。外部暫停或使執行中回合過期的編輯會觸發 `host.cancel`。
 - 主機核實自動輪次身分後，使用[重複工具保護](../packages/local-session/src/tool-repetition.mjs)。原生唯讀工具連續三次取得完全相同的結果時提醒模型，連續五次時停止此輪並解除自動接續。正常等候仍在執行的隊友會重設計數，零等待輪詢不適用。經核實的純唯讀 PTC 重複執行時只提醒，比對時忽略執行編號。普通對話只提醒。參見[等候與重複呼叫測試](../packages/local-session/test/tool-repetition.test.mjs)。
+- 中途修改由 `change` 沿用原回合交付，`effectiveOrigin` 只對仍持有派工權的執行者提供新修訂。模型替換目標時，先保存新目標並保留原輪的收尾權，原輪結束且仍有授權才派送後繼工作。清除會結束自動續輪。新指示、停止、暫停和撤權優先。重播相同指令不重複派送或注入修改。
 - 自動輪次回報 `complete` 或 `blocked` 仍須符合[工具驗收條件](goal-v3-tools.md)。成功後不再開新輪。原回合的最後答覆仍經原執行者與授權檢查。取得終態後，`get_goal` 可以直接取回當次確認的結果，其他操作不會執行。若模型繼續提出工具請求，主機交回收據或未派送的原因，下一步只要求文字回答。已排隊但尚未開始的終止目標回合會被取消。
 - 目標收據和回答分開核對。時間線的「繼續執行目標」橫條標記自動回合。若終態已保存但沒有最後回答，可從同一回合的正式收據還原提示，重開不會補送模型請求。明確按下停止時保留停止狀態。參見[桌面交付與程序中斷測試](../apps/desktop/test/goal-v3-delivery.desktop.test.mjs)。
 - 聊天建立或恢復時，帳本記下 `originInputId` 和工具請求的 `originRequest`。促成該請求的插話已經生效，不會再次攔截首輪。原回合正常結束後，Desktop 核對請求之後才套用的人類引導及較晚排入的暫緩或繼續指示。新的停止或改向優先。進度查詢可獲答覆，原計畫暫緩。Team 通知、旁問和一般檢視不授予接續權。

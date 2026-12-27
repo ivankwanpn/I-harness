@@ -3,6 +3,7 @@ import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { judgeRun, judgeVitestRun } from '@ih-neo/proposal-verifier'
 import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { programReceipts } from './ptc-receipts.mjs'
+import { goalConstraintSource } from './session-goal-v3.mjs'
 import { teammateChildSessionId } from './teammates-actor-host.mjs'
 import { checkEvidence } from './teammate-verification.mjs'
 import {
@@ -203,50 +204,95 @@ function verifiedAfter(outer, call, row) {
     : !!call.argsDigest && recoveryArgsDigest(row.args) === call.argsDigest
 }
 
-// Control revisions fence dispatch. Only an actual objective change starts
-// a new evidence scope. Use the verified journal captured by store.command,
-// so editing away and back cannot silently revive an earlier result.
-function objectiveScope(goal, events) {
+// A lead can refine its working objective without another instruction. That
+// does not retire the user's deliverables or already verified work. A real
+// redirection is bound to a panel edit, a human turn or an applied steer.
+function objectiveScope(goal, events, directed) {
   const { id, revision } = goal.ref
   if (!events) return { first: revision, rounds: null }
-  const start = events.findIndex(e => e.command.type === 'create' && e.command.commandId === id)
+  const start = events.findIndex(e => ['create', 'replace'].includes(e.command.type) && e.command.commandId === id)
   if (start < 0) throw Error('Missing goal identity')
   let objective = events[start].command.objective
+  let requested = objective
   let first = 1
+  let edit
   const rounds = []
   for (const { command } of events.slice(start + 1)) {
     if (command.expected?.id !== id) throw Error('Goal identity changed')
     if (command.type === 'admit-round') rounds.push(command.expected.revision)
     if (command.type === 'edit' && command.objective !== undefined && command.objective !== objective) {
-      first = command.expected.revision + 1
       objective = command.objective
+      if (command.actor === 'model' && !directed.has(command.expected.revision)) continue
+      first = command.expected.revision + 1
+      requested = objective
+      edit = command
     }
   }
   if (objective !== goal.objective || first > revision) throw Error('Objective changed')
-  return { first, rounds }
+  return { first, rounds, edit, requested }
 }
 
 function sources(history, goal, ctx, events) {
-  const { first, rounds } = objectiveScope(goal, events)
+  const applied = (history.steering ?? []).filter(s => s.status === 'applied' && s.origin?.kind === 'human')
+  const directed = new Set()
+  const cached = new Map()
+  if (events?.some(({ command: c }) => c.type === 'edit' && c.actor === 'model' && c.expected.id === goal.ref.id)) {
+    for (const turn of history.inputs) {
+      const human = turn.origin?.kind === 'human'
+      const steers = applied.filter(s => s.inputId === turn.inputId && s.start === turn.start && !s.steerId.startsWith('goal-edit:'))
+      if (!human && !(turn.origin?.goalId === goal.ref.id && steers.length)) continue
+      const rows = operations(history, turn)
+      cached.set(turn, rows)
+      let since = turn.start
+      for (const row of rows) {
+        if (row.name !== 'update_goal' || row.args?.action !== 'edit' || row.args.goal_id !== goal.ref.id ||
+            row.result.errorCode || row.value?.goal?.id !== goal.ref.id ||
+            row.value.goal.revision !== row.args.revision + 1) continue
+        if (human || steers.some(s => s.resolved > since && s.resolved < row.result.request))
+          directed.add(row.args.revision)
+        since = row.sequence
+      }
+    }
+  }
+  const { first, rounds, edit, requested } = objectiveScope(goal, events, directed)
   const current = n => n >= first && n <= goal.ref.revision
   const items = []
   const inputs = new Set()
   const objectives = [goal.objective]
-  const applied = (history.steering ?? []).filter(s => s.status === 'applied' && s.origin?.kind === 'human')
+  if (requested && requested !== goal.objective) objectives.push(requested)
+  const panelEdit = edit?.actor === 'user' ? 'goal-edit:' + digest(edit.commandId) : null
+  const directions = []
   const preempted = new Set()
   for (const turn of history.inputs) {
     const origin = turn.origin
     if (origin?.kind !== 'human' && !(origin?.kind === 'goal' && origin.goalId === goal.ref.id &&
-        current(origin.revision) && origin.round <= goal.roundsStarted &&
+        origin.round <= goal.roundsStarted &&
         (!rounds || rounds[origin.round - 1] === origin.revision))) continue
-    const rows = operations(history, turn)
+    let rows = cached.get(turn) ?? operations(history, turn)
+    let steers = applied.filter(s => s.inputId === turn.inputId && s.start === turn.start)
+    if (origin.kind === 'goal' && !current(origin.revision)) {
+      // A live edit retains the admission for accounting. Evidence starts
+      // at the actual edit receipt or the panel's applied instruction.
+      if (!edit) continue
+      const panel = steers.find(s => s.steerId === panelEdit)
+      const tool = rows.find(row => row.name === 'update_goal' && row.args?.action === 'edit' &&
+        row.args.goal_id === goal.ref.id && row.args.revision === edit.expected.revision &&
+        !row.result.errorCode && row.value?.goal?.id === goal.ref.id && row.value.goal.revision === first)
+      const boundary = panel?.resolved ?? tool?.sequence
+      if (!boundary) continue
+      // A single program can edit the goal, then read the new deliverable.
+      // Its steps share a request and result, but have a verified order.
+      rows = rows.filter(row => panel ? row.result.request > boundary : precedes(tool, row))
+      const direction = panel ?? steers.findLast(s => s.resolved < tool.result.request)
+      steers = steers.filter(s => s.admitted >= (direction?.admitted ?? boundary))
+    }
     if (turn.origin.kind === 'human') {
       const joined = rows.find(row => ['create_goal', 'update_goal'].includes(row.name) &&
         !row.result.errorCode && row.value?.goal?.id === goal.ref.id &&
         current(row.value.goal.revision))
       if (!joined && turn.inputId !== ctx.inputId) continue
       if (joined?.value.goal.revision === first &&
-          (joined.name === 'create_goal' || joined.args?.action === 'edit')) objectives.push(turn.text)
+          (joined.name === 'create_goal' || ['edit', 'replace'].includes(joined.args?.action))) objectives.push(turn.text)
       // A new human request can preempt an old write in the same input.
       // Require an explicit host non-dispatch while that request was
       // waiting, followed by its application before goal creation.
@@ -261,10 +307,10 @@ function sources(history, goal, ctx, events) {
       }
     }
     inputs.add(turn.inputId)
+    directions.push(...steers.map(s => s.text))
     items.push(...rows)
   }
-  const steering = applied.filter(steer => inputs.has(steer.inputId))
-  const instructions = [...objectives, ...steering.map(steer => steer.text)]
+  const instructions = [...objectives, ...directions]
   const relevant = items.filter(row => !preempted.has(row) ||
     instructions.some(text => fileKey(text).toLowerCase().includes(fileKey(row.args.path).toLowerCase())))
   return { items: relevant, inputs, objectives, instructions }
@@ -771,6 +817,9 @@ async function inspect(source, goal, ctx, events) {
   if (!children) return missing('Check the original teammate assignment and turn receipt.')
   items.push(...children)
   const required = requirements(instructions)
+  const original = goalConstraintSource(events)?.objective
+  if (original && original !== goal.objective && !required.user)
+    required.user = requirements([original]).user
   const commandOnly = instructions.every(executionOnly) && !items.some(row => writes.has(row.name))
   const jobs = items.some(row => background.has(row.name))
     ? await source.jobs.forGoal(root.sessionId, root.birth, inputs) : []

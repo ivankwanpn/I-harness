@@ -22,6 +22,7 @@ import { localFailure } from './resource.mjs'
 import { completionUsage } from './teammate-usage.mjs'
 import { createTeammateProgressTool } from './teammate-progress.mjs'
 import { checkedWorkspaceFiles, turnVerification } from './teammate-verification.mjs'
+import { nativeWorkspaceChecks } from './discover-workspace-checks.mjs'
 import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
   TEAM_BOARD_READ_TOOL_NAMES,
@@ -50,6 +51,12 @@ function roleInstructions(role, canReport, hasChecks) {
     ' Mark unavailable or denied checks unrun and give the reason. Respect denials. Ask the lead to take over or reassign missing verification within its permissions. Static review is not a test run.' +
     ' Work within this assignment. Do not delegate. Report the result, evidence and remaining risks to the lead. After two equivalent unexpected failures, diagnose before retrying. Never claim unrun checks passed.' +
     (canReport ? ' Use send_message with target "lead" for a specific finding that affects other work or a blocker needing help. Continue independent work. Your final answer is delivered automatically, so keep it self-contained and avoid sending it twice.' : '')
+}
+
+export function teammateTurnVerification(role, history, inputId, start) {
+  if (role !== 'test_engineer' && role !== 'diagnostician') return
+  const result = turnVerification(history, inputId, start)
+  return role === 'test_engineer' || result?.checks.some(check => check.exitCode !== null) ? result : undefined
 }
 
 const WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
@@ -101,9 +108,8 @@ function commandIdFromCall(call) {
 }
 
 /**
- * Normalize the explicitly supplied ordinary-workspace check pilot configuration. Absence or an
- * empty catalog/role list disables everything, leaving capability derivation and tool frames
- * byte-for-byte equivalent to a host without this feature.
+ * Normalize the explicitly supplied ordinary-workspace check pilot configuration.
+ * A declared empty catalog or role list disables checks, including native requests.
  */
 function normalizeWorkspaceChecks(value, workspace) {
   if (value === undefined || value === null) return undefined
@@ -286,7 +292,7 @@ function createWorkspaceCheckTool(runner, checks, sessionId, log, workspace) {
     definition: {
       name: WORKSPACE_CHECK_TOOL_NAME,
       description:
-        'Run ONE pre-authorized operator-authored ordinary-workspace check by checkId. Every invocation requires fresh human approval and returns a structured process receipt. Read the relevant changed files in this turn before checking to bind their versions to the receipt. ' +
+        'Request ONE listed ordinary-workspace check by checkId. Every invocation requires fresh human approval and returns a structured process receipt. Read the relevant changed files in this turn before checking to bind their versions to the receipt. ' +
         `${WORKSPACE_CHECK_UNCONFINED_WARNING} Available checks: ${listed}`,
       inputSchema: {
         type: 'object',
@@ -414,6 +420,7 @@ export function createTeammateActorHost(options) {
     taskBoard,
     workspaceChecks,
     confinedSnapshotChecks,
+    confirmNativeWorkspaceCheck,
     stateRoot,
   } = options
   if (
@@ -440,6 +447,19 @@ export function createTeammateActorHost(options) {
     throw new TypeError('teammate actor host taskBoard must be a shared task-board service.')
   const checkPilot = normalizeWorkspaceChecks(workspaceChecks, workspace)
   const confinedPilot = normalizeConfinedSnapshotChecks(confinedSnapshotChecks)
+  if (confirmNativeWorkspaceCheck !== undefined && typeof confirmNativeWorkspaceCheck !== 'function')
+    throw new TypeError('confirmNativeWorkspaceCheck must be a function.')
+  // Native requests have no standing testExecute grant. The desktop decides
+  // each exact command at execution time. Explicit catalogs always take priority.
+  const nativeRoles = ['test_engineer', 'diagnostician'].filter(role => {
+    const capabilities = roleCapabilities(role)
+    return capabilities.includes('read') && capabilities.includes('search')
+  })
+  const nativeChecks = workspaceChecks === undefined && confinedSnapshotChecks === undefined &&
+    !workspace.managedCommandIssue && nativeRoles.length && confirmNativeWorkspaceCheck
+    ? nativeWorkspaceChecks(workspace, confirmNativeWorkspaceCheck)
+    : undefined
+  const canRequestCheck = role => !!nativeChecks && nativeRoles.includes(role)
   const bindingsRoot = actorRoot ?? path.join(workspace.root, '.teammate-actors')
   if (!isNonEmpty(bindingsRoot)) throw new TypeError('teammate actor host requires a bindings root.')
   if (!Array.isArray(config.rootAuthorizedCapabilities) || !Array.isArray(config.availableCapabilities)) {
@@ -525,13 +545,14 @@ export function createTeammateActorHost(options) {
 
   async function terminalFact(actor, turn, settled) {
     const usage = await actor.loc.turnUsage(actor.log, turn.inputId, settled.start).catch(() => null)
-    const verification = actor.role === 'test_engineer'
-      ? turnVerification(openTextEventHistory(actor.log), turn.inputId, settled.start)
+    const verification = actor.role === 'test_engineer' || actor.role === 'diagnostician'
+      ? teammateTurnVerification(actor.role, openTextEventHistory(actor.log), turn.inputId, settled.start)
       : undefined
     const summary = summarizeTeammateTurn(settled, usage, actor.limits, verification)
     const type = TERMINAL_FACT[settled.status]
     if (!type) throw localFailure('TEAMMATE_ACTOR_UNKNOWN_OUTCOME', '隊友回合沒有可回報的終止狀態。')
     return {
+      verification,
       fact: { type, memberId: actor.memberId, turnId: turn.turnId, summary },
       info: {
         memberId: actor.memberId,
@@ -591,6 +612,7 @@ export function createTeammateActorHost(options) {
       }
     })().finally(() => {
       turn.finished = true
+      actor.checkRequests?.delete(turn.inputId)
       actor.turns.delete(turn.turnId)
     })
     turn.done = done
@@ -633,6 +655,7 @@ export function createTeammateActorHost(options) {
   function describeRole(role) {
     const capabilities = roleCapabilities(role)
     const checks = offeredChecks(role, capabilities)
+    if (canRequestCheck(role)) checks.workspace = nativeChecks.catalog()
     return {
       read: capabilities.includes('read'),
       search: capabilities.includes('search'),
@@ -719,7 +742,18 @@ export function createTeammateActorHost(options) {
     }
   }
 
-  async function launchMember(effect) {
+  async function prepareCheckRequests(requests, inputIds, sessionId, log, signal, restored = false) {
+    const runner = await nativeChecks.open(signal)
+    if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
+    if (!runner) return
+    const tool = createWorkspaceCheckTool(runner, runner.catalog(), sessionId, log, workspace)
+    // Only the verified, unstarted inputs below may request this newly
+    // discovered check after a restart. No approval survives the restart.
+    if (restored) tool.requiresLiveAdmission = false
+    for (const inputId of inputIds) requests.set(inputId, { runner, tool })
+  }
+
+  async function launchMember(effect, verifiedQueue) {
     if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'launch-member')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'launchMember 只接受 launch-member 效果。')
@@ -733,6 +767,7 @@ export function createTeammateActorHost(options) {
     const existing = actors.get(effect.memberId)
     if (existing) return { sessionId: existing.sessionId }
     const capabilities = roleCapabilities(effect.role)
+    const checkRequests = canRequestCheck(effect.role) ? new Map() : undefined
     const canEdit = capabilities.includes('edit')
     const childSessionId = teammateChildSessionId(root, effect.memberId)
     const freshBinding = await bindChild(
@@ -771,7 +806,20 @@ export function createTeammateActorHost(options) {
     try {
       // Never redirect an existing teammate's history to a subsequently
       // selected role default. Reopen only its previously admitted model.
-      const prior = !freshBinding && openTextEventHistory(log).inputs.at(-1)
+      const inputs = freshBinding ? [] : openTextEventHistory(log).inputs
+      const prior = inputs.at(-1)
+      queueController = new AbortController()
+      // Opening core can immediately drain the queue. Only rebuild requests
+      // for the exact assignments verified during the passive recovery pass.
+      if (checkRequests && verifiedQueue?.length) {
+        const queued = inputs.filter(input => input.status === 'queued' || input.status === 'started')
+        if (queued.length !== verifiedQueue.length || queued.some((input, index) =>
+          input.status !== 'queued' || input.origin?.kind !== HOST_ORIGIN.kind || input.origin.purpose !== HOST_ORIGIN.purpose ||
+          input.inputId !== verifiedQueue[index].id || input.text !== verifiedQueue[index].body))
+          throw localFailure('TEAMMATE_RECOVERY_CONFLICT', '隊友的待執行工作已變更，無法安全恢復。')
+        const ids = queued.filter(input => input.approval === 'ask-all').map(input => input.inputId)
+        if (ids.length) await prepareCheckRequests(checkRequests, ids, childSessionId, log, queueController.signal, true)
+      }
       const rawModel = await childModel({
         ...(prior && { previousBinding: prior.binding ?? null }),
         memberId: effect.memberId,
@@ -835,16 +883,17 @@ export function createTeammateActorHost(options) {
       const info = { memberId: effect.memberId, role: effect.role, capabilities, canEdit }
       const approve = approveTool ?? defaultApprove
       const progress = sendProgress && createTeammateProgressTool(root, effect.memberId, childSessionId, sendProgress)
-      queueController = new AbortController()
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
         queueSignal: queueController.signal,
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
-        extraInstructions: roleInstructions(effect.role, !!progress, workspaceCheckAllowed || confinedSnapshotCheckAllowed || confinedSnapshotCommandAllowed),
+        extraInstructions: roleInstructions(effect.role, !!progress, !!checkRequests || workspaceCheckAllowed || confinedSnapshotCheckAllowed || confinedSnapshotCommandAllowed),
         // Never lend the child's private grant to a package tool with the same name.
-        toolFilter: (tool) => tool === progress?.tool || allowedToolNames.has(tool.definition.name),
-        operatorTools: () => [...roleTools, ...boardTools, ...(progress ? [progress.tool] : []),
-          ...workspaceCheckTools, ...confinedSnapshotCheckTools, ...confinedSnapshotCommandTools],
+        toolFilter: (tool) => tool === progress?.tool || allowedToolNames.has(tool.definition.name) ||
+          !!checkRequests && [...checkRequests.values()].some(request => request.tool === tool),
+        operatorTools: (inputId) => [...roleTools, ...boardTools, ...(progress ? [progress.tool] : []),
+          ...workspaceCheckTools, ...confinedSnapshotCheckTools, ...confinedSnapshotCommandTools,
+          ...(checkRequests?.has(inputId) ? [checkRequests.get(inputId).tool] : [])],
         requestApproval: (call, context, toolEffect, ...rest) => {
           if (progress && call.name === progress.tool.definition.name)
             return Promise.resolve(progress.approve(call, context, toolEffect))
@@ -876,6 +925,16 @@ export function createTeammateActorHost(options) {
           }
           if (call.name === WORKSPACE_CHECK_TOOL_NAME) {
             const checkId = checkIdFromCall(call)
+            if (checkRequests) {
+              const request = toolEffect === 'execute' && checkId &&
+                checkRequests.get(context.inputId)?.runner.approvalRequestFor(checkId)
+              if (!request) return Promise.resolve('deny')
+              // This only admits the request to the bound runner. Its fresh
+              // native confirmation is mandatory even when a host policy allows.
+              return approveTool
+                ? approveTool(call, context, toolEffect, { ...info, workspaceCheck: request }, ...rest)
+                : Promise.resolve('allow')
+            }
             const request =
               toolEffect === 'execute' &&
               workspaceCheckAllowed &&
@@ -904,6 +963,7 @@ export function createTeammateActorHost(options) {
       log,
       run,
       queueController,
+      checkRequests,
       limits: config.limits ?? {},
       unstarted: [],
       turns: new Map(),
@@ -922,6 +982,8 @@ export function createTeammateActorHost(options) {
       throw localFailure('TEAMMATE_ACTOR_UNKNOWN', '沒有符合此會話綁定的活躍隊友 actor。')
     const inputId = effect.messageId
     if (!actor.run.session.input(inputId)) {
+      if (actor.checkRequests)
+        await prepareCheckRequests(actor.checkRequests, [inputId], actor.sessionId, actor.log, actor.queueController.signal)
       await actor.run.submit(
         inputId,
         effect.body,
@@ -991,11 +1053,11 @@ export function createTeammateActorHost(options) {
     if (settled.status === 'stopped' || settled.status === 'cancelled' || settled.status === 'interrupted') {
       // The interrupt acknowledgement is the only terminal delivery. Retain
       // evidence committed before cancellation without waking the watcher.
-      if (actor.role === 'test_engineer' && Number.isSafeInteger(settled.start)) {
-        const { fact } = await terminalFact(actor, { inputId, turnId: effect.turnId }, {
+      if (Number.isSafeInteger(settled.start) && ['test_engineer', 'diagnostician'].includes(actor.role)) {
+        const { fact, verification } = await terminalFact(actor, { inputId, turnId: effect.turnId }, {
           ...settled, status: 'interrupted', answer: null,
         })
-        return { outcome: 'interrupted', summary: fact.summary }
+        if (actor.role === 'test_engineer' || verification) return { outcome: 'interrupted', summary: fact.summary }
       }
       return { outcome: 'interrupted', summary: 'Cancelled child actor turn.' }
     }
@@ -1192,6 +1254,12 @@ export function createTeammateActorHost(options) {
     },
     readBinding,
     roleCapabilities: describeRole,
+    ...(nativeChecks && {
+      refreshWorkspaceChecks: nativeChecks.refresh,
+      workspaceCheckDetails: () => nativeChecks.catalog().map(({ id, title, description }) => ({
+        id, name: title, path: description,
+      })),
+    }),
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),
     maxOutputTokens: outputTokenLimit,
     shutdown,

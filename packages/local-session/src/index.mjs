@@ -371,7 +371,7 @@ const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() :
 /** @typedef {import('./project-sources.mjs').ResolvedProjectSource} ResolvedProjectSource */
 /** @typedef {{id:string,primaryFolderId:string,folders:readonly {id:string,project:string,directoryId:string,path:string,name?:string,membership?:string}[]}} ProjectSelection */
 /** @typedef {NonNullable<import('@ih-neo/core').SessionOptions['requestApproval']>} CoreApproval */
-/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal, projectSource?:NonNullable<Awaited<ReturnType<typeof sourceApproval>>>,goalTool?:{builtIn:true,automatic?:"create"|"complete"},builtInServiceRead?:string])=>ReturnType<CoreApproval>} LocalApproval */
+/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal, projectSource?:NonNullable<Awaited<ReturnType<typeof sourceApproval>>>,goalTool?:{builtIn:true,automatic?:"create"|"complete"|"edit"|"clear"|"replace"},builtInServiceRead?:string])=>ReturnType<CoreApproval>} LocalApproval */
 /** @typedef {import('./runtime-modules.mjs').RuntimeEntry} RuntimeEntry */
 /** @typedef {import('./tool-profile.mjs').ToolPackage} ToolPackage */
 
@@ -1478,6 +1478,14 @@ export async function localWorkspace(directory, options = {}) {
           : base
         const reply = closingReply(inputId, request.start)
         if (reply) return prompt + '\n\n' + reply.notice
+        const admitted = session?.input(inputId)?.origin
+        if (admitted?.kind === 'goal') {
+          const latest = currentGoalOrigin(inputId)
+          if (latest?.revision > admitted.revision)
+            return prompt + '\n\nThe goal changed during this round. Follow the latest objective and user directions. ' +
+              'Keep all user requirements that still apply. Reuse verified results. Current update_goal arguments: ' +
+              JSON.stringify({ goal_id: latest.goalId, revision: latest.revision })
+        }
         if (!goalSuggestion || request.step !== request.start) return prompt
         const input = session?.input(inputId)
         if (!(input?.admitted > openedThrough)) return prompt
@@ -1503,6 +1511,12 @@ export async function localWorkspace(directory, options = {}) {
         command: id => goalV3For(sessionId, goalBirth).lookup(id),
         legacy: () => goalRuns.local(sessionId, goalBirth),
       })
+      // An in-place edit changes which revision this live ticket may control.
+      // Usage and the committed admission continue to use the original origin.
+      const currentGoalOrigin = id => {
+        const origin = session?.input(id)?.origin
+        return goalV3Coordinator?.effectiveOrigin?.(id, origin) ?? origin
+      }
       const permitGoalV3Retry = async request => {
         const input = session?.input(request.inputId)
         if (!goalV3Coordinator || input?.origin?.kind !== 'goal' || input.status !== 'started' ||
@@ -1513,7 +1527,7 @@ export async function localWorkspace(directory, options = {}) {
             goal.status === 'paused') return false
         // The host can still authorize a final answer after a model-reported completion.
         if (goal.status === 'active') {
-          if (goal.ref.revision !== input.origin.revision || goalV3Coordinator.activation() !== 'armed') return false
+          if (goal.ref.revision !== currentGoalOrigin(request.inputId)?.revision || goalV3Coordinator.activation() !== 'armed') return false
         } else if (!authorizeEffect) return false
         return allowGoalV3Retry(goalMeterFor(sessionId, goalBirth), ledger, view, request)
       }
@@ -1749,14 +1763,14 @@ export async function localWorkspace(directory, options = {}) {
         const programReads = goalV3Live ? new Map() : undefined
         const control = goalStore && goalV3TurnControl({
           store: goalStore, legacy: goalDomain, activation: goalV3Coordinator, inputFor: id => session?.input(id),
-          allowGoalSuggestion, canCreateGoal,
+          allowGoalSuggestion, canCreateGoal, hasCurrentGoalRef,
         })
         const goalV3Mounted = goalV3Live
           ? goalV3Tools({
               sessionId,
               store: goalStore,
               control,
-              originFor: (inputId) => session?.input(inputId)?.origin,
+              originFor: currentGoalOrigin,
               canCreateGoal,
               canResumeGoal,
               activation: goalV3Coordinator,
@@ -1767,12 +1781,14 @@ export async function localWorkspace(directory, options = {}) {
             }).map((tool) => ({
               ...tool,
               async execute(args, ctx) {
+                const origin = currentGoalOrigin(ctx.inputId)
                 const output = await tool.execute(args, ctx)
                 if (tool.effect === 'write' && !output?.errorCode) {
-                if (tool.definition.name === 'update_goal') {
-                  const reply = goalClosingReply(session.input(ctx.inputId), ctx, args.action, output)
-                  if (reply) goalReply = reply
-                }
+                  if (tool.definition.name === 'update_goal') {
+                    const reply = goalClosingReply({ origin, start: session.input(ctx.inputId)?.start }, ctx, args.action, output)
+                    if (reply) goalReply = reply
+                    if (goalV3Coordinator.change && ['edit', 'clear', 'replace'].includes(args.action)) return output
+                  }
                   try {
                     await goalV3Coordinator.wake()
                   } catch {

@@ -59,14 +59,17 @@ function expectRejected(state, command, reason) {
 }
 
 describe('session goal lifecycle v3 creation and revisions', () => {
-  it.each(['active', 'paused', 'blocked', 'complete'])('clears only the current %s goal on an exact user request', status => {
+  it.each(['active', 'paused', 'blocked', 'complete'])('clears only the current %s goal with its exact ref', status => {
     const initial = apply(empty(), create())
     const prior = status === 'active' ? initial : apply(initial.state, user(initial.state,
       status === 'paused' ? 'pause' : status, 'change',
       status === 'blocked' ? { reason: { code: 'waiting', message: 'Waiting for input.' } } : {}))
     const state = prior.state
     const command = user(state, 'clear', 'remove')
-    for (const actor of ['model', 'host']) expectRejected(state, { ...command, actor }, 'invalid-command')
+    expectRejected(state, { ...command, actor: 'host' }, 'invalid-command')
+    const model = { ...command, actor: 'model' }
+    expect(apply(state, model).state.goal).toBeNull()
+    expectRejected(state, { ...model, objective: 'Not a clear' }, 'invalid-command')
     expectRejected(state, { ...command, expected: null }, 'invalid-command')
     expectRejected(state, { ...command, evidence: ['Not a completion'] }, 'invalid-command')
     expectRejected(state, { ...command, expected: { ...command.expected, id: 'other' } }, 'stale-ref')
@@ -150,7 +153,7 @@ describe('session goal lifecycle v3 creation and revisions', () => {
     expectRejected(initial, create({ commandId: '  ' }), 'invalid-command')
   })
 
-  it('replaces only a completed goal and keeps journal sequence global', () => {
+  it('allows user create to replace only a completed goal and keeps journal sequence global', () => {
     const started = apply(empty(), create()).state
     for (const status of ['active', 'paused', 'blocked']) {
       let state = started
@@ -202,6 +205,90 @@ describe('session goal lifecycle v3 creation and revisions', () => {
     expect(done.state.goal.ref).toEqual({ sessionId, id: 'first', revision: 2 })
     const restored = replaySessionGoalV3(sessionId, [first.event, done.event, second.event, paused.event])
     expect(restored.goal).toEqual(paused.state.goal)
+  })
+})
+
+describe('host-attested model changes', () => {
+  it.each(['active', 'paused', 'blocked', 'complete'])('checks edits and atomic replacement during an open round (%s)', status => {
+    const initial = apply(empty(), create({ maxGoalRounds: 5, budgetTokens: 80 }))
+    const started = apply(initial.state, admit(initial.state, 'round'))
+    const paid = apply(started.state, usage(started.state, 'paid', 30))
+    const prior = status === 'active' ? paid : apply(paid.state, user(paid.state,
+      status === 'paused' ? 'pause' : status, 'change',
+      status === 'blocked' ? { reason: { code: 'waiting', message: 'Waiting.' } } :
+        status === 'complete' ? { evidence: ['Original result'] } : {}))
+    const state = prior.state
+    const edit = user(state, 'edit', 'revise', { actor: 'model', objective: '  Revised  ' })
+    if (status === 'complete') expectRejected(state, edit, 'goal-complete')
+    else {
+      const edited = apply(state, edit)
+      expect(edited.state.goal).toEqual({
+        ...state.goal, objective: 'Revised', ref: { ...state.goal.ref, revision: state.goal.ref.revision + 1 },
+      })
+      expectRejected(edited.state, { ...edit, commandId: 'stale' }, 'stale-ref')
+      expect(transitionSessionGoalV3(edited.state, { ...edit, objective: 'Revised' }).kind).toBe('duplicate')
+    }
+    const replace = { ...edit, type: 'replace', commandId: 'successor' }
+    const next = apply(state, replace)
+    expect(next.state.goal).toEqual({
+      ref: { sessionId, id: 'successor', revision: 1 }, objective: 'Revised',
+      status: status === 'paused' ? 'paused' : 'active',
+      roundsStarted: 0, roundsClosed: 0, openRound: null, usedTokens: 0,
+      maxGoalRounds: status === 'complete' ? null : 4, budgetTokens: status === 'complete' ? null : 50,
+    })
+    expect(next.event).toEqual({ version: 3, sessionId, seq: prior.event.seq + 1, command: { ...replace, objective: 'Revised' } })
+    const events = [initial.event, started.event, paid.event, ...(prior === paid ? [] : [prior.event]), next.event]
+    const replay = replaySessionGoalV3(sessionId, events)
+    expect(replay.goal).toEqual(next.state.goal)
+    expect(transitionSessionGoalV3(replay, replace)).toEqual({ kind: 'duplicate', seq: events.length, revision: 1 })
+    expectRejected(replay, { ...replace, objective: 'Other' }, 'command-conflict')
+    expectRejected(replay, { ...replace, commandId: 'late' }, 'stale-ref')
+    expectRejected(replay, user(state, 'clear', 'remove', { actor: 'model' }), 'stale-ref')
+  })
+
+  it('charges open and closed rounds against one cap through repeated replacements', () => {
+    const replace = (state, id) => user(state, 'replace', id, { actor: 'model', objective: id })
+    const initial = apply(empty(), create({ maxGoalRounds: 3, budgetTokens: 100 }))
+    let state = initial.state
+    const events = [initial.event]
+    const commit = cmd => {
+      const next = apply(state, cmd)
+      events.push(next.event)
+      state = next.state
+    }
+    commit(admit(state, 'first'))
+    commit(close(state, 'close-first'))
+    commit(usage(state, 'pay-first', 25))
+    commit(replace(state, 'B'))
+    expect(state.goal).toMatchObject({ maxGoalRounds: 2, budgetTokens: 75, usedTokens: 0 })
+    commit(admit(state, 'second'))
+    commit(usage(state, 'pay-second', 5))
+    commit(replace(state, 'C'))
+    expect(state.goal).toMatchObject({ maxGoalRounds: 1, budgetTokens: 70, usedTokens: 0 })
+    commit(admit(state, 'third'))
+    expectRejected(state, replace(state, 'D'), 'round-limit')
+    commit(user(state, 'edit', 'raise-rounds', { maxGoalRounds: 4 }))
+    commit(usage(state, 'pay-third', 70))
+    expectRejected(state, replace(state, 'D'), 'budget-exhausted')
+    commit(user(state, 'edit', 'remove-budget', { budgetTokens: null }))
+    commit(replace(state, 'D'))
+    expect(state.goal).toMatchObject({ maxGoalRounds: 3, budgetTokens: null, usedTokens: 0 })
+    expect(replaySessionGoalV3(sessionId, events).goal).toEqual(state.goal)
+  })
+
+  it('keeps objective changes distinct from limit and activation control', () => {
+    const state = apply(empty(), create()).state
+    for (const type of ['edit', 'replace']) {
+      const command = user(state, type, 'change', { actor: 'model', objective: 'New' })
+      for (const patch of [
+        { expected: null }, { expected: { id: 'goal-1', revision: 1 } }, { actor: 'host' },
+        { objective: '' }, { objective: undefined }, { maxGoalRounds: null }, { budgetTokens: 100 },
+        { activationDigest: 'a'.repeat(64) }, { evidence: ['stale'] },
+      ]) expectRejected(state, { ...command, ...patch }, 'invalid-command')
+      expectRejected(state, { ...command, commandId: state.goal.ref.id }, 'command-conflict')
+      expectRejected(state, { ...command, expected: { ...state.goal.ref, sessionId: 'other' } }, 'stale-ref')
+      if (type === 'replace') expectRejected(state, { ...command, actor: 'user' }, 'invalid-command')
+    }
   })
 })
 

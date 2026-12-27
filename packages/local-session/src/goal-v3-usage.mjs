@@ -139,8 +139,9 @@ export function withGoalV3Receipts(ledger, store, inputFor) {
         }
         throw error
       }
-      if (source.status !== 'started' || (await store.read())?.ref.id !== goalId)
-        await store.reconcileUsage(goalId)
+      if (source.status !== 'started') await store.reconcileUsage(goalId)
+      else if ((await store.read())?.ref.id !== goalId)
+        await store.reconcileUsage(goalId, source.inputId)
       return result
     },
   }

@@ -184,9 +184,9 @@ const state = await goals.state() // 待核對用量時另含 usagePending 和 u
 
 `apply`、`command` 和 `finalizeRoundLimit` 提交成功時回傳 `{ status, commandId, seq, revision, event, goal, budget, rounds }`。`status` 是 `applied` 或 `duplicate`。重送相同規範化命令會取得原命令當時的結果，不重複追加。查詢最新狀態請用 `state()` 或 `read()`。相同 ID 改內容或使用過期引用時拋出 `GOAL_V3_COMMAND_REJECTED`，`reason` 分別為 `command-conflict` 或 `stale-ref`。命令格式或 ID 不合規時拋出 `INVALID_GOAL_COMMAND`。
 
-寫入以原生租約序列化，並在鎖內重讀狀態。`record-usage`、`admit-round` 和 `close-round` 只推進 `seq`。`create`、`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear` 會更新生命週期修訂號。主機負責核實使用者授權和模型回合來源。
+寫入以原生租約序列化，並在鎖內重讀狀態。`record-usage`、`admit-round` 和 `close-round` 只推進 `seq`。`create`、`replace`、`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear` 會更新生命週期修訂號。主機負責核實使用者授權和模型回合來源。
 
-只有 `actor:'user'` 可用目前引用提交 `clear`。清除收據的 `revision` 為 `expected.revision + 1`，`goal`、`budget`、`rounds` 均為 `null`。日誌序號及原命令收據保留。清除時尚未結算的用量仍歸原目標，重播清除命令不影響後繼目標。
+使用者和已授權的主代理均能依目前引用提交 `clear`。模型可用 `replace` 以單一指令接替原目標，保留尚未完成任務的剩餘輪數及 Token 門檻。清除收據的 `revision` 為 `expected.revision + 1`，`goal`、`budget`、`rounds` 均為 `null`。日誌序號及原命令收據保留。清除時尚未結算的用量仍歸原目標，重播清除命令不影響後繼目標。
 
 重播時先由 `replaySessionGoalV3` 驗證版本 3 信封、會話、命令、序號鏈與轉移，再逐步以 `transitionSessionGoalV3` 重建並要求每個事件與持久化列完全相等；重複列、混合舊版事件、額外／非規範欄位、亂序、篡改或錯誤會話都以 `GOAL_V3_JOURNAL_INVALID` fail closed。標頭不符、payload 形狀錯誤或寫入前工作區已變更分別沿用 `FEATURE_JOURNAL_INVALID`／`assertWorkspace` 的 `WORKSPACE_CHANGED`，且不追加列。已提交但回應遺失時，以相同命令與 `commandId` 重試會回傳原結果且不重複追加；若外部副作用需要去重，仍由主機負責。
 
@@ -231,7 +231,7 @@ const tools = goalV3Tools({
 
 - 協調器提供 `activation()`、`canArm()`、`arm(request)`，以及面板用的 `armFromControl(request)`。主機提供 `captureAnchor`、`submit`、`cancel`、`turn`、`pendingHuman` 與 `idle`，並在狀態變更後呼叫 `wake()`。`inspect()` 只讀取目前狀態。`stop`、`hold` 和 `close` 的適用範圍見[協調器文件](../../docs/goal-v3-coordinator.md)。
 - [Desktop 控制列](../../apps/desktop/src/GoalV3Dock.jsx)可從空白工作區對話用 `/goal` 開啟，只需填寫目標文字並選「建立並開始」。完成或受阻由模型回報，主機核對收據及限制。完成後控制列隱藏，仍可用 `/goal` 查看詳情。清除會中止後續派工並保留歷史。清除後建立新目標時，[主機](../../apps/desktop/src/host.mjs)核對送出時所見的空目標序號或已完成目標的引用。
-- 有效的[完整存取授權](../../apps/desktop/src/window-approvals.mjs)按一般工作區的讀寫政策處理這三個工具。`ask-changes` 下，只有已授權的自動輪次回報同一目標和版本的 `complete` 或 `blocked`，才適用[主機終態回報核准](../../docs/goal-v3-tools.md#執行時授權與-actor-映射)。此流程不授予外部操作權限。
+- 主機僅對目前版本和實際授權的內建目標工具套用[核准規則](../../docs/goal-v3-tools.md#執行時授權與-actor-映射)。`edit`、`clear`、`replace` 可在執行中由主代理決定，不會改變外部操作的權限。
 - `goal-v3-runs` 另存派送意圖、執行身分和舊輪結算。聊天建立或恢復時記錄 `originRequest`，已用來建立目標的插話不會再次攔截首輪。較新的停止或改向優先。派送不明時先核實原結果，不重送舊輪。[重試紀錄](src/retry-progress.mjs)保留已用次數與最早重試時間。
 - `goal-v3/read` 可在受阻時回傳 `lastVerification`，分列最後一輪的驗收拒絕與實際停派原因。即使自動回合尚未達模型回報受阻的三輪預設門檻，主機仍可按較短的輪數上限停派。
 - `budgetTokens` 預設不設門檻，成功回合不會單因缺少用量中斷。設定門檻後，已達額或無法判定是否達額時不開新輪，進行中的輪次仍可能超額。僅缺用量時保留待核狀態，補齊後按最新授權判斷能否續輪。已驗收的工作可先結案。相關案例見 [Desktop 回合測試](../../apps/desktop/test/goal-v3-coordinator.test.mjs)、[重開與結算測試](../../apps/desktop/test/goal-meter-restart.test.mjs)及[用量測試](test/goal-v3-usage.test.mjs)。
@@ -248,7 +248,7 @@ const tools = goalV3Tools({
 
 [等待服務](src/teammates-wait.mjs) 在第一次讀取前訂閱本機紀錄，收到變更時重讀狀態。其他程序的變更以低頻補查處理。直接呼叫和 PTC 都能取消等待。子代理可以繼續工作，稍後的報告會直接顯示。主回合停止等待後，主機只確認收件，不會為轉述再呼叫模型。[使用方式與模型設定](../../docs/agent-teams.md)。
 
-角色工具由主機根據有效權限及已配置的檢查清單提供。交付前可透過 `list_agents({includeCapabilities:true})` 取得各角色的 `read`、`search`、`edit` 及 `checks`。沒有可執行的檢查時，`checks` 是空物件。檢查清單僅列出 ID，命令、目錄與參數保留在主機。測試工程師與診斷工程師沒有編輯權，也沒有任意 Shell 權限。工作區檢查與隔離快照檢查分別核准，詳見[操作說明](../../docs/agent-teams.md)和[角色工具](teammates-actor-host.md)。
+角色工具由主機根據有效權限及目前的檢查清單提供。派工前應透過 `list_agents({includeCapabilities:true})` 取得各角色的 `read`、`search`、`edit` 及 `checks`。沒有可執行的檢查時，`checks` 是空物件。角色的檢查清單按類別列出 ID。內建檢查另在回覆的 `workspaceChecks` 列出 ID、名稱和工作區相對路徑。執行檔和命令參數保留在主機。測試工程師與診斷工程師沒有編輯權，也沒有任意 Shell 權限。工作區檢查與隔離快照檢查分別核准，詳見[操作說明](../../docs/agent-teams.md)和[角色工具](teammates-actor-host.md)。
 
 測試工程師的回合摘要可包含 `verification`，以已提交的主機紀錄核對檢查。只列最近八項 `{tool, id, status, exitCode}` 和省略項目數，狀態為 `passed`、`failed`、`unrun` 或 `unknown`。已知輸出被截斷時另附 `outputTruncated: true`，即使退出碼為零也不列為通過。沒有證據或摘要空間不足時，不能把缺少這個欄位解讀為測試通過。歷史活動的 `verificationTurnId` 必須符合所選回合。只有主機紀錄可作為依據，模型自行輸出的文字不能產生檢查收據。
 
@@ -257,6 +257,12 @@ Root 回合生命週期校正：service 新增 `rootTurnStarted(turnId)` / `root
 Close race 修正：Desktop `host.close()` 不再提前清空 `teamServices`；關閉期間保留 root lifecycle observer 與 entry，先取消 queued host-origin wake（避免其推進成新 root turn），再取消實際 started root inputs，讓真實 stopped/interrupted terminal facts 經 observer 進入 `rootLifecycle` 鏈並以 pump disabled 持久化；在 actor drain 與 `targets.close()` 後以同一個 6 秒 bounded deadline 等待各 entry chain 排空，之後才移除 entry。關閉後才提交的新 `turn/start` 被拒絕，cleanup 後事件忽略；若 timeout 或無真實 terminal 不會偽造 receipt。Live DeepSeek harness timeout cleanup 以 2.5 秒 bounded wait 等真實 root lifecycle settle，並分開記錄 pre-cleanup/pre-close 與 post-close ledger/root truth。Deterministic Desktop shutdown regression 覆蓋 cancel 後立即 close、queued host completion wake 被取消或如實 stopped、pure root 回 idle 且無 lifecycle errors。
 
 Team 子代理每輪不設工具呼叫次數上限。Desktop 的 `config.maxToolCalls` 只套用到主對話。子代理仍受同時執行數量、角色權限及個別操作核准約束。只有獲授編輯權的開發工程師可以修改工作區檔案。可執行的檢查由角色、主機授權及檢查清單共同決定，主代理可用 `list_agents({includeCapabilities:true})` 核對每個角色可用的 ID。沒有合適的檢查時，主代理可在自身核准範圍內接手，並標明執行者、實際結果和未執行項目的原因。
+
+一般工作區的桌面主機可注入 `confirmNativeWorkspaceCheck(request, { signal })`。沒有明確工作區清單或隔離快照設定時，具讀取及搜尋權的測試工程師、診斷工程師可以請求執行內建檢查。主機在建立 Team、透過 `list_agents({includeCapabilities:true})` 更新清單和交付新指派時檢查現有檔案。新增測試後可沿用既有對話。嵌套私人資料夾的工作區不提供內建檢查。
+
+- Node 僅選取根目錄、`test/`、`tests/` 第一層的 `test`、`*.test`、`*.spec` JavaScript 檔案（`.js`、`.mjs`、`.cjs`），並核對檔案前段的 `node:test` 匯入。一次執行一個明確檔案。
+- Vitest 使用根目錄 `package.json` 中 `@ih-neo/test-catalog` 可辨識的直接腳本，重建 `run` 參數。僅使用工作區內已安裝的 Vitest，略過套件管理器、生命週期鉤子和串接指令。程式不安裝依賴。
+- 每項檢查均使用主機 Node、固定參數和原生逐次確認。啟動前核對已選的入口檔版本。請注意這些檢查沒有作業系統隔離，可執行專案程式、讀寫檔案及存取網路。檢查收據只記錄本次程序結果，不能證明未涵蓋的測試通過。
 
 GA1：1) Desktop `desktopTeammateApprove` 與 actorHost defaultApprove 將 team board 權限拆分：`team_task_list`/`team_task_get` 僅 `read` 效果允許，`team_task_create`/`team_task_update` 僅 `write` 允許，效果／工具名稱不符一律拒絕；真實 Desktop reviewer 子會話已驗證 list/create/get。2) 新增 host-owned 可選 `maxOutputTokens`（正安全整數，非法值先拒絕；省略保持模型既有預設）：service 轉交 actorHost，actorHost 傳入 `loc.execute`、modelFactory context、child binding 與 fake model request；Desktop 只在 `config.maxOutputTokens` 有值時傳入子會話，root 路徑不變；模型不可設定或提高，也不寫入 pure policy。3) 提示與工具描述加入有界靜態審閱（直接 verdict、截斷需明說 inconclusive/failed）、實作與編寫測試須有編輯權、執行檢查須有對應角色及 ID、靜態審閱與工作進度不能代替檢查收據、完成狀態以對應回合的收據為準（`MODEL_TRUNCATED` 非遺失或 hang）、勿重複 reviewer 或無限期重試 deterministic failure、證據足夠即收尾；只作自然引導，不強迫工具角色、不宣稱虛假成功。4) failed summary 加入 typed `code`（如 `MODEL_TRUNCATED`），`list_agents`/`wait_agent` agent view 新增 `lastReceipt{turnId,status,failureCode,summary}` 與 `failureCode`，即使 completion/failure mail 已 acknowledged（messages empty）仍可看到真實 terminal 狀態，不隱藏失敗。
 

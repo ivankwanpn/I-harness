@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -12,7 +12,7 @@ import {
   BIRTH, CONFIG, ROOT_ACTOR, SESSION, createFixture, createWorld, spawnCommand, teammatesConfig,
 } from './teammates-fixture.mjs'
 
-it.each(['complete', 'shutdown', 'changed route', 'timeout'])('tracks follow-ups sent to a running child through %s', async mode => {
+it.each(['complete', 'shutdown', 'changed route', 'timeout', 'native checks'])('tracks follow-ups sent to a running child through %s', async mode => {
   const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-followup-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const workspaceDir = path.join(directory, 'workspace')
@@ -25,16 +25,30 @@ it.each(['complete', 'shutdown', 'changed route', 'timeout'])('tracks follow-ups
   const wakes = []
   const first = Promise.withResolvers()
   const changed = mode === 'changed route'
-  const reopen = mode === 'shutdown' || changed
+  const native = mode === 'native checks'
+  const reopen = mode === 'shutdown' || changed || native
+  const checkFrames = []
+  const approvals = []
+  if (native) await writeFile(path.join(workspaceDir, 'before.test.mjs'), [
+    "import { test } from 'node:test'",
+    "import { appendFileSync } from 'node:fs'",
+    "test('restored', () => appendFileSync('runs.txt', 'once\\n'))",
+  ].join('\n'))
   // The live test model holds its first turn in memory. After a restart the
   // core must restore each queued input using the route saved at admission.
   let binding = { version: 1, model: 'fixture', profile: null, fingerprint: 'f'.repeat(64) }
   if (reopen) {
     const peer = await startLocalModels({
-      handleTool({ body }) {
+      handleTool({ body, result }) {
+        if (native && result) return { text: 'done ' + result.id }
         const prompt = JSON.stringify(body.messages.at(-1).content)
         const id = /Check (second|third)/.exec(prompt)?.[1]
         calls.push(id)
+        if (native) {
+          const tool = body.tools.find(entry => entry.function.name === 'run_workspace_check')?.function
+          checkFrames.push(tool?.description)
+          if (tool) return { tool: tool.name, id, args: { checkId: tool.parameters.properties.checkId.enum[0] } }
+        }
         return { text: 'done ' + id }
       },
     })
@@ -52,6 +66,7 @@ it.each(['complete', 'shutdown', 'changed route', 'timeout'])('tracks follow-ups
     binding,
     async generate(request, emit) {
       calls.push(request.inputId)
+      if (native) checkFrames.push(request.tools.find(tool => tool.name === 'run_workspace_check')?.description)
       if (calls.length === 1) {
         if (reopen)
           request.signal.addEventListener('abort', () => first.reject(request.signal.reason), { once: true })
@@ -66,6 +81,10 @@ it.each(['complete', 'shutdown', 'changed route', 'timeout'])('tracks follow-ups
     root: { sessionId: SESSION, birth: BIRTH, memberId: SESSION },
     config: teammatesConfig({ limits: { ...CONFIG.limits, maxSummaryChars: 1024 } }),
     ledgerRoot: path.join(directory, 'ledger'),
+    ...(native && { confirmNativeWorkspaceCheck(request) {
+      approvals.push(request)
+      return approvals.length === 1
+    } }),
     // Match Desktop's restore path before core opens the queued inputs.
     modelFactory({ previousBinding }) {
       if (reopen && previousBinding !== undefined) {
@@ -125,6 +144,7 @@ it.each(['complete', 'shutdown', 'changed route', 'timeout'])('tracks follow-ups
       expect(calls).toEqual(ids.slice(0, 1))
       expect(reports).toEqual([])
       await service.close()
+      if (native) await rename(path.join(workspaceDir, 'before.test.mjs'), path.join(workspaceDir, 'after.test.mjs'))
       if (changed) {
         replacement = await startLocalModels()
         onTestFinished(() => replacement.close())
@@ -132,7 +152,17 @@ it.each(['complete', 'shutdown', 'changed route', 'timeout'])('tracks follow-ups
       }
       service = await createTeammatesService(options)
     } else first.resolve()
-    await vi.waitFor(() => expect(reports).toHaveLength(ids.length), { timeout: 5000 })
+    await vi.waitFor(() => expect(reports).toHaveLength(ids.length), { timeout: native ? 12000 : 5000 })
+    if (native) {
+      expect(checkFrames).toEqual([
+        expect.stringContaining('before.test.mjs'),
+        expect.stringContaining('after.test.mjs'),
+        expect.stringContaining('after.test.mjs'),
+      ])
+      expect(approvals.map(item => item.argv)).toEqual(Array(2).fill([process.execPath, '--test', './after.test.mjs']))
+      expect(reports.slice(1).map(item => item.verification.checks[0].status)).toEqual(['passed', 'unrun'])
+      expect(await readFile(path.join(workspaceDir, 'runs.txt'), 'utf8')).toBe('once\n')
+    }
     expect(reports.slice(1).map(({ status, code, answer }) => ({ status, code, answer }))).toEqual(
       expected.slice(1).map(answer => changed
         ? { status: 'failed', code: 'MODEL_BINDING_CHANGED', answer: null }
@@ -406,6 +436,8 @@ it.each([
   ['initial started', ['started'], true],
   ['second started', ['done', 'started'], true],
   ['first receipt pending', ['done', 'started'], true],
+  ['first receipt pending with queued test', ['done', 'queued'], false],
+  ['first receipt pending with scoped test', ['done', 'queued'], false],
   ['third started', ['done', 'done', 'started'], true],
   ['second queued', ['done', 'queued'], false],
   ['both queued', ['done', 'queued', 'queued'], false],
@@ -419,6 +451,9 @@ it.each([
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const project = path.join(directory, 'project')
   await mkdir(project)
+  const queuedTest = scenario.startsWith('first receipt pending with ')
+  const requestedChecks = scenario === 'first receipt pending with queued test'
+  if (queuedTest) await writeFile(path.join(project, 'queued.test.mjs'), "import test from 'node:test'\ntest('queued', () => {})")
   const workspace = await localWorkspace(project, { home: path.join(directory, 'home') })
   onTestFinished(() => workspace.close())
   const root = { sessionId: SESSION, birth: BIRTH }
@@ -432,16 +467,17 @@ it.each([
     revision = result.revision
     return result
   }
-  const calls = []
+  const calls = [], offeredChecks = []
   const modelFactory = vi.fn(() => ({
-    async generate({ inputId }, emit) {
+    async generate({ inputId, tools }, emit) {
       calls.push(inputId)
+      if (queuedTest) offeredChecks.push(tools?.find(t => t.name === 'run_workspace_check')?.description)
       emit('done ' + inputId)
       return { type: 'end' }
     },
   }))
   const actor = createTeammateActorHost({ workspace, root, config, modelFactory, reportFact: vi.fn() })
-  const spawned = await apply(spawnCommand({ role: 'reviewer', brief: 'First task' }), ROOT_ACTOR)
+  const spawned = await apply(spawnCommand({ role: queuedTest ? 'test_engineer' : 'reviewer', brief: 'First task' }), ROOT_ACTOR)
   const launch = spawned.effects.find(e => e.type === 'launch-member')
   const { memberId, operationId } = launch
   const { sessionId } = await actor.ports.launchMember(launch)
@@ -457,6 +493,7 @@ it.each([
       const wrong = (scenario === 'wrong third body' && i === 2) || (scenario === 'wrong result body' && i === 1)
       await record({
         type: 'input/admitted', inputId, text: wrong ? 'Different task' : bodies[i],
+        ...(requestedChecks && { approval: 'ask-all' }),
         ...(scenario === 'missing origin' && i === 1 ? {} : { origin: { kind: 'host', purpose: 'teammate' } }),
       })
       await apply({
@@ -474,7 +511,7 @@ it.each([
       if (i) await record({ type: 'turn/start', inputId })
       if (phases[i] === 'done') await record({ type: 'turn/end', inputId, start, answer: 'answer ' + inputId })
     }
-    if (phases.length > 1 && scenario !== 'first receipt pending') {
+    if (phases.length > 1 && !scenario.startsWith('first receipt pending')) {
       const ended = await apply({ type: 'turn-completed', memberId, turnId: ids[0], summary: 'first done' })
       if (scenario === 'wrong result body') {
         const intent = await ledger.claimDispatch(ended.effects.find(e => e.type === 'start-turn' && e.memberId === memberId), revision)
@@ -487,6 +524,7 @@ it.each([
   let resume
   const service = await createTeammatesService({
     workspace, root, config, ledgerRoot, modelFactory,
+    ...(queuedTest && { confirmNativeWorkspaceCheck: () => false }),
     rootSink: {
       deferRecovery: run => { resume = run },
       deliverMessage: async effect => ({ inputId: effect.messageId, reportOnly: true }),
@@ -510,6 +548,7 @@ it.each([
         expect(state.receipts.map(r => [r.turnId, r.status])).toEqual(ids.map(id => [id, 'completed']))
       }, { timeout: 5000 })
       expect(calls).toEqual(ids.filter((_, i) => phases[i] === 'queued'))
+      if (queuedTest) expect(offeredChecks).toEqual([requestedChecks ? expect.stringContaining('queued.test.mjs') : undefined])
     }
   } finally {
     await service.close()

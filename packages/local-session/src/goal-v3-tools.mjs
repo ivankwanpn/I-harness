@@ -21,7 +21,9 @@ export const CREATE_GOAL_DESCRIPTION =
   'Use for new, sustained work requested directly by the user. Skip single steps and existing or resumed work. ' +
   'Leave automatic rounds unlimited unless the user explicitly sets a limit.'
 export const UPDATE_GOAL_DESCRIPTION =
-  'Update the current goal using its exact goal_id and revision. Complete only after verifying every requirement.'
+  'Use the exact goal_id and revision. You can manage this goal during automatic work without waiting for another user message. ' +
+  'Edit to refine the objective, replace it with a distinct successor, or clear an obsolete goal. ' +
+  'Preserve the user’s requirements and limits. Never discard unfinished work to avoid a blocker. Complete only after verifying every requirement.'
 
 const roundLimitMessage = 'The goal has reached its configured round limit. Do not retry, replace the goal, or raise the limit without explicit user instructions.'
 const tokenLimitMessage = 'The configured token threshold was reached. Automatic rounds have stopped. Do not retry or replace the goal to bypass the threshold.'
@@ -42,6 +44,7 @@ export const GOAL_V3_TOOL_ERROR_CODES = Object.freeze({
   invalidTransition: 'GOAL_TOOL_INVALID_TRANSITION',
   roundLimit: 'GOAL_TOOL_ROUND_LIMIT',
   budgetExhausted: 'GOAL_TOOL_BUDGET_EXHAUSTED',
+  usagePending: 'GOAL_TOOL_USAGE_PENDING',
   commandConflict: 'GOAL_TOOL_COMMAND_CONFLICT',
   commandRejected: 'GOAL_TOOL_COMMAND_REJECTED',
   verificationRequired: 'GOAL_TOOL_VERIFICATION_REQUIRED',
@@ -49,7 +52,8 @@ export const GOAL_V3_TOOL_ERROR_CODES = Object.freeze({
   activationFailed: 'GOAL_TOOL_ACTIVATION_FAILED',
 })
 
-const UPDATE_ACTIONS = Object.freeze(['edit', 'pause', 'resume', 'complete', 'blocked'])
+const CHANGE_ACTIONS = ['edit', 'replace', 'clear']
+const UPDATE_ACTIONS = Object.freeze([...CHANGE_ACTIONS, 'pause', 'resume', 'complete', 'blocked'])
 const UPDATE_KEYS = new Set([
   'goal_id',
   'revision',
@@ -84,10 +88,10 @@ const UPDATE_GOAL_INPUT_SCHEMA = Object.freeze({
       type: 'string',
       enum: [...UPDATE_ACTIONS],
       description:
-        'edit, pause, and resume require a direct top-level human request. complete and blocked are also allowed ' +
-        'during an automatic continuation of this goal; blocked is rejected before the configured minimum round count.',
+        'edit keeps the goal and its progress. replace starts a different goal. clear removes the goal without marking it complete. ' +
+        'These actions also work in this goal’s automatic round. pause and resume require a direct user turn.',
     },
-    objective: { type: 'string', description: 'Replacement objective; valid only with action edit.' },
+    objective: { type: 'string', description: 'Full updated objective for edit or replace, including all remaining constraints.' },
     max_goal_rounds: {
       type: 'number',
       description: 'For edit only. Use a positive integer only when the user explicitly changes the limit. Omit or use 0 to keep the current setting.',
@@ -233,7 +237,8 @@ export async function goalV3Suggestion({
 // One foreground turn can own at most one creation. Only an actual applied
 // receipt from this actor can make its completion eligible. Core reuses the
 // exact approval context for dispatch, including for nested program calls.
-export function goalV3TurnControl({ store, legacy, activation, inputFor, allowGoalSuggestion, canCreateGoal }) {
+export function goalV3TurnControl({ store, legacy, activation, inputFor, allowGoalSuggestion, canCreateGoal,
+  hasCurrentGoalRef }) {
   let turn
   const checked = new WeakSet()
   async function legacyFree() {
@@ -247,6 +252,17 @@ export function goalV3TurnControl({ store, legacy, activation, inputFor, allowGo
   }
   function sameTurn(ctx) {
     return ctx.liveAdmission === true && turn && turn.inputId === ctx.inputId && turn.start === ctx.start
+  }
+  // A live automatic round already has a specific goal. It does not
+  // need a second user instruction to refine or retire that goal.
+  function canChange(ctx, goal) {
+    const input = inputFor(ctx.inputId)
+    if (ctx.signal.aborted || input?.status !== 'started' || input.start !== ctx.start || !goal) return false
+    const origin = activation?.effectiveOrigin?.(ctx.inputId, input.origin) ?? input.origin
+    if (goalOriginMatches(origin, goal)) return true
+    if (!isHumanOrigin(origin)) return false
+    return !hasCurrentGoalRef || (sameTurn(ctx) && turn.ref?.id === goal.ref.id &&
+      turn.ref.revision === goal.ref.revision) || hasCurrentGoalRef(ctx.inputId, goal.ref)
   }
   function matches(ctx, action, view) {
     const input = inputFor(ctx.inputId)
@@ -262,15 +278,27 @@ export function goalV3TurnControl({ store, legacy, activation, inputFor, allowGo
   }
   return {
     legacyFree,
+    canChange,
+    changed(ctx, ref) {
+      if (isHumanOrigin(inputFor(ctx.inputId)?.origin)) turn = { inputId: ctx.inputId, start: ctx.start, ref }
+    },
     offered(inputId, start, seq) {
       if (turn?.inputId !== inputId || turn.start !== start) turn = { inputId, start, seq }
     },
     async automatic(call, ctx) {
-      if (!sameTurn(ctx) || (call.name !== 'create_goal' && call.name !== 'update_goal')) return
+      if (call.name !== 'create_goal' && call.name !== 'update_goal') return
       try {
         const args = JSON.parse(call.argumentsJson)
         const create = call.name === 'create_goal'
         const parsed = create ? parseCreateArgs(args) : parseUpdateArgs(args)
+        if (!parsed.error && ctx.liveAdmission === true && CHANGE_ACTIONS.includes(parsed.action) &&
+            !parsed.maxGoalRounds && (parsed.action !== 'edit' || parsed.objective?.trim())) {
+          const goal = (await store.state()).goal
+          if (goal?.ref.id === parsed.goalId && goal.ref.revision === parsed.revision && canChange(ctx, goal))
+            return parsed.action
+          return
+        }
+        if (!sameTurn(ctx)) return
         if (parsed.error || (create ? turn.ref : parsed.action !== 'complete' ||
             !turn.ref || turn.ref.id !== parsed.goalId || turn.ref.revision !== parsed.revision)) return
         const action = create ? 'create' : 'complete'
@@ -390,11 +418,19 @@ function valueResult(value, errorCode) {
 // since replaced it. The coordinator still authorizes each model request.
 export function goalClosingReply(input, ctx, action, output) {
   const origin = input?.origin
-  if (origin?.kind !== 'goal' || input.start !== ctx.start || output.errorCode ||
-      (action !== 'complete' && action !== 'blocked')) return
+  if (origin?.kind !== 'goal' || input.start !== ctx.start || output.errorCode) return
   let value
   try { value = JSON.parse(output.content) } catch { return }
   const { goal, activation } = value ?? {}
+  if ((action === 'clear' && goal === null) ||
+      (action === 'replace' && goal?.id && goal.id !== origin.goalId && goal.revision === 1)) {
+    return {
+      inputId: ctx.inputId, start: ctx.start, request: ctx.request, read: 'get_goal', content: output.content,
+      notice: 'The previous goal was ' + (action === 'clear' ? 'cleared' : 'replaced') +
+        '. Acknowledge the change briefly. Do not claim completion or start another operation in this turn.',
+    }
+  }
+  if (action !== 'complete' && action !== 'blocked') return
   if (activation !== 'disarmed' || goal?.id !== origin.goalId || goal.revision !== origin.revision + 1 ||
       goal.phase !== action || goal.roundsStarted !== origin.round) return
   return {
@@ -476,7 +512,7 @@ function parseUpdateArgs(args) {
     return {
       error: toolError(
         'GOAL_TOOL_INVALID_UPDATE',
-        'action must be one of edit, pause, resume, complete, or blocked.',
+        'action must be one of ' + UPDATE_ACTIONS.join(', ') + '.',
       ),
     }
   if (objective !== undefined && typeof objective !== 'string')
@@ -500,6 +536,12 @@ function parseUpdateArgs(args) {
         'blocked_reason must be a string when provided.',
       ),
     }
+  if (action === 'replace' || action === 'clear') {
+    if (action === 'replace' && !objective?.trim())
+      return { error: toolError('GOAL_TOOL_INVALID_UPDATE', 'replace requires a non-empty objective.') }
+    if ((action === 'clear' && objective?.trim()) || maxGoalRounds || blockedReason?.trim())
+      return { error: toolError('GOAL_TOOL_INVALID_UPDATE', 'Unexpected fields for ' + action + '.') }
+  }
   return { goalId, revision, action, objective, maxGoalRounds, blockedReason }
 }
 
@@ -530,9 +572,13 @@ function matchesUpdate(existing, expected) {
   )
     return false
   switch (expected.action) {
+    case 'clear':
+      return existing.actor === 'model'
+    case 'replace':
+      return existing.actor === 'model' && existing.objective === expected.objective.trim()
     case 'edit':
       return (
-        existing.actor === 'user' &&
+        (existing.actor === 'user' || existing.actor === 'model') &&
         existing.objective === expected.editReplacement.objective &&
         existing.maxGoalRounds === expected.editReplacement.maxGoalRounds &&
         existing.budgetTokens === undefined
@@ -563,6 +609,9 @@ function conflictFailure() {
 }
 
 function authorityFailure(action) {
+  if (CHANGE_ACTIONS.includes(action))
+    return toolError('GOAL_TOOL_AUTHORITY_REQUIRED',
+      'A goal change requires the live lead conversation or the exact active round of that goal.')
   const detail =
     action === 'create'
       ? 'Creating a goal requires a direct human turn in this live session.'
@@ -581,7 +630,7 @@ function rejectionResult(reason, action) {
     case 'unfinished-goal':
       return toolError(
         'GOAL_TOOL_GOAL_EXISTS',
-        'Another goal is still active, paused, or blocked in this session. Complete it before creating a new goal.',
+        'A goal is still active, paused, or blocked. Read it with get_goal. Use edit to refine it or replace for a distinct task.',
       )
     case 'goal-complete':
       return toolError(
@@ -618,6 +667,9 @@ function rejectionResult(reason, action) {
         'GOAL_TOOL_BUDGET_EXHAUSTED',
         tokenLimitMessage,
       )
+    case 'usage-pending':
+      return toolError('GOAL_TOOL_USAGE_PENDING',
+        'The explicit token threshold requires the previous round’s usage. Do not issue another automatic round yet.')
     case 'command-conflict':
       return toolError(
         'GOAL_TOOL_COMMAND_CONFLICT',
@@ -657,7 +709,7 @@ function failureFrom(cause, action) {
  *   Session-goal v3 adapter (or equivalent) with serialized read-decide-append.
  * @param {(inputId: string) => ({kind: 'human'} | {kind: 'goal', goalId: string, revision: number, round: number} | {kind: 'host', purpose: string} | undefined)} options.originFor
  *   Execution-time lookup of the committed origin for the live input.
- * @param {{activation(): 'armed'|'disarmed', canArm(): boolean, arm(request: object): Promise<boolean>, waitForAcceptance?(inputId: string, ref: object): void}} [options.activation]
+ * @param {{activation(): 'armed'|'disarmed', canArm(): boolean, arm(request: object): Promise<boolean>, change?(request: object, commit: Function): Promise<any>, waitForAcceptance?(inputId: string, ref: object): void}} [options.activation]
  *   Host-owned continuation activation port. Omitted ports report disarmed and reject create/resume before writing.
  * @param {number} [options.blockedAfterConsecutiveRounds=3]
  *   Positive safe-integer lower bound on verified rounds before a goal turn may self-report blocked.
@@ -723,7 +775,7 @@ export function goalV3Tools(options) {
       if (goal && goal.status !== 'complete')
         return toolError(
           'GOAL_TOOL_GOAL_EXISTS',
-          `Goal "${goal.ref.id}" is still ${goal.status}. Complete it before creating a new goal.`,
+          `Goal "${goal.ref.id}" is still ${goal.status}. Read it with get_goal. Use edit to refine it or replace for a distinct task.`,
         )
       return toolError(
         'GOAL_ACTIVATION_UNAVAILABLE',
@@ -851,7 +903,7 @@ export function goalV3Tools(options) {
           if (current && current.status !== 'complete')
             throw new GoalToolFailure(
               'GOAL_TOOL_GOAL_EXISTS',
-              `Goal "${current.ref.id}" is still ${current.status}. Complete it before creating a new goal.`,
+              `Goal "${current.ref.id}" is still ${current.status}. Read it with get_goal. Use edit to refine it or replace for a distinct task.`,
             )
           // A late first call must not undo a clear or adopt a completed
           // successor's ref. Verify the input against this exact snapshot.
@@ -907,9 +959,12 @@ export function goalV3Tools(options) {
       const origin = readOrigin(originFor, ctx.inputId)
       const human = isHumanOrigin(origin)
       const goalRound = goalOrigin(origin)
-      if (action === 'edit' || action === 'pause' || action === 'resume') {
+      const change = CHANGE_ACTIONS.includes(action)
+      if (action === 'pause' || action === 'resume') {
         if (!human) return authorityFailure(action)
       } else if (!human && !goalRound) return authorityFailure(action)
+      if (change && !human && (!options.control || !activation?.change || maxGoalRounds))
+        return authorityFailure(action)
 
       if (action === 'blocked' && (blockedReason === undefined || blockedReason.trim().length === 0))
         return toolError(
@@ -954,7 +1009,7 @@ export function goalV3Tools(options) {
         return activationRefusal('resume', goalId, revision)
       let result
       try {
-        result = await store.command(commandId, (view, lookup, events) => {
+        const commit = () => store.command(commandId, (view, lookup, events) => {
           const existing = lookup(commandId)
           if (existing) {
             if (
@@ -964,6 +1019,7 @@ export function goalV3Tools(options) {
                 goalId,
                 revision,
                 action,
+                objective,
                 editReplacement,
                 blockedReason,
               })
@@ -977,7 +1033,7 @@ export function goalV3Tools(options) {
               'GOAL_TOOL_NOT_FOUND',
               'No goal is current in this session. Call get_goal before updating.',
             )
-          if (action === 'complete' || action === 'blocked') {
+          if (action === 'complete' || action === 'blocked' || change) {
             if (!human) {
               if (!goalOriginMatches(goalRound, goal))
                 throw new GoalToolFailure(
@@ -997,6 +1053,17 @@ export function goalV3Tools(options) {
               `Goal changed before this update was saved. Current goal is "${goal.ref.id}" revision ${goal.ref.revision}. Call get_goal and retry with the exact goal_id and revision.`,
             )
           const expected = { ...goal.ref }
+          if (change) {
+            ctx.signal.throwIfAborted()
+            if (action === 'replace' && !human && activation?.awaitingAcceptance?.(ctx.inputId))
+              throw new GoalToolFailure('GOAL_TOOL_VERIFICATION_REQUIRED',
+                'The user explicitly requested acceptance. Wait for it before replacing this goal.')
+            if (goal.status === 'complete' && action === 'edit')
+              throw new GoalToolFailure('GOAL_TOOL_GOAL_COMPLETE', 'The goal is complete. Use replace for a new objective.')
+            if (options.control && !options.control.canChange(ctx, goal))
+              throw new GoalToolFailure('GOAL_TOOL_AUTHORITY_REQUIRED',
+                'The live input no longer owns this goal revision. No changes were recorded.')
+          }
           if (action === 'resume') {
             if (goal.status === 'paused')
               throw new GoalToolFailure(
@@ -1025,11 +1092,15 @@ export function goalV3Tools(options) {
               )
           }
           switch (action) {
+            case 'clear':
+              return { type: action, commandId, actor: 'model', expected }
+            case 'replace':
+              return { type: action, commandId, actor: 'model', expected, objective: objective.trim() }
             case 'edit':
               return {
                 type: 'edit',
                 commandId,
-                actor: 'user',
+                actor: editReplacement.maxGoalRounds === undefined ? 'model' : 'user',
                 expected,
                 ...editReplacement,
               }
@@ -1060,6 +1131,13 @@ export function goalV3Tools(options) {
               throw conflictFailure()
           }
         })
+        result = change && activation?.change
+          ? await activation.change({
+              action, commandId, expected: { sessionId, id: goalId, revision },
+              origin: originSnapshot(origin), ...coordinate,
+            }, commit)
+          : await commit()
+        if (change && result?.status === 'applied') options.control?.changed(ctx, result.goal?.ref)
       } catch (cause) {
         return failureFrom(cause, action)
       }

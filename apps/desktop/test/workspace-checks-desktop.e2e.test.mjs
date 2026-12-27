@@ -197,7 +197,7 @@ async function runTeam(f, inputId = 'human-check-1') {
   return { sessionId, rpc, opened }
 }
 
-it('keeps Desktop Team mode default unchanged without explicit operator config: no testExecute/run_workspace_check and no process', async () => {
+it('offers no workspace check or process when the project has no recognized tests', async () => {
   for (const hidden of ['workspace-check/pending', 'workspace-check/confirm', 'workspace-check/cancel'])
     expect(desktopRequestKinds).not.toContain(hidden)
   const f = await fixture({ workspaceChecks: undefined })
@@ -225,6 +225,56 @@ it('keeps Desktop Team mode default unchanged without explicit operator config: 
     expectCheckerReport(f.packets, notRun, 1)
   }, { timeout: 12000 })
   expect(f.hostErrors).toEqual([])
+}, 30000)
+
+it('offers an actual Node test without configuration, with no shell and fresh confirmation for every run', async () => {
+  let checkId
+  const f = await fixture({
+    decision: (_request, index) => index === 1,
+    tester({ body, result }) {
+      const tool = body.tools.find(entry => entry.function.name === 'run_workspace_check')?.function
+      if (!tool) return { text: notRun }
+      checkId = tool.parameters.properties.checkId.enum[0]
+      if (!result) return { tool: tool.name, id: 'forged', args: { checkId, argv: ['node', 'check-fixture.mjs'] } }
+      if (result.id === 'forged') return { tool: tool.name, id: 'approved', args: { checkId } }
+      if (result.id === 'approved') return { tool: tool.name, id: 'denied', args: { checkId } }
+      return { text: 'Two check requests finished.' }
+    },
+  })
+  await writeFile(path.join(f.workspace, 'unit.test.mjs'), [
+    "import { test } from 'node:test'",
+    "import { appendFileSync } from 'node:fs'",
+    "test('native test', () => appendFileSync('check-runs.txt', 'native\\n'))",
+  ].join('\n'))
+  await runTeam(f)
+  await vi.waitFor(() => expect(f.packets.some(p => p.result?.id === 'root-wait')).toBe(true), { timeout: 15000 })
+  expect(f.hostErrors).toEqual([])
+  expect(checkId).toMatch(/^node-/)
+  expect(f.confirmations).toHaveLength(2)
+  for (const confirmation of f.confirmations) expect(confirmation).toMatchObject({
+    checkId, cwd: realpathSync.native(f.workspace), argv: [process.execPath, '--test', './unit.test.mjs'],
+    unconfined: true, warning: WORKSPACE_CHECK_UNCONFINED_WARNING,
+  })
+  expect(f.childPackets[1].result.content).toMatch(/TOOL_APPROVAL_DENIED|INVALID_WORKSPACE_CHECK_ARGUMENT/)
+  for (const packet of f.childPackets)
+    for (const tool of ['run_command', 'run_local_command', 'edit_workspace_file', 'create_workspace_file'])
+      expect(packet.offered).not.toContain(tool)
+  expect(await readFile(path.join(f.workspace, 'check-runs.txt'), 'utf8')).toBe('native\n')
+  expectCheckerReport(f.packets, 'Two check requests finished.', 4, [
+    { tool: 'run_workspace_check', id: null, status: 'unrun', exitCode: null },
+    { tool: 'run_workspace_check', id: checkId, status: 'passed', exitCode: 0 },
+    { tool: 'run_workspace_check', id: checkId, status: 'unrun', exitCode: null },
+  ])
+}, 30000)
+
+it('respects operator-disabled roles even when a native test is present', async () => {
+  const f = await fixture({ workspaceChecks: { ...workspaceChecks, roles: [] } })
+  await writeFile(path.join(f.workspace, 'unit.test.mjs'), "import test from 'node:test'\ntest('unit', () => {})")
+  await runTeam(f)
+  await vi.waitFor(() => expect(f.packets.some(p => p.result?.id === 'root-wait')).toBe(true), { timeout: 15000 })
+  expect(f.childPackets[0].offered).not.toContain('run_workspace_check')
+  expect(f.confirmations).toEqual([])
+  expectCheckerReport(f.packets, notRun, 1)
 }, 30000)
 
 it('shows a fresh native confirmation bound to the exact host command under full-access; accepts once, runs the real fixture and returns its receipt and usage to the model', async () => {

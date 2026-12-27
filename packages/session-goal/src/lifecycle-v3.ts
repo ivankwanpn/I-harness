@@ -1,8 +1,8 @@
 /**
  * Additive goal lifecycle v3.
  *
- * Lifecycle revisions are per goal and advance only on create, edit, pause,
- * resume, complete, blocked, and clear. A separate journal sequence orders every
+ * Create and replace start a new goal at revision 1. Edit, pause, resume,
+ * complete, blocked, and clear advance the revision. A journal sequence orders every
  * accepted command, including token metering and round bookkeeping. Token
  * budgets and round counters therefore never invalidate a lifecycle `GoalRef`.
  *
@@ -48,7 +48,7 @@ export interface SessionGoalV3 {
   readonly maxGoalRounds: number | null
   /** Present exactly while status is `blocked`. */
   readonly blockedReason?: GoalBlockReasonV3
-  /** Present after `complete`, retained by later accounting or replacement. */
+  /** Present after `complete` and retained by later accounting on this goal. */
   readonly completion?: GoalCompletionV3
   readonly budgetTokens: number | null
   readonly usedTokens: number
@@ -87,8 +87,16 @@ export type GoalCommandV3 =
       readonly maxGoalRounds?: number | null
       readonly budgetTokens?: number | null
     })
+  | (UpdateIdentityV3 & {
+      readonly type: 'edit'
+      readonly actor: 'model'
+      readonly objective: string
+      readonly maxGoalRounds?: never
+      readonly budgetTokens?: never
+    })
+  | (UpdateIdentityV3 & { readonly type: 'replace'; readonly actor: 'model'; readonly objective: string })
   | (UpdateIdentityV3 & { readonly type: 'pause'; readonly actor: 'user' | 'host' })
-  | (UpdateIdentityV3 & { readonly type: 'clear'; readonly actor: 'user' })
+  | (UpdateIdentityV3 & { readonly type: 'clear'; readonly actor: 'user' | 'model' })
   | (UpdateIdentityV3 & { readonly type: 'resume'; readonly actor: 'user'; readonly activationDigest?: string })
   | (UpdateIdentityV3 & {
       readonly type: 'complete'
@@ -200,6 +208,13 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
   }
   if (ref === null) return undefined
   const identity = { commandId, expected: ref }
+  if (type === 'replace' || (type === 'edit' && actor === 'model')) {
+    if (
+      actor !== 'model' || !text(value.objective) ||
+      Object.keys(value).some(key => !['type', 'commandId', 'actor', 'expected', 'objective'].includes(key))
+    ) return undefined
+    return Object.freeze({ type, ...identity, actor, objective: value.objective.trim() })
+  }
   switch (type) {
     case 'edit': {
       const { objective, maxGoalRounds, budgetTokens } = value
@@ -221,7 +236,8 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
       if (actor !== 'user' && actor !== 'host') return undefined
       return Object.freeze({ type, ...identity, actor })
     case 'clear':
-      if (actor !== 'user' || Object.keys(value).some(key => !['type', 'commandId', 'actor', 'expected'].includes(key)))
+      if ((actor !== 'user' && actor !== 'model') ||
+          Object.keys(value).some(key => !['type', 'commandId', 'actor', 'expected'].includes(key)))
         return undefined
       return Object.freeze({ type, ...identity, actor })
     case 'resume':
@@ -284,17 +300,28 @@ function advance(
   }
   if (!positiveCount(seq)) return 'overflow'
 
-  if (command.type === 'create') {
-    if (goal && goal.status !== 'complete') return 'unfinished-goal'
+  if (command.type === 'create' || command.type === 'replace') {
+    const unfinished = goal?.status === 'complete' ? null : goal
+    if (command.type === 'create' && unfinished) return 'unfinished-goal'
+    // Count every admission, including the round requesting the replacement.
+    // Each successor owns fresh counters under the remaining shared limits.
+    if (unfinished && atLimit(unfinished.roundsStarted, unfinished.maxGoalRounds)) return 'round-limit'
+    if (unfinished && atLimit(unfinished.usedTokens, unfinished.budgetTokens)) return 'budget-exhausted'
+    const maxGoalRounds = unfinished?.maxGoalRounds != null
+      ? unfinished.maxGoalRounds - unfinished.roundsStarted
+      : command.type === 'create' ? command.maxGoalRounds ?? DEFAULT_MAX_GOAL_ROUNDS : null
+    const budgetTokens = unfinished?.budgetTokens != null
+      ? unfinished.budgetTokens - unfinished.usedTokens
+      : command.type === 'create' ? command.budgetTokens ?? null : null
     return Object.freeze({
       ref: Object.freeze({ sessionId, id: command.commandId, revision: 1 }),
       objective: command.objective,
-      status: 'active',
+      status: unfinished?.status === 'paused' ? 'paused' : 'active',
       roundsStarted: 0,
       roundsClosed: 0,
       openRound: null,
-      maxGoalRounds: command.maxGoalRounds ?? DEFAULT_MAX_GOAL_ROUNDS,
-      budgetTokens: command.budgetTokens ?? null,
+      maxGoalRounds,
+      budgetTokens,
       usedTokens: 0,
     })
   }
@@ -302,6 +329,7 @@ function advance(
   if (!goal) return 'stale-ref'
   if (goal.status === 'complete') {
     if (
+      (command.type === 'edit' && command.actor === 'model') ||
       command.type === 'pause' ||
       command.type === 'resume' ||
       command.type === 'complete' ||

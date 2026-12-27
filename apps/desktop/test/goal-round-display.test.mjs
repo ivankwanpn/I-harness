@@ -11,7 +11,7 @@ import { desktopForkClient } from '../src/fork-client.mjs'
 import { conversationPage } from '../src/conversation-reference.mjs'
 import { displayRecord } from '../src/records.mjs'
 import { locale, setLanguage } from '../src/ui-language.mjs'
-import { applyNotice, earlierPage, initialView, timelineRows } from '../src/view.mjs'
+import { applyNotice, composerPending, earlierPage, initialView, timelineRows } from '../src/view.mjs'
 import { reasoningRows } from '../src/ModelPresentation.jsx'
 import { workStages } from '../../../baseline/packages/desktop/src/renderer/session/work-stages.ts'
 
@@ -21,6 +21,22 @@ const origin = { kind: 'goal', goalId: 'goal', revision: 2, round: 1 }
 const text = goalV3RoundPrompt({ objective: 'Verify both files', round: 1, maxGoalRounds: 2 })
 const admission = { type: 'input/admitted', inputId, origin, text }
 const title = '繼續執行目標'
+
+it('renders a saved live edit once as a goal notice without a synthetic user bubble or a second send control', () => {
+  const steerId = 'goal-edit:' + 'c'.repeat(64)
+  const fact = { type: 'steer/admitted', inputId, start: 2, origin: { kind: 'human' },
+    steerId, text: 'Only the revised objective.' }
+  const notice = displayRecord({ revision: 3, fact })
+  const live = applyNotice(initialView({ sessionId, events: [], sequence: 0, headRevision: 2, pending: [] }),
+    { type: 'committed', record: notice, sessionId, sequence: 1 })
+  expect(composerPending(live).steering).toEqual([])
+  for (const rows of [timelineRows(live.records), timelineRows([notice], [], true)]) {
+    expect(rows).toMatchObject([{ id: 'steer:3', label: 'goal', title: '目標已更新', detail: fact.text }])
+    expect(rows.some(row => row.role === 'user')).toBe(false)
+  }
+  const ordinary = displayRecord({ revision: 4, fact: { ...fact, steerId: 'human' } })
+  expect(timelineRows([ordinary]).at(-1)).toMatchObject({ role: 'user', text: fact.text })
+})
 const entries = [
   admission,
   { type: 'turn/start', inputId },

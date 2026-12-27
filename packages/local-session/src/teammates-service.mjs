@@ -292,6 +292,9 @@ export async function createTeammatesService(options) {
   })
 
   const activating = new Map()
+  // After terminal recovery a child can open lazily during the next dispatch.
+  // Retain the final pass's verified assignments until that first open.
+  let verifiedQueues
   async function ensureActor(memberId) {
     if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
     if (actorHost.sessionIdFor(memberId)) return
@@ -318,7 +321,8 @@ export async function createTeammatesService(options) {
           description: member.description,
           brief: member.brief,
           kind: 'fresh',
-        })
+        }, verifiedQueues?.get(memberId))
+        verifiedQueues?.delete(memberId)
       })().finally(() => activating.delete(memberId))
       activating.set(memberId, pending)
     }
@@ -541,12 +545,14 @@ export async function createTeammatesService(options) {
     ...(taskBoard !== undefined ? { taskBoard } : {}),
     ...(workspaceChecks !== undefined ? { workspaceChecks } : {}),
     ...(confinedSnapshotChecks !== undefined ? { confinedSnapshotChecks } : {}),
+    confirmNativeWorkspaceCheck: options.confirmNativeWorkspaceCheck,
     ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
 
+  await actorHost.refreshWorkspaceChecks?.()
   const recovery = []
   async function recoverTurns(recoveringIds) {
-    const { inspected, quarantined } = await recoverChildStarts({ supervisor, ledger: reader, workspace, actorHost })
+    const { inspected, quarantined, verifiedQueues } = await recoverChildStarts({ supervisor, ledger: reader, workspace, actorHost })
     const decisions = []
     // Passive prepass over pure state, actor bindings and child commit logs. No
     // actor is opened, no writer is acquired and no model/tool work is started.
@@ -664,7 +670,7 @@ export async function createTeammatesService(options) {
       )
     }
 
-    return { inspected, settled }
+    return { inspected, settled, verifiedQueues }
   }
 
   async function rehydrate() {
@@ -675,6 +681,7 @@ export async function createTeammatesService(options) {
     do {
       pass = await recoverTurns(recoveringIds)
     } while (pass.settled)
+    verifiedQueues = pass.verifiedQueues
     const restored = []
     for (const member of pass.inspected.state.members) {
       if (member.id === rootId || member.parentId === null || !['idle', 'offline'].includes(member.status)) continue
@@ -1050,6 +1057,10 @@ export async function createTeammatesService(options) {
     rootActor,
     restored,
     roleCapabilities: actorHost.roleCapabilities,
+    ...(actorHost.refreshWorkspaceChecks && {
+      refreshWorkspaceChecks: actorHost.refreshWorkspaceChecks,
+      workspaceCheckDetails: actorHost.workspaceCheckDetails,
+    }),
     spawn,
     send,
     interrupt,

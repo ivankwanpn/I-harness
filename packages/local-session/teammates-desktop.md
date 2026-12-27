@@ -70,6 +70,7 @@ Tests for the current UI: `apps/desktop/test/model-work-panel.test.mjs` covers t
 ## C6c capability truthfulness
 
 - Desktop starts with `read`, `search` and `edit`. Only an explicit workspace or confined snapshot configuration can add `testExecute`. Each eligible role receives only its configured check IDs. Neither model arguments nor the renderer can add commands.
+- With neither operator catalog configured, Desktop can offer native test requests to `test_engineer` and `diagnostician` in ordinary workspaces. Each request needs fresh confirmation of the exact command. The registry is refreshed on assignment and by `list_agents({includeCapabilities:true})`. These requests leave durable role grants unchanged. Explicit settings, including empty role lists, take precedence.
 - `architect` and `reviewer` can read and search. `test_engineer`, `diagnostician` and `implementer` may also use eligible checks. Only `implementer` can receive edit tools. Child agents have no general command execution, delegation or interrupt tools.
 - The host filters every tool by the role and current grant. The shared board has separate coordination tools. Updating the board never grants file access or proves a test passed.
 - Consult the [desktop configuration and approval instructions](../../docs/agent-teams.md). A workspace check is unconfined and needs fresh confirmation even when the parent has full access. Older bindings with incompatible capability sets still fail reconciliation.
@@ -77,7 +78,7 @@ Tests for the current UI: `apps/desktop/test/model-work-panel.test.mjs` covers t
 ### Root and child turns
 
 - Desktop applies an explicit `config.maxToolCalls` only to root workspace turns. Team child turns have no per-turn tool-call count limit. The configured concurrent subagent limit, role grants and approval checks still apply.
-- The lead checks `subagent` or `list_agents({includeCapabilities:true})` for each role's edit grant and check IDs. If no suitable check is offered, the lead can verify within its own permissions and approvals. Report lead and child executions separately, and explain any unrun checks. Static review and test authoring do not establish a pass.
+- The lead checks `list_agents({includeCapabilities:true})` before delegation for each role's edit grant and check IDs. If no suitable check is offered, the lead can verify within its own permissions and approvals. Report lead and child executions separately, and explain any unrun checks. Static review and test authoring do not establish a pass.
 - `apps/desktop/test/teammates-mode.test.mjs` checks the root tool list after two calls with and without an explicit limit of two. In both cases a child completes three reads and returns one report.
 
 ### GA1 production fixes (Team4)

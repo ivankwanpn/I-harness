@@ -129,7 +129,8 @@ export function goalV3RoundPrompt({ objective, round, maxGoalRounds, goal }) {
       ? `Arguments for update_goal at admission: ${JSON.stringify({ goal_id: goal.ref.id, revision: goal.ref.revision })}. ` +
         'Use get_goal only if context is missing or the goal may have changed.'
       : 'Call get_goal for the current objective, id, revision and phase.',
-    'Check each original requirement and applicable user correction against the current result. Keep the full scope.',
+    'Keep the user’s requested outcome as the goal. Track intermediate steps such as finding the cause, implementing a fix and running checks in the todo list.',
+    'Before closing, compare each original requirement and later user correction with evidence. Your own edits cannot waive a requirement. Continue until all deliverables are verified.',
     'Verify every requested file, test and deliverable at its final version. Check original results behind teammate reports. Reuse valid evidence.',
     'If work remains, make progress and leave the goal active. Check existing operations before repeating them.',
     'Respect any user-specified limit. Never add or change a limit during automatic continuation.',
@@ -229,6 +230,8 @@ export function createGoalV3Coordinator(options) {
   let ledgerCache = null
   let pendingRun = null
   let localRun = null
+  let closingRound = null
+  let changing = null
   let acceptanceInput = null
   let checkTimer, retryAt
   let meterPoll = 1500
@@ -276,13 +279,30 @@ export function createGoalV3Coordinator(options) {
       base.revision === armedRef.revision
   }
 
+  // Admission identity never changes. Only the live owner of this exact
+  // input may use a newer objective revision for control, never for billing.
+  const liveRevision = ticket => ticket.activeRevision ?? ticket.revision
+
+  function effectiveOrigin(inputId, origin) {
+    const ticket = ledgerCache?.current
+    if (closed || origin?.kind !== 'goal' || !ticket?.activeRevision || ticket.inputId !== inputId ||
+        !ownedDispatches.has(inputId) || ticket.runId !== ledgerCache.runId ||
+        origin.goalId !== ticket.goalId || origin.revision !== ticket.revision || origin.round !== ticket.round)
+      return origin
+    return { ...origin, revision: ticket.activeRevision }
+  }
+
   // The stop record is a versioned lifecycle change, not a transient flag.
   // Do not wait for the dispatch pump here: it can be waiting on the
   // desktop's session mailbox, which is also used by cancel.
   function hold(expected) {
+    // A control may already show its new ref while its ticket is being
+    // updated. A failed stop on that ref must also fence this transfer.
+    const transfer = changing?.ref && (!expected || isDeepStrictEqual(expected, changing.ref))
+    if (transfer) changing.held = true
     const local = pendingRun && ledgerCache?.pendingActivation?.runId === pendingRun
       ? ledgerCache.pendingActivation : armedRef
-    if (!local || (expected && (expected.id !== local.goalId || expected.revision !== local.revision))) return
+    if (!local || (!transfer && expected && (expected.id !== local.goalId || expected.revision !== local.revision))) return
     pendingRun = null
     clearTimeout(checkTimer)
     checkTimer = undefined
@@ -298,12 +318,23 @@ export function createGoalV3Coordinator(options) {
   function waitForAcceptance(inputId, ref) {
     const ticket = ledgerCache?.current
     if (owns(ledgerCache) && ticket?.inputId === inputId && ref.sessionId === sessionId &&
-        ticket.goalId === ref.id && ticket.revision === ref.revision)
+        ticket.goalId === ref.id && liveRevision(ticket) === ref.revision)
       acceptanceInput = inputId
+  }
+
+  function awaitingAcceptance(inputId) {
+    return acceptanceInput === inputId && owns(ledgerCache) && ledgerCache.current?.inputId === inputId
   }
 
   async function stop(inputId, direction) {
     if (!isNonEmpty(inputId)) return false
+    if (changing) await changing.promise
+    // A cleared goal has no lifecycle row left to pause. Revoke its local
+    // closing answer without ever targeting a successor.
+    if (!direction && closingRound?.ticket.inputId === inputId && !closingRound.successor) {
+      closingRound.stopped = true
+      return true
+    }
     // An admitted foreground hold may supersede a pending continuation
     // without a running Goal input. Bind it to the version seen at send.
     if (direction && !armed && !pendingRun) return false
@@ -348,16 +379,22 @@ export function createGoalV3Coordinator(options) {
   // inputId. Check again after permission waits and before every effect.
   async function authorized(inputId, runId, kind = 'admit') {
     if (closed || !runId) return false
+    const barrier = changing
+    if (barrier) await barrier.promise
     const snapshot = await ledger.read()
     const ticket = snapshot?.current
     if (snapshot?.runId !== runId || ticket?.inputId !== inputId || ticket.runId !== runId ||
         !['dispatching', 'dispatched'].includes(ticket.phase)) return false
-    const { goal } = await store.state()
+    const view = await store.state()
+    if (barrier !== changing) return authorized(inputId, runId, kind)
+    if (closingRound?.ticket.inputId === inputId)
+      return kind === 'model' && mayFinishClosing(snapshot, view)
+    const { goal } = view
     if (closed || goal?.ref.id !== ticket.goalId || goal.openRound !== ticket.round) return false
-    if (goal.status === 'active') return owns(snapshot) && goal.ref.revision === ticket.revision
+    if (goal.status === 'active') return owns(snapshot) && goal.ref.revision === liveRevision(ticket)
     // The model's own terminal update disarms future rounds immediately.
     // Only the already-owned turn may finish its final response.
-    return kind === 'model' && ownedDispatches.has(inputId) && goal.ref.revision === ticket.revision + 1 &&
+    return kind === 'model' && ownedDispatches.has(inputId) && goal.ref.revision === liveRevision(ticket) + 1 &&
       ((goal.status === 'complete' && goal.completion?.actor === 'model') ||
        (goal.status === 'blocked' && goal.blockedReason?.code === 'model-reported'))
   }
@@ -531,7 +568,7 @@ export function createGoalV3Coordinator(options) {
     // ticket was waiting for its terminal receipt. Only fence its own grant.
     const redirected = turn.redirected === true
     const interrupted = (status !== 'completed' || redirected) &&
-      !(armed && armedRef?.goalId === goalId && armedRef.revision > ticket.revision)
+      !(armed && armedRef?.goalId === goalId && armedRef.revision > liveRevision(ticket))
     let recorded = isNonNegativeSafeInteger(turn.usage?.knownTokens) ? turn.usage.knownTokens : null
     let usagePending = recorded === null || turn.usage?.complete === false
     try {
@@ -611,7 +648,7 @@ export function createGoalV3Coordinator(options) {
       ...(usagePending && { usagePending: true }),
     })
     if (interrupted) fence()
-    else if (acceptanceInput === ticket.inputId && owns(ledgerCache) && armedRef.revision === ticket.revision) {
+    else if (acceptanceInput === ticket.inputId && owns(ledgerCache) && armedRef.revision === liveRevision(ticket)) {
       fence()
       emit({ type: 'goal-v3/disarmed', reason: 'awaiting-acceptance', goalId })
     }
@@ -788,7 +825,7 @@ export function createGoalV3Coordinator(options) {
 
     // Dispatch was attempted (dispatching, dispatched, or ambiguous after a throw).
     const owned = ownedDispatches.has(ticket.inputId)
-    const turn = await turnOf(ticket.inputId)
+    const turn = await turnOf(ticket.inputId, ticket.originRequest)
     const status = typeof turn.status === 'string' ? turn.status : 'unknown'
     if (TERMINAL_TURN.has(status)) return await settleTicket(ticket, turn, ref.id)
     if (!PENDING_TURN.has(status)) {
@@ -808,34 +845,39 @@ export function createGoalV3Coordinator(options) {
       return false
     }
     hint = status === 'queued' ? 'queued' : 'running'
-    const staleOrigin = goal.status === 'active' && ticket.revision !== ref.revision
+    const staleOrigin = goal.status === 'active' && liveRevision(ticket) !== ref.revision
     const shouldCancel =
       !cancelRequested.has(ticket.inputId) &&
       (goal.status === 'paused' ||
         staleOrigin ||
         ((goal.status === 'complete' || goal.status === 'blocked') && status === 'queued'))
-    if (shouldCancel) {
-      cancelRequested.add(ticket.inputId)
-      try {
-        await host.cancel(ticket.inputId)
-      } catch (error) {
-        await halt(
-          GOAL_V3_COORDINATOR_CODES.stopUnconfirmed,
-          `The active goal round could not be stopped: ${errorText(error, 'cancel failed')}`,
-          { round: ticket.round, goalId: ref.id },
-        )
-        return false
-      }
-      const after = await turnOf(ticket.inputId)
-      if (TERMINAL_TURN.has(after?.status)) return await settleTicket(ticket, after, ref.id)
-      return false
-    }
+    if (shouldCancel) return cancelTurn(ticket.inputId, ref.id, ticket.round)
     // Another window can revoke the goal while this one waits for a human.
     // Recheck the same owned ticket, without polling idle conversations.
     if (turn.waitingForOperator && owns(ledgerCache)) scheduleRecheck(1500)
     // A complete/blocked report may come from the model inside this very round;
     // let that turn end normally so its final response is delivered.
     return false
+  }
+
+  // Session cancellation waits for the in-flight tool. Run it outside the
+  // coordinator lock so that tool can finish (or reject) its own mutation.
+  function cancelTurn(inputId, goalId, round) {
+    cancelRequested.add(inputId)
+    return async () => {
+      try {
+        await host.cancel(inputId)
+        return true
+      } catch (error) {
+        await locked(() => {
+          if (ownedDispatches.get(inputId) !== goalId) return
+          return halt(GOAL_V3_COORDINATOR_CODES.stopUnconfirmed,
+            `The active goal round could not be stopped: ${errorText(error, 'cancel failed')}`,
+            { round, goalId })
+        })
+        return false
+      }
+    }
   }
 
   // This timer only re-reads durable state for this exact owned intention.
@@ -890,6 +932,20 @@ export function createGoalV3Coordinator(options) {
     return true
   }
 
+  // Only a terminal receipt can seal a removed goal's last model request.
+  // Retain the predecessor ticket across restarts until the successor's
+  // explicit budget can be checked. Never close the successor's round.
+  async function settleRemoved(ticket, turn, successor) {
+    ownedDispatches.delete(ticket.inputId)
+    await store.reconcileUsage?.(ticket.goalId).catch(() => {})
+    if (successor) {
+      const view = await store.state()
+      if (view.goal?.ref.id === successor && pendingUsage(view)) return false
+    }
+    await markTicketClosed(ticket, turn.status, turn.usage?.knownTokens)
+    return !ledgerCache?.current
+  }
+
   async function step() {
     if (closed) return false
     let ledgerNow
@@ -915,20 +971,25 @@ export function createGoalV3Coordinator(options) {
       return false
     }
     const goal = view?.goal ?? null
+    if (closingRound) {
+      const { ticket, request, runId, successor } = closingRound
+      const turn = await turnOf(ticket.inputId, request)
+      if (TERMINAL_TURN.has(turn.status)) {
+        if (pendingRun === runId && (turn.status !== 'completed' || turn.redirected)) pendingRun = null
+        closingRound = null
+        return settleRemoved(ticket, turn, successor?.id)
+      }
+      if (mayFinishClosing(ledgerNow, view) || cancelRequested.has(ticket.inputId)) return false
+      return cancelTurn(ticket.inputId, ticket.goalId, ticket.round)
+    }
     // Another window can clear A and create B before this owner wakes.
     // The current ledger may already be B's. Cancel only our own A input,
     // never a restored ticket, a human turn, or any part of B.
     for (const [inputId, goalId] of ownedDispatches) {
       if (goalId === goal?.ref.id) continue
+      if (!cancelRequested.has(inputId)) return cancelTurn(inputId, goalId)
       ownedDispatches.delete(inputId)
-      if (cancelRequested.delete(inputId)) continue
-      try {
-        await host.cancel(inputId)
-      } catch (error) {
-        await halt(GOAL_V3_COORDINATOR_CODES.stopUnconfirmed,
-          `The prior goal round could not be stopped: ${errorText(error, 'cancel failed')}`, { goalId })
-        return false
-      }
+      cancelRequested.delete(inputId)
     }
     if (!goal) {
       pendingRun = null
@@ -953,12 +1014,13 @@ export function createGoalV3Coordinator(options) {
         return installPending(pending)
       } else if (ledgerNow.current) {
         const prior = ledgerNow.current
-        const turn = await turnOf(prior.inputId)
-        if (TERMINAL_TURN.has(turn.status)) return settleTicket(prior, turn, ref.id)
+        const turn = await turnOf(prior.inputId, prior.originRequest)
+        if (TERMINAL_TURN.has(turn.status))
+          return prior.goalId === ref.id ? settleTicket(prior, turn, ref.id) : settleRemoved(prior, turn, ref.id)
         hint = 'waiting-for-prior-round'
         // Only the native writer can prove an admission was never committed.
         // A previously accepted, ambiguous or external ticket has no fallback.
-        if (turn.status === 'absent' && prior.phase === 'dispatching' && host.confirmUnsent &&
+        if (prior.goalId === ref.id && turn.status === 'absent' && prior.phase === 'dispatching' && host.confirmUnsent &&
             pending.revision > prior.revision && await host.confirmUnsent(prior, birth)) {
           const current = (await store.state()).goal
           if (closed || current?.status !== 'active' || current.ref.id !== pending.goalId ||
@@ -1115,7 +1177,7 @@ export function createGoalV3Coordinator(options) {
         if (current.status !== 'active' || current.openRound !== null || current.roundsStarted !== round - 1)
           return undefined
         if (goalRoundStateV3(current).limitReached) return undefined
-        if (v.budget?.exhausted) return undefined
+        if (v.budget?.exhausted || (current.budgetTokens != null && v.usagePending)) return undefined
         return {
           type: 'admit-round',
           commandId: admitCommandId,
@@ -1124,11 +1186,15 @@ export function createGoalV3Coordinator(options) {
         }
       })
     } catch (error) {
-      await mutateLedger((base) => {
+      const released = await mutateLedger((base) => {
         const c = base?.current
         if (!c || c.inputId !== inputId || c.phase !== 'admitting') return undefined
         return { ...base, current: null }
       }).catch(() => {})
+      // Metering can change while the writer holds its admission lease.
+      // A definitive rejection is safe to re-read, never an ambiguous send.
+      if (released && error?.code === 'GOAL_V3_COMMAND_REJECTED' &&
+          (error.reason === 'usage-pending' || error.reason === 'budget-exhausted')) return true
       await halt(
         GOAL_V3_COORDINATOR_CODES.roundUnconfirmed,
         `The goal round could not be admitted: ${errorText(error, 'storage failure')}`,
@@ -1174,6 +1240,7 @@ export function createGoalV3Coordinator(options) {
             let more = false
             try {
               more = await locked(() => step())
+              if (typeof more === 'function') more = await more()
             } catch (error) {
               await locked(() =>
                 halt(
@@ -1193,6 +1260,131 @@ export function createGoalV3Coordinator(options) {
       }
     })()
     return pumping
+  }
+
+  function mayFinishClosing(base, view) {
+    const { ticket, seq, successor, runId } = closingRound
+    if (closed || closingRound.stopped || cancelRequested.has(ticket.inputId) || !ownedDispatches.has(ticket.inputId) ||
+        base?.current?.inputId !== ticket.inputId || base.runId !== ticket.runId) return false
+    if (!successor) return view.goal === null && view.seq === seq
+    return view.goal?.status === 'active' && isDeepStrictEqual(view.goal.ref, successor) &&
+      pendingRun === runId && base.pendingActivation?.runId === runId
+  }
+
+  // Serialize the lifecycle write with the dispatch pump. A tool and the
+  // panel both supply their existing compare-and-set writer. A duplicate
+  // acknowledges the command, never replays an injection or an activation.
+  function change(request, commit) {
+    return locked(async () => {
+      const gate = Promise.withResolvers()
+      changing = { promise: gate.promise }
+      try {
+        const previous = !request.inputId && request.action === 'edit' && ledgerCache?.current
+          ? (await store.state()).goal?.objective : undefined
+        const result = await commit()
+        if (closed || result?.status !== 'applied') return result
+        changing.ref = result.goal?.ref ?? request.expected
+        try {
+          await handoff(request, result, previous)
+        } catch (error) {
+          // The command is already durable. An unconfirmed transfer must
+          // not be retried by reporting the original command as failed.
+          fence()
+          pendingRun = null
+          lastError = { code: GOAL_V3_COORDINATOR_CODES.coordinatorError,
+            reason: errorText(error, 'Goal activation could not be transferred.') }
+        }
+        queueMicrotask(() => { if (!closed) void wake() })
+        return result
+      } finally {
+        changing.ref = undefined
+        gate.resolve()
+      }
+    })
+  }
+
+  async function handoff(request, result, previous) {
+    const { commandId, action, expected, inputId, origin } = request
+    const command = result.event?.command
+    const human = inputId && origin?.kind === 'human' && Object.keys(origin).length === 1
+    const userLimit = human && action === 'edit' && command?.maxGoalRounds !== undefined
+    if (!command || command.commandId !== commandId || command.type !== action ||
+        expected?.sessionId !== sessionId || !isDeepStrictEqual(expected, command.expected) ||
+        command.actor !== (inputId && !userLimit ? 'model' : 'user')) return
+    if (inputId && (!isNonEmpty(request.callId) || !isNonNegativeSafeInteger(request.start) ||
+        !isNonNegativeSafeInteger(request.request))) return
+    const prior = await ledger.read()
+    ledgerCache = prior
+    const ticket = prior?.current
+    const owner = owns(prior) && prior.goalId === expected.id && prior.revision === expected.revision
+    const live = owner && ownedDispatches.get(ticket?.inputId) === expected.id &&
+      ticket.runId === prior.runId && liveRevision(ticket) === expected.revision
+    const self = live && ticket.inputId === inputId && origin?.kind === 'goal' &&
+      origin.goalId === expected.id && origin.round === ticket.round &&
+      (origin.revision === expected.revision || origin.revision === ticket.revision)
+    if (inputId && !self && !human) return
+    const { goal } = result
+    const view = await store.state()
+    if (changing.held || (owner && !owns(prior)) ||
+        (goal ? !isDeepStrictEqual(goal.ref, view.goal?.ref) : view.seq !== result.seq)) return
+
+    if (action === 'edit') {
+      if (!owner || goal.status !== 'active' || view.budget?.exhausted) return
+      const panelChange = !inputId && command.objective !== undefined && command.objective !== previous
+      let boundary = ticket?.originRequest ?? null
+      if (live) {
+        if (self) boundary = request.request
+        else if (panelChange) {
+          boundary = await host.steerObjective?.(ticket.inputId, goal, commandId)
+          // The old plan may not keep running if injection failed.
+          if (!isNonEmpty(boundary)) return
+        }
+      }
+      const revision = goal.ref.revision
+      const saved = await mutateLedger(base => {
+        if (!owns(base)) return
+        return { ...base, revision,
+          ...(human && { originInputId: inputId, originRequest: request.request }),
+          ...(live && { current: { ...ticket, activeRevision: revision, originRequest: boundary } }) }
+      }, prior)
+      if (saved && owns(prior)) {
+        armedRef = { ...armedRef, revision }
+        if (panelChange) acceptanceInput = null
+      }
+      return
+    }
+
+    const waiting = self && action === 'replace' && awaitingAcceptance(inputId)
+    if (owner) fence()
+    if (waiting) return
+    if (self && (action === 'clear' || action === 'replace')) {
+      // The final answer is still charged to this immutable admission. Its
+      // only remaining capability is to ask the model for that answer.
+      closingRound = { ticket, seq: result.seq, request: request.request, successor: goal?.ref }
+    }
+    if (action !== 'replace' || goal.status !== 'active' || (!self && !human)) return
+    const anchor = self ? prior.anchor : (await host.captureAnchor({
+      ...request, sessionId, goalId: goal.ref.id, revision: goal.ref.revision,
+    }))?.anchor
+    if (!isRecord(anchor) || !isDeepStrictEqual(goal.ref, (await store.state()).goal?.ref)) return
+    const next = {
+      goalId: goal.ref.id, revision: goal.ref.revision, runId: randomUUID(), anchor: clone(anchor),
+      activationCommandId: commandId, originInputId: human ? inputId : null,
+      originRequest: human ? request.request : null, parkedThrough: self ? prior.parkedThrough ?? 0 : 0,
+    }
+    if (self) {
+      const pendingActivation = { ...next, commandId, action }
+      const saved = await mutateLedger(base => ({ ...base, pendingActivation }), prior)
+      if (saved && !changing.held) {
+        closingRound.runId = pendingRun = next.runId
+        hint = 'waiting-for-prior-round'
+      }
+      return
+    }
+    const saved = await mutateLedger(() => ({
+      ...freshLedger(sessionId, birth, next.goalId, next.revision), ...next,
+    }), prior)
+    if (saved && !changing.held) armedFromLedger(next, action, { inputId })
   }
 
   // The command is the durable intent. Its activation is a second effect,
@@ -1253,11 +1445,16 @@ export function createGoalV3Coordinator(options) {
       // accounting must never revoke this newer instruction.
       if (prior?.goalId === goalId && prior.current &&
           !['admitting', 'reserved'].includes(prior.current.phase)) {
-        const old = await turnOf(prior.current.inputId)
+        const old = await turnOf(prior.current.inputId, prior.current.originRequest)
         if (TERMINAL_TURN.has(old.status) && !(await settleTicket(prior.current, old, goalId))) return false
       }
       if (closed || !valid((await store.state()).goal)) return false
       let duplicate = false
+      // A crash can leave A's final turn in the ledger and B already
+      // current. An explicit resume adopts only the wait for A's receipt,
+      // never the prior run's grant or its model selection.
+      const creation = request.action === 'resume' && prior?.current && prior.goalId !== goalId
+        ? await store.lookup(goalId) : null
       const runId = randomUUID()
       const next = {
         goalId, revision, runId, anchor, activationCommandId: commandId,
@@ -1273,6 +1470,10 @@ export function createGoalV3Coordinator(options) {
           duplicate = true
           return
         }
+        if (creation?.type === 'replace' && creation.expected.id === current?.goalId &&
+            current.current?.goalId === current.goalId && current.current.runId === current.runId &&
+            !['reserved', 'admitting'].includes(current.current.phase))
+          return { ...current, pendingActivation: { ...next, commandId } }
         const base = current?.goalId === goalId ? current : freshLedger(sessionId, birth, goalId, revision)
         if (base.revision > revision || (base.revision === revision && base.runId)) return
         if (base.current && !['reserved', 'admitting'].includes(base.current.phase))
@@ -1288,38 +1489,36 @@ export function createGoalV3Coordinator(options) {
         queueMicrotask(() => { if (!closed) void wake() })
         return true
       }
-      pendingRun = null
-      clearTimeout(checkTimer)
-      checkTimer = retryAt = undefined
-      armed = true
-      localRun = runId
-      armedRef = { goalId, revision, runId }
-      hint = null
-      lastError = null
-      emit({
-        type: 'goal-v3/armed', goalId, revision, action: request.action,
-        ...(control ? { control: true } : { inputId: request.inputId }),
-      })
+      armedFromLedger(next, request.action, control ? { control: true } : { inputId: request.inputId })
       queueMicrotask(() => { if (!closed) void wake() })
       return true
     }).catch(() => false)
   }
 
   async function installPending(pending) {
-    const { commandId, ...next } = pending
+    const { commandId, action = 'resume', ...next } = pending
     const saved = await mutateLedger(current => {
       if (current.current || current.pendingActivation?.runId !== pending.runId) return
-      return { ...current, ...next, pendingActivation: null, halted: null }
+      const base = current.goalId === next.goalId ? current : freshLedger(sessionId, birth, next.goalId, next.revision)
+      return { ...base, ...next, pendingActivation: null, halted: null }
     })
+    if (pendingRun !== pending.runId) return false
     pendingRun = null
     if (!saved || closed) return false
+    armedFromLedger(next, action)
+    return true
+  }
+
+  function armedFromLedger(next, action, source) {
+    pendingRun = null
+    clearTimeout(checkTimer)
+    checkTimer = retryAt = undefined
     armed = true
     localRun = next.runId
     armedRef = { goalId: next.goalId, revision: next.revision, runId: next.runId }
     hint = null
     lastError = null
-    emit({ type: 'goal-v3/armed', goalId: next.goalId, revision: next.revision, action: 'resume' })
-    return true
+    emit({ type: 'goal-v3/armed', goalId: next.goalId, revision: next.revision, action, ...source })
   }
 
   async function inspect() {
@@ -1349,6 +1548,8 @@ export function createGoalV3Coordinator(options) {
     )
     const ticket = persisted?.current ?? null
     const sameGoalLedger = Boolean(persisted && goal && persisted.goalId === goal.ref.id)
+    const pendingGoal = goal?.status === 'active' && pendingRun && persisted?.pendingActivation?.runId === pendingRun &&
+      persisted.pendingActivation.goalId === goal.ref.id && persisted.pendingActivation.revision === goal.ref.revision
     const error =
       lastError && (lastError.goalId ?? goal?.ref.id ?? null) === (goal?.ref.id ?? null) ? lastError : null
     const state = closed
@@ -1379,7 +1580,7 @@ export function createGoalV3Coordinator(options) {
       usedTokens: goal?.usedTokens ?? null,
       budgetTokens: goal?.budgetTokens ?? null,
       budget: view?.budget ?? null,
-      hint: sameGoalLedger ? hint : null,
+      hint: sameGoalLedger ? hint : pendingGoal ? 'waiting-for-prior-round' : null,
       ...(sameGoalLedger && hint === 'retry-wait' && retryAt && { retryAt }),
       phase: sameGoalLedger ? (ticket?.phase ?? null) : null,
       round: sameGoalLedger ? (ticket?.round ?? null) : null,
@@ -1419,7 +1620,10 @@ export function createGoalV3Coordinator(options) {
     canArm,
     arm,
     armFromControl,
+    change,
+    effectiveOrigin,
     waitForAcceptance,
+    awaitingAcceptance,
     hold,
     stop,
     wake,

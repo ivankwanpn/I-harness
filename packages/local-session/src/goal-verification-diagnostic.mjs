@@ -60,8 +60,12 @@ export function committedGoalOutcome(input, through, entryAt) {
     for (const op of calls ?? []) {
       if (op.call.name !== 'update_goal' || op.result.errorCode) continue
       const args = parse(op.call.argumentsJson)
-      if (args?.goal_id !== origin.goalId || args.revision !== origin.revision) continue
-      if (goalClosingReply(input, op.result, args.action, op.result)) return args.action
+      if (!['complete', 'blocked'].includes(args?.action) || args.goal_id !== origin.goalId ||
+          !Number.isSafeInteger(args.revision) || args.revision < origin.revision) continue
+      // The admission revision stays fixed across an in-place edit.
+      // The status is established only by the original successful call.
+      const ticket = { ...input, origin: { ...origin, revision: args.revision } }
+      if (goalClosingReply(ticket, op.result, args.action, op.result)) return args.action
     }
   }
 }

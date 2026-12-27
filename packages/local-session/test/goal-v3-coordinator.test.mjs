@@ -14,7 +14,8 @@ import {
   localWorkspace,
   withResource,
 } from '@ih-neo/local-session'
-import { goalV3Tools } from '../src/goal-v3-tools.mjs'
+import { goalV3Tools, goalV3TurnControl } from '../src/goal-v3-tools.mjs'
+import { goalV3Meter } from '../src/goal-v3-usage.mjs'
 import { sessionGoalV3 } from '../src/session-goal-v3.mjs'
 import { isGoalInput } from '../src/goal-run-store.mjs'
 import {
@@ -92,6 +93,7 @@ function createHost(world) {
     },
     async cancel(inputId) {
       world.cancels.push(inputId)
+      await world.cancelHook?.(inputId)
       if (world.cancelError) throw world.cancelError
       const turn = world.turns.get(inputId)
       if (turn && (turn.status === 'started' || turn.status === 'queued'))
@@ -101,7 +103,9 @@ function createHost(world) {
           usage: turn.usage ?? { knownTokens: world.cancelUsage },
         })
     },
-    async turn(inputId) {
+    steerObjective: (...args) => world.steerObjective?.(...args),
+    async turn(inputId, originRequest) {
+      world.onTurn?.(inputId, originRequest)
       const turn = world.turns.get(inputId)
       if (!turn) return { status: 'absent' }
       return { ...turn, ...(turn.usage ? { usage: { ...turn.usage } } : {}) }
@@ -120,13 +124,13 @@ function createHost(world) {
   }
 }
 
-async function setup() {
+async function setup(readUsage) {
   const directory = await mkdtemp(path.join(tmpdir(), 'neo-goal-v3-coordinator-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const goalsRoot = path.join(directory, 'goals-v3')
   const runsRoot = path.join(directory, 'goal-v3-runs')
   const assertWorkspace = async () => {}
-  const store = sessionGoalV3(neoCommitLog, goalsRoot, SESSION, BIRTH, assertWorkspace)
+  const store = sessionGoalV3(neoCommitLog, goalsRoot, SESSION, BIRTH, assertWorkspace, { readUsage })
   const ledger = goalV3RunJournal(neoCommitLog, runsRoot, SESSION, BIRTH, assertWorkspace)
   const world = createWorld()
   let tick = 1000
@@ -138,11 +142,12 @@ async function setup() {
     activation: () => world.coordinator.activation(),
     canArm: () => world.coordinator.canArm(),
     arm: (request) => world.coordinator.arm(request),
+    change: (request, commit) => world.coordinator.change(request, commit),
   }
   const tools = goalV3Tools({
     sessionId: SESSION,
     store,
-    originFor: (inputId) => world.origins.get(inputId),
+    originFor: (inputId) => world.coordinator.effectiveOrigin(inputId, world.origins.get(inputId)),
     activation: port,
   })
   const byName = Object.fromEntries(tools.map((tool) => [tool.definition.name, tool]))
@@ -243,6 +248,416 @@ async function setup() {
     finishGoalTurn,
   }
 }
+
+async function running(readUsage, limits) {
+  const f = await setup(readUsage)
+  let ticket
+  f.world.submitHook = value => { ticket = value }
+  if (limits) {
+    f.beginHuman('lead')
+    await f.store.apply({ type: 'create', actor: 'user', commandId: 'A', expected: null, objective: 'Initial work', ...limits })
+    expect(await f.world.coordinator.arm({
+      action: 'create', sessionId: SESSION, goalId: 'A', revision: 1, commandId: 'A',
+      inputId: 'lead', origin: { kind: 'human' }, start: 1, request: 2, callId: 'create',
+    })).toBe(true)
+  } else await f.createViaTools('lead')
+  f.finishHuman('lead')
+  await f.wake()
+  f.world.submitHook = null
+  return { ...f, ticket, coordinator: f.world.coordinator }
+}
+
+// Real mounted control and update tool, with only the admitted automatic
+// input in the host snapshot. No human steering or new foreground grant.
+function automaticUpdates({ store, coordinator: activation, ticket, world }) {
+  const { inputId, origin, goalId } = ticket
+  const control = goalV3TurnControl({ store, activation,
+    inputFor: id => id === inputId && { inputId, start: 1, origin, status: world.turns.get(id).status },
+  })
+  const update = goalV3Tools({ sessionId: SESSION, store, activation, control,
+    originFor: id => activation.effectiveOrigin(id, origin),
+  }).find(t => t.definition.name === 'update_goal')
+  return async (action, revision = 1) => {
+    const args = { action, goal_id: goalId, revision,
+      ...(['edit', 'replace'].includes(action) && { objective: 'New work' }) }
+    const ctx = { sessionId: SESSION, inputId, liveAdmission: true, start: 1, request: revision + 1,
+      callId: action, signal: new AbortController().signal }
+    if (action !== 'complete')
+      expect(await control.automatic({ name: 'update_goal', argumentsJson: JSON.stringify(args) }, ctx)).toBe(action)
+    return update.execute(args, ctx)
+  }
+}
+
+function change(f, type, expected, inputId, commandId = type, request = 11) {
+  const command = {
+    type, expected, commandId, actor: inputId ? 'model' : 'user',
+    ...(type !== 'clear' && { objective: `New objective for ${commandId}` }),
+  }
+  return f.world.coordinator.change({
+    action: type, commandId, expected,
+    ...(inputId && { inputId, start: 1, request, callId: commandId, origin: f.world.origins.get(inputId) }),
+  }, () => f.store.command(commandId, () => command))
+}
+
+describe('changes to a live Goal', () => {
+  it.each(['panel', 'model'])('continues a %s edit on the admitted ticket and accounts it once', async source => {
+    const f = await running()
+    const { coordinator, ticket, world } = f
+    const { inputId, origin } = ticket
+    const ref = (await f.store.state()).goal.ref
+    world.steerObjective = vi.fn(() => 'panel-direction')
+    world.onTurn = vi.fn()
+    const apply = () => change(f, 'edit', ref, source === 'panel' ? undefined : inputId)
+    const first = await apply()
+    expect(first.status).toBe('applied')
+    expect((await apply()).status).toBe('duplicate')
+    await f.wake()
+    if (source === 'panel') {
+      expect(world.steerObjective).toHaveBeenCalledExactlyOnceWith(inputId, first.goal, 'edit')
+    } else expect(world.steerObjective).not.toHaveBeenCalled()
+    expect(world.onTurn).toHaveBeenCalledWith(inputId, source === 'panel' ? 'panel-direction' : 11)
+    expect(coordinator.effectiveOrigin(inputId, origin)).toEqual({ ...origin, revision: 2 })
+    expect(coordinator.effectiveOrigin('another', origin)).toBe(origin)
+    expect(coordinator.effectiveOrigin(inputId, { ...origin, round: 2 }).revision).toBe(1)
+    expect(await ticket.authorize('tool')).toBe(true)
+    expect(await ticket.authorize('model')).toBe(true)
+    expect(world.cancels).toEqual([])
+    expect(world.dispatches).toHaveLength(1)
+    expect(await f.ledger.read()).toMatchObject({
+      revision: 2, current: { inputId, revision: 1, round: 1, runId: ticket.runId },
+    })
+    await f.finishGoalTurn(inputId)
+    expect((await f.store.state()).goal).toMatchObject({
+      roundsStarted: 2, roundsClosed: 1, usedTokens: 10, ref: { id: ref.id, revision: 2 },
+    })
+    expect(world.dispatches[1]).toMatchObject({
+      revision: 2, round: 2, anchor: ticket.anchor, text: expect.stringContaining(first.goal.objective),
+    })
+    expect(await ticket.authorize('model')).toBe(false)
+    expect(coordinator.effectiveOrigin(inputId, origin)).toBe(origin)
+  })
+
+  it('uses the latest revision for stop and never re-injects a duplicate after restart', async () => {
+    const f = await running()
+    const ref = (await f.store.state()).goal.ref
+    f.world.steerObjective = vi.fn(() => 'panel-direction')
+    const edit = () => change(f, 'edit', ref)
+    await edit()
+    expect(await f.coordinator.stop(f.ticket.inputId)).toBe(true)
+    await f.wake()
+    await f.restart()
+    expect((await edit()).status).toBe('duplicate')
+    await f.wake()
+    expect(f.world.steerObjective).toHaveBeenCalledTimes(1)
+    expect(f.world.dispatches).toHaveLength(1)
+    expect((await f.store.state()).goal).toMatchObject({ status: 'paused', ref: { revision: 3 } })
+  })
+
+  it('waits for panel steering before authorizing, then respects a later redirect', async () => {
+    const f = await running()
+    const admitted = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    f.world.steerObjective = () => {
+      admitted.resolve()
+      return release.promise
+    }
+    const edit = change(f, 'edit', (await f.store.state()).goal.ref)
+    await admitted.promise
+    const authorized = f.ticket.authorize('model')
+    release.resolve('ui-change')
+    await edit
+    expect(await authorized).toBe(true)
+    f.world.turns.get(f.ticket.inputId).redirected = true
+    await f.finishGoalTurn(f.ticket.inputId)
+    expect(f.world.dispatches).toHaveLength(1)
+    expect(f.coordinator.activation()).toBe('disarmed')
+  })
+
+  it('finishes a revised goal on the original ticket without authorizing further tools', async () => {
+    const f = await running()
+    const { ticket } = f
+    const update = automaticUpdates(f)
+    expect((await update('edit')).errorCode).toBeUndefined()
+    expect(await ticket.authorize('tool')).toBe(true)
+    expect((await update('complete', 2)).errorCode).toBeUndefined()
+    await f.wake()
+    expect(await ticket.authorize('tool')).toBe(false)
+    expect(await ticket.authorize('model')).toBe(true)
+    await f.finishGoalTurn(ticket.inputId)
+    expect((await f.store.state()).goal).toMatchObject({ status: 'complete', roundsClosed: 1, usedTokens: 10 })
+    expect(f.world.dispatches).toHaveLength(1)
+  })
+
+  it.each(['automatic edit', 'same panel text', 'new panel text'])('preserves an acceptance wait on %s', async mode => {
+    const f = await running()
+    const goal = (await f.store.state()).goal
+    f.coordinator.waitForAcceptance(f.ticket.inputId, goal.ref)
+    if (mode === 'automatic edit') {
+      const update = automaticUpdates(f)
+      expect((await update('edit')).errorCode).toBeUndefined()
+      expect((await update('replace', 2)).errorCode).toBe('GOAL_TOOL_VERIFICATION_REQUIRED')
+      expect((await f.store.state()).goal.ref.id).toBe(goal.ref.id)
+    } else {
+      const objective = mode === 'new panel text' ? 'A different task' : goal.objective
+      f.world.steerObjective = vi.fn(() => 'panel-change')
+      const request = { action: 'edit', expected: goal.ref, commandId: 'panel' }
+      await f.coordinator.change(request, () => f.store.apply({
+        type: 'edit', actor: 'user', expected: goal.ref, commandId: 'panel', objective,
+      }))
+      expect(f.world.steerObjective).toHaveBeenCalledTimes(mode === 'new panel text' ? 1 : 0)
+    }
+    expect(f.coordinator.awaitingAcceptance(f.ticket.inputId)).toBe(mode !== 'new panel text')
+    expect(await f.ticket.authorize('model')).toBe(true)
+    await f.finishGoalTurn(f.ticket.inputId)
+    expect(f.world.dispatches).toHaveLength(mode === 'new panel text' ? 2 : 1)
+  })
+
+  it.each(['edit', 'replace'])('honors a hold on the new ref while transferring a live %s', async action => {
+    const f = await running()
+    const { ref } = (await f.store.state()).goal
+    const read = f.store.state
+    vi.spyOn(f.store, 'state').mockImplementationOnce(async () => {
+      const current = await read()
+      f.coordinator.hold(current.goal.ref)
+      return current
+    })
+    await change(f, action, ref, f.ticket.inputId)
+    await f.wake()
+    expect(await f.ticket.authorize('model')).toBe(false)
+    expect(await f.ticket.authorize('tool')).toBe(false)
+    expect(f.world.dispatches).toHaveLength(1)
+    expect(f.coordinator.activation()).toBe('disarmed')
+  })
+
+  it('does not bypass the last human-authorized round by replacing the goal', async () => {
+    const f = await running(undefined, { maxGoalRounds: 1 })
+    const result = await automaticUpdates(f)('replace')
+    expect(result.errorCode).toBe('GOAL_TOOL_ROUND_LIMIT')
+    await f.finishGoalTurn(f.ticket.inputId)
+    expect((await f.store.state()).goal).toMatchObject({ ref: { id: 'A' }, status: 'blocked', roundsClosed: 1 })
+    expect(f.world.dispatches).toHaveLength(1)
+  })
+
+  it.each([
+    [100, 91, true],
+    [100, 105, false],
+    [100, null, false],
+    [null, null, true],
+  ])('checks budget %s after the original closing answer totals %s tokens', async (limit, total, canStart) => {
+    let usage = { knownTokens: 60, receipts: 1, complete: true }
+    const f = await running(async () => usage, { maxGoalRounds: 2, ...(limit && { budgetTokens: limit }) })
+    const { world, ticket, store } = f
+    const meter = goalV3Meter(neoCommitLog, f.goalsRoot, SESSION, BIRTH, async () => {})
+    const reserve = step => meter.reserve(ticket, {
+      sessionId: SESSION, inputId: ticket.inputId, purpose: 'turn', start: 1, step, attempt: 1,
+    })
+    await reserve(1)
+    const result = await automaticUpdates(f)('replace')
+    expect(result.errorCode).toBeUndefined()
+    const replacement = JSON.parse(result.content).goal
+    expect(replacement.maxGoalRounds).toBe(1)
+    await f.wake()
+    expect(world.dispatches).toHaveLength(1)
+    expect(await ticket.authorize('model')).toBe(true)
+    await reserve(3)
+    usage = total == null ? null : { knownTokens: total, receipts: 2, complete: true }
+    await f.finishGoalTurn(ticket.inputId, { usage })
+    expect(world.dispatches).toHaveLength(canStart ? 2 : 1)
+    const view = await store.state()
+    expect(view.goal).toMatchObject({ ref: { id: replacement.id }, usedTokens: 0, roundsStarted: canStart ? 1 : 0 })
+    if (total != null) {
+      expect((await store.usage('A')).knownTokens).toBe(total)
+      expect(view.budget.remainingTokens).toBe(Math.max(0, limit - total))
+    } else if (limit) {
+      expect(view.usagePending).toBe(true)
+      usage = { knownTokens: 92, receipts: 2, complete: true }
+      await f.wake()
+      expect(world.dispatches).toHaveLength(2)
+    }
+  })
+
+  it.each(['settled', 'running', 'late'])('settles a %s prior receipt on explicit resume after restart', async mode => {
+    let usage = { knownTokens: 20, receipts: 1, complete: true }
+    const f = await running(async () => usage, { maxGoalRounds: 3, budgetTokens: 100 })
+    const { world, ticket, store } = f
+    const meter = goalV3Meter(neoCommitLog, f.goalsRoot, SESSION, BIRTH, async () => {})
+    const reserve = step => meter.reserve(ticket, {
+      sessionId: SESSION, inputId: ticket.inputId, purpose: 'turn', start: 1, step, attempt: 1,
+    })
+    await reserve(1)
+    const replaced = await automaticUpdates(f)('replace')
+    const id = JSON.parse(replaced.content).goal.id
+    await f.wake()
+    await reserve(3)
+    const final = { knownTokens: 36, receipts: 2, complete: true }
+    const finish = () => world.turns.set(ticket.inputId, { status: 'completed', usage })
+    usage = mode === 'late' ? null : final
+    if (mode !== 'running') finish()
+    const reconcile = vi.spyOn(store, 'reconcileUsage')
+    const anchor = { ...DEFAULT_ANCHOR, fingerprint: 'e'.repeat(64) }
+    const resume = async input => {
+      f.beginHuman(input, { anchor })
+      const { goal } = await store.state()
+      const updated = await f.run('update_goal', { action: 'resume', goal_id: id, revision: goal.ref.revision }, input)
+      expect(updated.result.errorCode).toBeUndefined()
+      f.finishHuman(input)
+      await f.wake()
+    }
+    await f.restart()
+    await f.wake()
+    expect(world.dispatches).toHaveLength(1)
+    expect(reconcile).not.toHaveBeenCalled()
+    if (mode === 'settled') {
+      expect(await store.usage('A')).toMatchObject({ knownTokens: 36, complete: true })
+      expect(await store.state()).toMatchObject({ usagePending: true, budget: { remainingTokens: 64 } })
+    }
+    await resume('resume-after-crash')
+    if (mode !== 'settled') {
+      expect(world.dispatches).toHaveLength(1)
+      expect((await world.coordinator.inspect()).hint).toBe('waiting-for-prior-round')
+      if (mode === 'running') {
+        expect(reconcile).not.toHaveBeenCalled()
+        finish()
+        await f.wake()
+      } else {
+        await f.restart()
+        usage = final
+        finish()
+        await f.wake()
+        expect(world.dispatches).toHaveLength(1)
+        await resume('resume-after-receipt')
+      }
+    }
+    expect(world.dispatches).toHaveLength(2)
+    expect(world.dispatches[1]).toMatchObject({ goalId: id, round: 1, anchor })
+    expect(await store.state()).toMatchObject({ goal: { usedTokens: 0 }, budget: { remainingTokens: 64 } })
+    expect((await meter.read()).get(ticket.inputId).usage).toMatchObject({ knownTokens: 36, complete: true })
+  })
+
+  it('parks a metered successor if a prior receipt conflicts during its admission', async () => {
+    const f = await running(async () => ({ knownTokens: 91, receipts: 2, complete: true }), { budgetTokens: 100 })
+    const meter = goalV3Meter(neoCommitLog, f.goalsRoot, SESSION, BIRTH, async () => {})
+    await f.store.accountUsage(f.ticket, { knownTokens: 60, complete: false })
+    expect((await automaticUpdates(f)('replace')).errorCode).toBeUndefined()
+    const write = f.store.command
+    vi.spyOn(f.store, 'command').mockImplementation((id, build) => write(id, async (...args) => {
+      const command = await build(...args)
+      if (command?.type === 'admit-round')
+        await meter.observe(f.ticket, { knownTokens: 92, complete: true })
+      return command
+    }))
+    await f.finishGoalTurn(f.ticket.inputId, { usage: { knownTokens: 91 } })
+    expect((await f.store.state()).usage?.conflicts).toBe(1)
+    expect(await f.coordinator.inspect()).toMatchObject({ hint: 'usage-pending', roundsStarted: 0, phase: null })
+    expect(f.world.dispatches).toHaveLength(1)
+  })
+
+  it('fences an unsteerable edit and releases the mutation lock before cancelling its flight', async () => {
+    const f = await running()
+    const ref = (await f.store.state()).goal.ref
+    f.world.cancelHook = async () => {
+      expect((await change(f, 'edit', ref)).status).toBe('duplicate')
+    }
+    await change(f, 'edit', ref)
+    await f.wake()
+    expect(f.world.cancels).toEqual([f.ticket.inputId])
+    expect(await f.ticket.authorize('tool')).toBe(false)
+    expect(f.world.dispatches).toHaveLength(1)
+    expect(f.coordinator.activation()).toBe('disarmed')
+  })
+
+  it.each(['clear', 'replace'])('reserves only a closing answer for the old admission on %s', async action => {
+    const readUsage = vi.fn(async () => ({ knownTokens: 17, receipts: 2, complete: true }))
+    const f = await running(readUsage)
+    const { ticket, world } = f
+    const ref = (await f.store.state()).goal.ref
+    await f.store.accountUsage(ticket, { knownTokens: 6, complete: false })
+    const reconcile = vi.spyOn(f.store, 'reconcileUsage')
+    const apply = () => change(f, action, ref, ticket.inputId)
+    expect((await apply()).status).toBe('applied')
+    expect((await apply()).status).toBe('duplicate')
+    await f.wake()
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(world.cancels).toEqual([])
+    expect(world.dispatches).toHaveLength(1)
+    expect(await ticket.authorize('tool')).toBe(false)
+    expect(await ticket.authorize('model')).toBe(true)
+    await f.finishGoalTurn(ticket.inputId, { usage: { knownTokens: 17 } })
+    expect(reconcile).toHaveBeenCalledExactlyOnceWith(ref.id)
+    expect(await f.store.usage(ref.id)).toMatchObject({ knownTokens: 17, complete: true })
+    expect(await ticket.authorize('model')).toBe(false)
+    if (action === 'replace') {
+      expect(world.dispatches[1]).toMatchObject({ goalId: action, round: 1, revision: 1, anchor: ticket.anchor })
+      expect((await f.store.state()).goal).toMatchObject({ roundsStarted: 1, usedTokens: 0 })
+      expect((await f.ledger.read()).rounds).toEqual([])
+      expect(await f.coordinator.stop(ticket.inputId)).toBe(false)
+    } else expect((await f.store.state()).goal).toBeNull()
+    await f.restart()
+    expect((await apply()).status).toBe('duplicate')
+    await f.wake()
+    expect(world.dispatches).toHaveLength(action === 'replace' ? 2 : 1)
+    expect(world.cancels).toEqual([])
+  })
+
+  it.each(['stop', 'redirect', 'failed', 'restart'])('does not dispatch the replacement after %s', async mode => {
+    const f = await running()
+    const { ticket, world } = f
+    const ref = (await f.store.state()).goal.ref
+    await change(f, 'replace', ref, ticket.inputId)
+    if (mode === 'stop') expect(await f.coordinator.stop(ticket.inputId)).toBe(true)
+    if (mode === 'restart') await f.restart()
+    if (mode === 'redirect') world.turns.get(ticket.inputId).redirected = true
+    await f.finishGoalTurn(ticket.inputId, { status: mode === 'failed' ? 'failed' : 'completed' })
+    expect(await ticket.authorize('model')).toBe(false)
+    expect(world.dispatches).toHaveLength(1)
+    expect(world.coordinator.activation()).toBe('disarmed')
+    expect((await f.store.state()).goal).toMatchObject({ status: mode === 'stop' ? 'paused' : 'active', roundsStarted: 0 })
+  })
+
+  it('revokes the closing answer after a clear without pausing a successor', async () => {
+    const f = await running()
+    expect((await automaticUpdates(f)('clear')).errorCode).toBeUndefined()
+    expect(await f.ticket.authorize('model')).toBe(true)
+    expect(await f.coordinator.stop(f.ticket.inputId)).toBe(true)
+    expect(await f.ticket.authorize('model')).toBe(false)
+    await f.store.apply({ type: 'create', actor: 'user', commandId: 'other', expected: null, objective: 'Separate work' })
+    await f.wake()
+    expect((await f.store.state()).goal).toMatchObject({ status: 'active', ref: { id: 'other' }, roundsStarted: 0 })
+  })
+
+  it.each(['armed', 'cold', 'paused', 'fresh', 'unverified'])('checks a foreground change against its %s grant', async mode => {
+    const f = await setup()
+    await f.createViaTools('lead')
+    const original = (await f.store.state()).goal.ref
+    if (mode === 'paused')
+      await f.store.apply({ type: 'pause', actor: 'user', commandId: 'pause', expected: original })
+    if (mode !== 'armed') await f.restart()
+    f.finishHuman('lead')
+    const anchor = { ...DEFAULT_ANCHOR, fingerprint: 'b'.repeat(64) }
+    f.beginHuman('fresh', { anchor, verified: mode !== 'unverified' })
+    const action = ['armed', 'cold'].includes(mode) ? 'edit' : 'replace'
+    if (mode === 'armed') {
+      const { result } = await f.run('update_goal', {
+        action, goal_id: original.id, revision: original.revision, objective: 'New instructions', max_goal_rounds: 2,
+      }, 'fresh')
+      expect(result.errorCode).toBeUndefined()
+      expect((await f.store.state()).goal.maxGoalRounds).toBe(2)
+    } else await change(f, action, (await f.store.state()).goal.ref, 'fresh')
+    await f.wake()
+    expect(f.world.dispatches).toHaveLength(0)
+    f.finishHuman('fresh')
+    await f.wake()
+    if (mode === 'armed' || mode === 'fresh') {
+      expect(f.world.dispatches).toMatchObject([{
+        goalId: mode === 'fresh' ? 'replace' : original.id, anchor: mode === 'fresh' ? anchor : DEFAULT_ANCHOR,
+      }])
+    } else {
+      expect(f.world.dispatches).toHaveLength(0)
+      expect(f.world.coordinator.activation()).toBe('disarmed')
+      if (mode === 'paused') expect((await f.store.state()).goal.status).toBe('paused')
+    }
+  })
+})
 
 describe('goal v3 host activation and auto-continuation coordinator', () => {
   it('continues without an implicit limit and persists a stop before the next round', async () => {
@@ -1597,6 +2012,8 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     expect(prompt).toContain('leave the goal active')
     expect(prompt).toContain('each original requirement')
     expect(prompt).toContain('user correction')
+    expect(prompt).toContain('in the todo list')
+    expect(prompt).toContain('Your own edits cannot waive a requirement')
     expect(prompt).toContain('final version')
     expect(prompt).toContain('only if explicitly required')
     expect(prompt).toContain('only after update_goal succeeds')

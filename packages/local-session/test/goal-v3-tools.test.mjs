@@ -147,6 +147,63 @@ async function createGoal(f, ctx, args = {}) {
 }
 
 describe('goal v3 model-facing tools', () => {
+  it('replaces once and clears once, leaving an unrelated successor untouched on replay', async () => {
+    const f = await setup()
+    const original = await createGoal(f, context('owner'), { max_goal_rounds: 4 })
+    const change = context('owner', 'next')
+    const args = { action: 'replace', goal_id: original.id, revision: 1, objective: '  Different task  ' }
+    const successor = await f.run('update_goal', args, change)
+    const id = expectedCommandId('replace', 'owner', 'next')
+    expect(successor.value.goal).toMatchObject({ id, revision: 1, objective: 'Different task', maxGoalRounds: 4 })
+    expect((await f.run('update_goal', args, change)).value.goal).toEqual(successor.value.goal)
+    expect((await f.run('update_goal', { ...args, objective: 'Conflict' }, change)).result.errorCode)
+      .toBe('GOAL_TOOL_COMMAND_CONFLICT')
+    expect((await f.run('update_goal', { action: 'clear', goal_id: original.id, revision: 1 }, context('late'))).result.errorCode)
+      .toBe('GOAL_TOOL_STALE_REVISION')
+    expect((await f.store.state()).seq).toBe(2)
+    const clear = context('owner', 'retire')
+    const retire = { action: 'clear', goal_id: id, revision: 1 }
+    expect((await f.run('update_goal', retire, clear)).value).toEqual({ goal: null })
+    expect(await f.store.read()).toBeNull()
+    await f.store.apply({ type: 'create', actor: 'user', commandId: 'independent', expected: null, objective: 'User request' })
+    await f.run('update_goal', retire, clear)
+    await f.run('update_goal', args, change)
+    expect(await f.store.state()).toMatchObject({ seq: 4, goal: { ref: { id: 'independent', revision: 1 },
+      objective: 'User request' } })
+    expect(f.activation.requests).toHaveLength(1)
+  })
+
+  it.each(['edit', 'clear', 'replace'])('allows %s inside the authorized goal round only, without a new steer', async action => {
+    const activation = fakeActivation()
+    const applied = []
+    activation.port.change = async (request, commit) => {
+      const result = await commit()
+      if (result.status === 'applied') applied.push(request.action)
+      return result
+    }
+    const f = await setup({ activation, allowGoalSuggestion: () => true })
+    const { id } = await createGoal(f, context('human'))
+    const expected = (await f.store.read()).ref
+    await f.store.apply({ type: 'admit-round', commandId: 'round', expected, actor: 'host' })
+    const args = { action, goal_id: id, revision: 1, ...(action !== 'clear' && { objective: 'New objective' }) }
+    const call = { name: 'update_goal', argumentsJson: JSON.stringify(args) }
+    const ctx = context('lead', 'control', { liveAdmission: true })
+    const owner = { kind: 'goal', goalId: id, revision: 1, round: 1 }
+    for (const origin of [host, { kind: 'host', purpose: 'teammate' }, { ...owner, round: 2 }, { ...owner, revision: 2 }]) {
+      f.origins.set('lead', origin)
+      expect(await f.control.automatic(call, ctx)).toBeUndefined()
+      expect((await f.run('update_goal', args, ctx)).result.errorCode).toBe('GOAL_TOOL_AUTHORITY_REQUIRED')
+    }
+    f.origins.set('lead', owner)
+    expect(await f.control.automatic(call, ctx)).toBe(action)
+    if (action === 'edit')
+      expect((await f.run('update_goal', { ...args, max_goal_rounds: 55 }, ctx)).result.errorCode)
+        .toBe('GOAL_TOOL_AUTHORITY_REQUIRED')
+    expect((await f.run('update_goal', args, ctx)).result.errorCode).toBeUndefined()
+    expect(applied).toEqual([action])
+    expect((await f.store.state()).seq).toBe(3)
+  })
+
   it('binds the creation and completion exception to the live turn and rechecks it at commit', async () => {
     let eligible = true
     const f = await setup({ allowGoalSuggestion: () => eligible })
@@ -310,9 +367,10 @@ describe('goal v3 model-facing tools', () => {
         'Use for new, sustained work requested directly by the user. Skip single steps and existing or resumed work. ' +
         'Leave automatic rounds unlimited unless the user explicitly sets a limit.',
     )
-    expect(UPDATE_GOAL_DESCRIPTION).toBe(
-      'Update the current goal using its exact goal_id and revision. Complete only after verifying every requirement.',
-    )
+    expect(UPDATE_GOAL_DESCRIPTION).toContain('during automatic work')
+    expect(UPDATE_GOAL_DESCRIPTION).toContain('replace it with a distinct successor')
+    expect(UPDATE_GOAL_DESCRIPTION).toContain('clear an obsolete goal')
+    expect(UPDATE_GOAL_DESCRIPTION).toContain('Complete only after verifying every requirement.')
     expect(getGoal.definition.inputSchema).toEqual({ type: 'object', properties: {} })
     expect(createGoalTool.definition.inputSchema).toEqual({
       type: 'object',
@@ -335,12 +393,12 @@ describe('goal v3 model-facing tools', () => {
         revision: { type: 'number', description: 'Exact goal.revision returned by get_goal.' },
         action: {
           type: 'string',
-          enum: ['edit', 'pause', 'resume', 'complete', 'blocked'],
+          enum: ['edit', 'replace', 'clear', 'pause', 'resume', 'complete', 'blocked'],
           description:
-            'edit, pause, and resume require a direct top-level human request. complete and blocked are also allowed ' +
-            'during an automatic continuation of this goal; blocked is rejected before the configured minimum round count.',
+            'edit keeps the goal and its progress. replace starts a different goal. clear removes the goal without marking it complete. ' +
+            'These actions also work in this goal’s automatic round. pause and resume require a direct user turn.',
         },
-        objective: { type: 'string', description: 'Replacement objective; valid only with action edit.' },
+        objective: { type: 'string', description: 'Full updated objective for edit or replace, including all remaining constraints.' },
         max_goal_rounds: {
           type: 'number',
           description: 'For edit only. Use a positive integer only when the user explicitly changes the limit. Omit or use 0 to keep the current setting.',
@@ -741,7 +799,7 @@ describe('goal v3 model-facing tools', () => {
     expect(await f.store.lookup(derived)).toEqual({
       type: 'edit',
       commandId: derived,
-      actor: 'user',
+      actor: 'model',
       expected: { sessionId: SESSION, id, revision: 1 },
       objective: 'Edited',
     })
@@ -874,7 +932,10 @@ describe('goal v3 model-facing tools', () => {
       { goal_id: ` ${id} `, revision: 1, action: 'edit', objective: 'x' },
       { goal_id: id, revision: 0, action: 'edit', objective: 'x' },
       { goal_id: id, revision: 1.5, action: 'edit', objective: 'x' },
-      { goal_id: id, revision: 1, action: 'clear' },
+      { goal_id: id, revision: 1, action: 'clear', objective: 'unrelated' },
+      { goal_id: id, revision: 1, action: 'replace' },
+      { goal_id: id, revision: 1, action: 'replace', objective: '  ' },
+      { goal_id: id, revision: 1, action: 'replace', objective: 'valid', max_goal_rounds: 8 },
     ]
     for (const [index, args] of invalidRefs.entries()) {
       const out = await f.run(
@@ -1334,9 +1395,11 @@ describe('goal v3 model-facing tools', () => {
     ).toBe('GOAL_TOOL_AUTHORITY_REQUIRED')
     expect((await f.store.state()).seq).toBe(2)
 
-    // A goal round cannot edit, pause, resume, or replace the objective.
+    // An origin label alone cannot grant a live ticket or a transfer port.
     for (const [name, args] of [
       ['edit', { goal_id: id, revision: 1, action: 'edit', objective: 'Autonomous edit' }],
+      ['replace', { goal_id: id, revision: 1, action: 'replace', objective: 'New work' }],
+      ['clear', { goal_id: id, revision: 1, action: 'clear' }],
       ['pause', { goal_id: id, revision: 1, action: 'pause' }],
       ['resume', { goal_id: id, revision: 1, action: 'resume' }],
     ]) {

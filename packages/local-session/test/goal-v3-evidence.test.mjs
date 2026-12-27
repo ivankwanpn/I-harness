@@ -370,6 +370,25 @@ it('does not require a superseded check after a real change of objective', async
   expect(f.goal().completion.evidence).toEqual([])
 })
 
+it.each(['not run', 'failed', 'passed'])('an autonomous refinement retains the requested check and its evidence (%s)', async status => {
+  const f = fixture('Run checkId=invoice.', { source })
+  if (status !== 'not run') check(f, snapshot(status === 'failed' ? { verdict: 'failed', exitCode: 1 } : {}))
+  f.apply({ type: 'edit', commandId: 'refine', actor: 'model', expected: f.goal().ref, objective: 'Explain the cause.' })
+  f.continueAfter()
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBe(status === 'passed' ? undefined : pending)
+  if (status === 'passed') expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({ kind: 'check', id: 'invoice' })
+})
+
+it('does not drop an undelivered file when the model rewrites a goal as an investigation', async () => {
+  const f = fixture('Create invoice.md.')
+  f.apply({ type: 'edit', commandId: 'refine', actor: 'model', expected: f.goal().ref, objective: 'Find the cause.' })
+  f.continueAfter()
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain('invoice.md')
+})
+
 it.each([
   '修正發票計算並執行回歸測試，通過後由我驗收',
   'Run npm test and wait for my acceptance',

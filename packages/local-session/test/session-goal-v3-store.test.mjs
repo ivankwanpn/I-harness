@@ -618,6 +618,43 @@ describe('durable session goal v3 store', () => {
     expect(await open().state()).toMatchObject({ seq: 5, goal: next.goal })
   })
 
+  it('persists one replacement event and replays each model change against its original goal', async () => {
+    const { open } = await fixture()
+    const store = open()
+    const { ref } = (await store.apply(createCmd())).goal
+    await store.apply(admitCmd(ref, 'running-A'))
+    await store.apply(usageCmd(ref, 'paid-A', 83))
+    const paused = await store.apply(pauseCmd(ref))
+    const edit = editCmd(paused.goal.ref, { actor: 'model', objective: 'Refine the review' })
+    const edited = await store.apply(edit)
+    expect(edited.goal).toEqual({
+      ...paused.goal, objective: edit.objective, ref: { ...ref, revision: 3 },
+    })
+    const replace = { type: 'replace', actor: 'model', commandId: 'B', expected: edited.goal.ref, objective: 'New task' }
+    const results = await Promise.all([store.apply(replace), open().apply({ ...replace, objective: ' New task ' })])
+    expect(results.map(row => row.status).sort()).toEqual(['applied', 'duplicate'])
+    const added = results.find(row => row.status === 'applied')
+    expect(added).toMatchObject({
+      seq: 6, revision: 1, event: { command: replace },
+      goal: { ref: { id: 'B', revision: 1 }, status: 'paused', usedTokens: 0, budgetTokens: 917, maxGoalRounds: 3, openRound: null },
+    })
+    expect(await open().lookup('B')).toEqual(replace)
+    expect(await open().usage(ref.id)).toMatchObject({ knownTokens: 83 })
+    await expect(open().apply({ ...replace, objective: 'Changed' })).rejects.toMatchObject({ reason: 'command-conflict' })
+    await expect(open().apply({ ...replace, commandId: 'late' })).rejects.toMatchObject({ reason: 'stale-ref' })
+    await open().apply(usageCmd(added.goal.ref, 'paid-B', 7))
+    const clear = { type: 'clear', actor: 'model', commandId: 'clear-B', expected: added.goal.ref }
+    const cleared = await open().apply(clear)
+    expect(cleared).toMatchObject({ seq: 8, revision: 2, goal: null })
+    const current = await open().apply(createCmd({ commandId: 'C' }))
+    for (const prior of [edited, added, cleared])
+      expect(await open().apply(prior.event.command)).toEqual({ ...prior, status: 'duplicate' })
+    expect(await open().state()).toMatchObject({ seq: 9, goal: current.goal })
+    expect(await open().usage(ref.id)).toMatchObject({ knownTokens: 83 })
+    expect(await open().usage('B')).toMatchObject({ knownTokens: 7 })
+    expect(await open().usage('C')).toMatchObject({ knownTokens: 0 })
+  })
+
   it('serializes identical concurrent writers and deduplicates their create', async () => {
     const f = await fixture()
     const a = f.open()

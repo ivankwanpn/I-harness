@@ -75,33 +75,43 @@ console.log(state.goal.status, state.goal.blockedReason.code) // blocked round-l
 
 `SessionGoalV3` carries `ref { sessionId, id, revision }`, `objective`, `status` (`active`, `paused`, `blocked`, or `complete`), `roundsStarted`, `roundsClosed`, `openRound`, `maxGoalRounds`, optional `blockedReason { code, message }`, optional `completion { actor, evidence, revision }`, and Neo's token metering fields `budgetTokens` and `usedTokens`.
 
-- The goal ID is the create command ID. A create requires `expected: null` when no goal exists and the exact ref of the completed goal when replacing one. Creation starts at lifecycle `revision: 1` and `roundsStarted: 0`. New goals have no default round or token limit. `DEFAULT_MAX_GOAL_ROUNDS` is `null`. A finite round limit must be a positive safe integer.
-- `ref.revision` is lifecycle-only and scoped to one goal. It increments by one only for `edit`, `pause`, `resume`, `complete`, and `blocked` (creation starts at 1). Every command for an existing goal must carry the exact current `{ sessionId, id, revision }`; otherwise it is rejected as `stale-ref`.
+- The goal ID is the command ID of the `create` or `replace` event that started it. Each goal starts at `revision: 1` with zero usage and no admitted rounds. New goals have no default round or token limit. `DEFAULT_MAX_GOAL_ROUNDS` is `null`. A finite round limit must be a positive safe integer.
+- Each command for an existing goal must carry its exact current `{ sessionId, id, revision }`. A mismatch returns `stale-ref`. The lifecycle revision increases by one for `edit`, `pause`, `resume`, `complete`, and `blocked`. A `clear` receipt records the next revision of the removed goal.
 - `GoalEventV3` is `{ version: 3, sessionId, seq, command }`. `seq` is the journal order of accepted commands (including metering and round bookkeeping), starting at 1. It is independent of lifecycle revision. A new goal after completion keeps advancing `seq` but restarts lifecycle `revision` at 1.
 - `applied` returns the next state and event. `duplicate` returns the original command's `{ revision, seq }`. Reusing a command ID with different canonical content returns `command-conflict`. Inputs are copied and frozen; original states are not mutated.
 
 ### Commands and structural actor rules
 
-Actor labels are host-attested inputs; the package records them and never authenticates user identity or proves a command came from a human or model turn. The host must verify direct-human authority before passing `actor: 'user'`, and verify the current admitted goal round before passing `actor: 'model'`. The package enforces only the structural permissions below.
+The host authenticates the caller and authorizes each action before supplying the actor label. For a model action, the host checks the originating turn and its authority over the current goal. The package validates command structure and the current ref. Replaying a receipt grants no authority.
 
 | Command | Allowed actor(s) | Rules |
 | --- | --- | --- |
 | `create` | `user` | Only with no goal or a completed goal at its exact ref. Omit `maxGoalRounds` or pass `null` for unlimited rounds. Omit `budgetTokens` for no token threshold. |
+| `replace` | `model` | Requires the current ref and a nonblank `objective`. One event starts a new goal. An unfinished goal passes on only its remaining rounds and token allowance. A paused goal stays paused. All other replacements start active. Completion evidence, blockers and charges stay with the old goal. |
 | `edit` | `user` | Requires at least one of `objective`, `maxGoalRounds`, or `budgetTokens`. Omit a limit to preserve it or set it to `null` to remove it. Preserves ID, status, counters, blocker, and completion. A finite `maxGoalRounds` may not be lowered below `roundsStarted`. |
+| `edit` | `model` | Only an unfinished goal. Changes only the nonblank `objective` and advances the revision. The goal keeps its ID, phase, open round, usage and limits. |
 | `pause` | `user`, `host` | Active goals only; sets `paused`. |
 | `resume` | `user` | Active, paused, or blocked goals only. Rejects `round-limit` at a configured round cap and `budget-exhausted` at or above a configured token threshold. Clears `blockedReason`, sets `active`, and increments revision even when already active (an explicit rearm). |
-| `clear` | `user` | Requires the current ref. Removes the goal and keeps the command receipt for replay. |
+| `clear` | `user`, `model` | Requires the current ref. Removes the goal and keeps the command receipt for replay. |
 | `complete` | `user`, `host`, `model` | Active, paused, or blocked goals only. Optional `evidence` is a list of nonblank strings, copied and frozen (omitted means `[]`); `completion.revision` is the lifecycle revision. Clears any blocker and sets `complete`. Host independent review remains an optional host policy; a host may attach its review result as evidence. |
 | `blocked` | `user`, `host`, `model` | Active goals only. Requires `reason.code` in lower-kebab-case and a nonblank `reason.message`, except for `round-limit`. Models may use only `model-reported`. Only the host can use `round-limit`, and only after a configured limit is reached. An omitted message then defaults to `Goal reached its configured limit of N rounds.` |
 | `record-usage` | `host` | Adds a nonnegative safe-integer token delta to `usedTokens` on the current goal, including paused, blocked, or complete goals. Never changes status, lifecycle revision, counters, blocker, or completion. |
 | `admit-round` | `host` | Only active goals with no open round and no exhausted limit. Increments `roundsStarted`, sets `openRound` to that round number, and never changes lifecycle revision or status. |
 | `close-round` | `host` | Requires an open round. Clears `openRound`, increments `roundsClosed`, and never changes lifecycle revision or status. Late closure after pause, block, or completion is allowed with the exact current ref. |
 
-`complete` and `resume` both clear `blockedReason`. Editing a completed goal preserves its completion. To replace it, create a new goal against the completed ref. Rejections are `invalid-command`, `command-conflict`, `stale-ref`, `unfinished-goal`, `goal-complete`, `invalid-transition`, `round-limit`, `round-in-progress`, `no-open-round`, `budget-exhausted`, and `overflow`.
+`complete` and `resume` both clear `blockedReason`. A user edit of a completed goal preserves its completion. A model edit of a completed goal returns `goal-complete`. A host-authorized model can instead start a new goal against the completed ref with `replace`.
+
+Rejections are `invalid-command`, `command-conflict`, `stale-ref`, `unfinished-goal`, `goal-complete`, `invalid-transition`, `round-limit`, `round-in-progress`, `no-open-round`, `budget-exhausted`, and `overflow`.
 
 ### Token budget is metering, not lifecycle
 
-There is no persisted `budget-exhausted` status in v3. `record-usage` never changes `status` or `ref.revision`; reaching or exceeding `budgetTokens` is reported by `goalBudgetStateV3(goal)` as `{ budgetTokens, usedTokens, remainingTokens, exhausted, overBy }`. `goalRoundStateV3(goal)` reports `{ roundsStarted, roundsClosed, openRound, maxGoalRounds, remaining, limitReached, canAdmit }`, where `canAdmit` includes the token gate. Admission and `resume` reject with `budget-exhausted` while exhausted, preserving Neo's v1 gate; `edit` with a higher limit or `null` removes the gate without changing phase or usage. A paused or blocked goal must then be resumed explicitly, while an active goal may continue once its budget is raised or removed. Accounting for a late observation still uses the current ref; a usage record never invalidates a lifecycle ref, but a lifecycle mutation does.
+There is no persisted `budget-exhausted` status in v3. `record-usage` preserves `status` and `ref.revision`. The helper `goalBudgetStateV3(goal)` reports `{ budgetTokens, usedTokens, remainingTokens, exhausted, overBy }`. The helper `goalRoundStateV3(goal)` reports `{ roundsStarted, roundsClosed, openRound, maxGoalRounds, remaining, limitReached, canAdmit }`, where `canAdmit` includes the token gate. Admission and `resume` reject with `budget-exhausted` while exhausted. A user can raise or remove a limit through `edit` without changing phase or usage. A paused or blocked goal then requires an explicit resume.
+
+For late usage, first identify the original goal and admitted round. After an edit, record usage against the current revision of that same goal. After a clear or replacement, retain the original round's receipts in the host's historical meter. The successor can have the same round number and revision. Its ID differs, and the host must never charge it for the previous goal's requests.
+
+Under a three-round limit, replacing during round one leaves two rounds. Replacing during the next round leaves one. Once all rounds are admitted, another replacement of unfinished work returns `round-limit`. The same rule applies to recorded tokens and `budget-exhausted`. A user can explicitly revise either limit independently.
+
+The journal records the allowance remaining at replacement. The host must also deduct any later spending on predecessor goals, including the closing answer. For example, if A records 60 tokens against a threshold of 100 and later reports another 9, B can spend 31. B's own `usedTokens` starts at zero. With a finite threshold, the host saves an explicit resume while admission waits for missing or conflicting measurements. Confirmed exhaustion still prevents both operations. An explicit user budget change resets the token allowance for the current goal. Creating after a clear or replacing a completed goal starts independent work. With no token threshold, missing usage never blocks a round.
 
 ### Round cap boundary
 
