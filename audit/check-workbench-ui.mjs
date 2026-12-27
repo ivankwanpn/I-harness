@@ -19,13 +19,21 @@ if (!output || !runtime)
   )
 const stage = await fs.mkdtemp(path.join(await fs.realpath(output), 'neo-workbench-ui-')),
   project = path.join(stage, 'books')
-await fs.mkdir(project)
-const git = (...args) => exec('git', args, { cwd: project, windowsHide: true })
-await git('init', '-q')
-await fs.writeFile(
-  path.join(project, 'README.md'),
-  'Monthly ledger\nApril closes on day 30.\nEnd of the recorded note.\n',
-)
+async function initializeBooks(folder) {
+  await fs.mkdir(folder)
+  await exec('git', ['init', '-q'], { cwd: folder, windowsHide: true })
+  await fs.writeFile(
+    path.join(folder, 'README.md'),
+    'Monthly ledger\nApril closes on day 30.\nEnd of the recorded note.\n',
+  )
+}
+async function commitBooks(folder) {
+  const git = (...args) => exec('git', args, { cwd: folder, windowsHide: true })
+  await git('add', '.')
+  await git('-c', 'user.name=I-Harness QA', '-c', 'user.email=qa@invalid.test',
+    'commit', '-qm', 'Synthetic monthly ledger')
+}
+await initializeBooks(project)
 const testPlugins = !!process.env.IH_NEO_QUALIFY_NODE && (!requested || requested === 'settings')
 if (testPlugins) {
   const root = path.join(project, 'tools/ledger')
@@ -41,19 +49,14 @@ if (testPlugins) {
   )
   await fs.writeFile(path.join(root, 'skills/audit/scripts/check.mjs'), 'console.log("Report complete.")\n')
 }
-await git('add', '.')
-await git(
-  '-c',
-  'user.name=I-Harness QA',
-  '-c',
-  'user.email=qa@invalid.test',
-  'commit',
-  '-qm',
-  'Synthetic monthly ledger',
-)
+await commitBooks(project)
 const available = [
     ...(process.platform === 'win32' ? ['background-native.cjs'] : []),
     'interaction-native.cjs',
+    'ux-queue-native.cjs',
+    'ux-navigation-native.cjs',
+    'ux-reading-native.cjs',
+    'ux-review-native.cjs',
     'access-native.cjs',
     'sources-native.cjs',
     'delivery-native.cjs',
@@ -121,6 +124,10 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
       delivery = file === 'delivery-native.cjs',
       conversation = file === 'interaction-native.cjs',
       sid = {
+        'ux-queue-native.cjs': 'ux-queue',
+        'ux-navigation-native.cjs': 'navigation',
+        'ux-reading-native.cjs': 'ux-reading',
+        'ux-review-native.cjs': 'ux-review',
         'background-native.cjs': 'tray-work',
         'request-prices-native.cjs': 'price-book',
         'cache-continuity-native.cjs': 'cache-book',
@@ -164,16 +171,24 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
     }
     delete env.ELECTRON_RUN_AS_NODE
     if (file === 'ptc-native.cjs') delete env.IH_NEO_DESKTOP_PTC_WRITE_TOOLS
+    // Give the review probe its own tiny Git history in both modes, so its
+    // modeled edits cannot change the other probes' initial commit.
+    const review = file === 'ux-review-native.cjs'
+    const workspace = review ? path.join(folder, 'books') : project
+    if (review) {
+      await initializeBooks(workspace)
+      await commitBooks(workspace)
+    }
     const args = [
       '--workspace',
-      project,
+      workspace,
       '--session',
       sid,
       '--ih-profile',
       mixed ? 'local-a' : delivery ? 'main' : conversation ? 'ledger' : 'control',
       '--model',
       file === 'video-native.cjs' ? 'gpt-6.3-astra' : mixed ? 'cedar' : pricing ? 'deepseek-flash' : delivery ? 'qa' : conversation ? 'fixture' : 'book',
-      ...(conversation || delivery || file === 'settings-native.cjs' || file === 'proposal-team-native.cjs' ? ['--propose'] : []),
+      ...(review || conversation || delivery || file === 'settings-native.cjs' || file === 'proposal-team-native.cjs' ? ['--propose'] : []),
       ...(file === 'settings-native.cjs' && testPlugins
         ? ['--verify-node', process.env.IH_NEO_QUALIFY_NODE]
         : []),
@@ -181,12 +196,13 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
     const access = file === 'access-native.cjs'
     const side = file === 'side-native.cjs'
     const phases = continuity ? ['seed', 'restore', 'inspect'] :
-      access ? ['verified', 'reopened', 'revoked'] : side ? ['verified', 'reopened'] : ['verified']
+      access ? ['verified', 'reopened', 'revoked'] :
+      (side || file === 'ux-navigation-native.cjs') ? ['verified', 'reopened'] : ['verified']
     const devEntry = path.join(folder, 'dev-probe.cjs')
     if (mode === 'dev')
       await fs.writeFile(devEntry, quietWindows + 'require(' + JSON.stringify(path.join(scripts, file)) + ')\n', { flag: 'wx' })
     for (const phase of phases) {
-      if (continuity || access || side) env.IH_NEO_QA_PHASE = phase
+      if (phases.length > 1) env.IH_NEO_QA_PHASE = phase
       await exec(
         mode === 'dev' ? electron : path.join(clone, 'I-Harness.exe'),
         mode === 'dev' ? [devEntry, ...args] : args,
