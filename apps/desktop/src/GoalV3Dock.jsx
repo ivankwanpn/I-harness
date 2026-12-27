@@ -232,9 +232,21 @@ export function GoalV3Dock({
     setBusy(false)
     operation.current = null
     if (!sessionId) return
-    let revision = 0
-    async function read(clearError = true, retry = false) {
+    let revision = 0, reading
+    function read(clearError = true, retry = false) {
+      // Closing a round and stopping its dispatcher can each notify the
+      // dock during a resume check. All overlapping callers need the newest
+      // snapshot, even when the first request finishes last or fails.
+      const latest = reading ??= Promise.withResolvers()
       const tag = ++revision
+      void load(tag, clearError, retry).then(next => {
+        if (tag !== revision) return
+        reading = undefined
+        latest.resolve(next)
+      })
+      return latest.promise
+    }
+    async function load(tag, clearError, retry) {
       setReadState(retry ? 'retrying' : 'pending')
       try {
         const next = await bridge.request('goal-v3/read', { sessionId })
@@ -263,6 +275,7 @@ export function GoalV3Dock({
     return () => {
       revision++
       generation.current++
+      reading?.resolve()
       pending.current = null
       refresh.current = null
       off?.()
@@ -308,23 +321,27 @@ export function GoalV3Dock({
     setBusy(true)
     setError('')
     const command = { ...body, expected: sent.ref ?? null }
-    const generationAtSend = generation.current
+    const checkResume = body.type === 'resume' && (goal?.status === 'blocked' || limit)
+    let generationAtSend = generation.current
+    function stillCurrent(next) {
+      // Only resume the original revision. A new phase, another writer or
+      // a late limit receipt can stop the operation, never change its scope.
+      if (pending.current !== lock || !next?.supported || !next.goal || next.sessionId !== sessionId ||
+          next.birth !== sent.birth || !next.ref || !sent.ref || next.ref.sessionId !== sessionId ||
+          next.ref.id !== sent.ref.id || next.ref.revision !== sent.ref.revision ||
+          next.goal.status !== sent.goal.status || next.activation !== 'disarmed') return false
+      const stop = reachedLimit(next)
+      if (stop) {
+        setError(stop)
+        return false
+      }
+      generationAtSend = generation.current
+      return true
+    }
     try {
       let spec
       let birth = sent.birth
-      if (body.type === 'resume' && (goal?.status === 'blocked' || limit)) {
-        // A second window may have changed the obstacle. Never adopt a
-        // replacement Goal, renew a grant or change a limit on this click.
-        const next = await refresh.current?.()
-        if (pending.current !== lock || !next?.goal || next.sessionId !== sessionId ||
-            next.birth !== sent.birth || !next.ref || !sent.ref || next.ref.sessionId !== sessionId ||
-            next.ref.id !== sent.ref.id || next.ref.revision !== sent.ref.revision || next.activation === 'armed') return false
-        const stop = reachedLimit(next)
-        if (stop) {
-          setError(stop)
-          return false
-        }
-      }
+      if (checkResume && !stillCurrent(await refresh.current?.())) return false
       if (start) {
         if (!choice?.model) {
           setError(uiText('請選擇這次持續工作使用的模型。'))
@@ -333,8 +350,15 @@ export function GoalV3Dock({
         const mode = approval ?? 'scoped'
         if (mode === 'full-access' && !fullAccessActive) {
           const granted = await ensureFullAccess?.()
-          if (!granted || generationAtSend !== generation.current) return false
+          if (!granted || pending.current !== lock) return false
           if (sent.birth && typeof granted === 'string' && granted !== sent.birth) return false
+          if (generationAtSend !== generation.current) {
+            // A final settlement notice can also arrive while the native
+            // dialog is open. Recheck only an explicitly confirmed birth,
+            // without opening another prompt or substituting another Goal.
+            if (!checkResume || goal.status !== 'blocked' || granted !== sent.birth ||
+                !stillCurrent(await refresh.current?.())) return false
+          }
           if (sent.preparable && typeof granted === 'string') birth = granted
         }
         if (pending.current !== lock || (lock.birth && birth !== lock.birth)) return false

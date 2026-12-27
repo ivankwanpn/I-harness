@@ -1219,6 +1219,133 @@ describe('GoalV3Dock compact human controls', () => {
     compact('進行中的目標', '暫停持續工作')
   })
 
+  it.each(['original-first', 'notice-first', 'older-fails', 'permission'])(
+    'honors one blocked resume while the last round closes (%s)', async order => {
+      const before = viewOf({ seq: 25, goal: { revision: 2, status: 'blocked',
+        roundsStarted: 3, roundsClosed: 2, blockedReason: { code: 'model-reported', message: 'Waiting' } } })
+      const closed = { ...before, seq: 27, goal: { ...before.goal, roundsClosed: 3 } }
+      const current = viewOf({ seq: 28, activation: 'armed', goal: { revision: 3, roundsStarted: 4, roundsClosed: 3 } })
+      const first = Promise.withResolvers(), next = Promise.withResolvers()
+      const snapshots = [before, first.promise, next.promise, closed]
+      let reads = 0
+      const bridge = bridgeFor({
+        'goal-v3/read': () => snapshots[reads++],
+        'goal-v3/control': () => current,
+      })
+      const choice = { profile: 'control', model: 'book', reasoningEffort: 'max' }
+      const grant = vi.fn(async () => birth)
+      const approval = order === 'permission' ? 'full-access' : 'ask-changes'
+      await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} sessionBirth={birth}
+        choice={choice} approval={approval} ensureFullAccess={grant} />)
+      const resume = button('恢復目標')
+      await act(async () => { resume.click(); resume.click() })
+      await changed(bridge)
+      if (order !== 'notice-first') {
+        await act(async () => order === 'older-fails' ? first.reject(Error('old read')) : first.resolve(before))
+        expect(commands(bridge)).toEqual([])
+        expect(grant).not.toHaveBeenCalled()
+      }
+      if (order === 'original-first') {
+        await changed(bridge)
+        await act(async () => next.resolve(before))
+      } else await act(async () => next.resolve(closed))
+      expect(commands(bridge)).toEqual([{
+        sessionId, birth, command: { type: 'resume', commandId: expect.any(String), expected: ref(2) },
+        start: { mode: 'workspace', approval, selection: choice },
+      }])
+      expect(grant).toHaveBeenCalledTimes(approval === 'full-access' ? 1 : 0)
+      if (order === 'notice-first') await act(async () => first.resolve(before))
+      expect(commands(bridge)).toHaveLength(1)
+      expect(reads).toBe(order === 'original-first' ? 4 : 3)
+      compact('進行中的目標', '暫停持續工作')
+    },
+  )
+
+  it.each(['pause', 'clear', 'complete', 'replace', 'edit', 'cap', 'rearm', 'failure', 'switch', 'permission'])(
+    'does not turn an overlapping resume check into fresh authority after %s', async change => {
+      const base = viewOf({ goal: { revision: 2, status: 'blocked', roundsStarted: 3, roundsClosed: 3 } })
+      const check = Promise.withResolvers()
+      const permission = Promise.withResolvers()
+      const grant = vi.fn(() => permission.promise)
+      let snapshot = base
+      const bridge = bridgeFor({ 'goal-v3/read': () => snapshot })
+      const dock = id => <GoalV3Dock bridge={bridge} sessionId={id} sessionBirth={birth}
+        choice={{ model: 'book' }} approval="full-access" ensureFullAccess={grant} />
+      await render(dock(sessionId))
+      snapshot = check.promise
+      await click('恢復目標')
+      if (change === 'switch') {
+        snapshot = { ...emptyView(), sessionId: 'other' }
+        await render(dock('other'))
+      } else {
+        snapshot = {
+          pause: viewOf({ goal: { revision: 3, status: 'paused' } }),
+          clear: emptyView(),
+          complete: viewOf({ goal: { revision: 3, status: 'complete' } }),
+          replace: viewOf({ goal: { id: 'successor', revision: 2, status: 'blocked' } }),
+          edit: viewOf({ goal: { revision: 3, status: 'blocked' } }),
+          cap: { ...base, budget: { exhausted: true } },
+          rearm: viewOf({ activation: 'armed', goal: { revision: 2 } }),
+          failure: null,
+          permission: base,
+        }[change]
+        await changed(bridge)
+      }
+      if (change === 'permission') {
+        expect(grant).toHaveBeenCalledOnce()
+        snapshot = viewOf({ goal: { revision: 3, status: 'paused' } })
+        await changed(bridge)
+      } else expect(grant).not.toHaveBeenCalled()
+      await act(async () => { permission.resolve(birth); check.resolve(base) })
+      expect(commands(bridge)).toEqual([])
+      if (change === 'cap') expect(strip().querySelector('[role=alert]').textContent).toBe('已達 Token 停止門檻')
+      if (change === 'failure') expect(button('重新讀取')).toBeTruthy()
+    },
+  )
+
+  it.each(['same', 'edit', 'paused', 'clear', 'armed', 'other birth', 'other grant', 'denied', 'exhausted'])(
+    'checks the same blocked goal after a notice during native confirmation (%s)', async change => {
+      const old = viewOf({ seq: 27, goal: { status: 'blocked', revision: 2, roundsStarted: 3, roundsClosed: 3,
+        blockedReason: { code: 'model-reported', message: 'Waiting' } } })
+      const consent = Promise.withResolvers()
+      const grant = vi.fn(() => consent.promise)
+      const choice = { profile: 'profile', model: 'book', reasoningEffort: 'max' }
+      let snapshot = old
+      const bridge = bridgeFor({
+        'goal-v3/read': () => snapshot,
+        'goal-v3/control': () => viewOf({ activation: 'armed', goal: { revision: 3 } }),
+      })
+      await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} sessionBirth={birth}
+        choice={choice} approval="full-access" ensureFullAccess={grant} />)
+      await click('恢復目標')
+      expect(grant).toHaveBeenCalledOnce()
+      expect(commands(bridge)).toEqual([])
+      const alternate = '7'.repeat(64)
+      if (change === 'edit') snapshot = viewOf({ goal: { revision: 3, status: 'blocked' } })
+      if (change === 'paused') snapshot = viewOf({ goal: { revision: 3, status: 'paused' } })
+      if (change === 'armed') snapshot = viewOf({ activation: 'armed', goal: { revision: 2 } })
+      if (change === 'clear') snapshot = { ...old, goal: null, ref: null, seq: 28 }
+      if (change === 'other birth') snapshot = { ...old, birth: alternate }
+      if (change === 'exhausted') snapshot = { ...old, budget: { exhausted: true } }
+      await act(async () => {
+        for (const notify of bridge.listeners)
+          notify({ type: 'goal-v3/changed', event: 'goal-v3/halted', sessionId, birth })
+      })
+      expect(commands(bridge)).toEqual([])
+      const grantResult = change === 'other grant' ? alternate : change === 'denied' ? false : birth
+      await act(async () => consent.resolve(grantResult))
+      expect(grant).toHaveBeenCalledOnce()
+      if (change === 'same') {
+        expect(commands(bridge)).toEqual([{
+          sessionId, birth,
+          command: { type: 'resume', expected: ref(2), commandId: expect.any(String) },
+          start: { mode: 'workspace', approval: 'full-access', selection: choice },
+        }])
+        compact('進行中的目標', '暫停持續工作')
+      } else expect(commands(bridge)).toEqual([])
+    },
+  )
+
   it.each(['current', 'edited', 'replaced', 'cleared', 'armed', 'late-threshold'])(
     'rechecks a blocked goal before resuming only its original authorization (%s)', async state => {
       const old = viewOf({ goal: { revision: 2, status: 'blocked',

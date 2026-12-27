@@ -31,6 +31,8 @@
 
 **編輯設定**　正在改模型連線、設定代審模型或編寫新排程時，只有切換操作會丟棄改動才會提示。按 Esc 可留在原處。快速開啟不會讀取或記錄密碼欄內容。請在關閉程式前自行儲存修改。
 
+**恢復受阻的目標**　按一次「恢復目標」後，即使上一輪同時送來結算通知，工作台仍會核對最新狀態。只有原會話和目標修訂仍一致、授權有效、沒有其他執行者接手且未達使用者指定的停止門檻，才會接續原目標。
+
 ## 提示詞、引導和排隊
 
 - 在空白輸入框按 ↑ 回看本對話已載入、已開始處理的人類提示詞。↓ 越過最新一則或按 Esc 回到原稿，直接修改就能繼續編輯。回叫只帶文字，附件、模型與授權不會一起套用。
@@ -79,6 +81,7 @@ Ctrl+F 搜尋目前會話的已儲存原文。點選結果後，用 F3 或 Shift
 | 有數個工作仍在執行 | 正在執行工具的提示缺少等候對象，主回合結束不代表所有工作已結束 | [DSH 回合狀態](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/client/ui-chat/src/client/chat/RunningStatus.tsx)、[OpenCode 執行狀態](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/desktop/crates/session-view/src/run_state.rs) | 回合時間和背景工作用不同資料，進度與團隊共用計數規則。 |
 | 再次開啟未送出的內容 | 主對話能復原文字，關閉程式可能遺失附件而沒有提示 | [DSH 草稿附件生命週期](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/client/ui-conversation/tests/draft-attachment-retention.client.spec.ts) | 同一視窗保留草稿。重開時保留「有附件遺漏」的提示，直到補回、關閉提醒、清空或送出。 |
 | 檢查同一檔案的兩次變更 | 兩個分頁的標題看不出是不同修改。整段複製易夾雜行號。 | [DSH 同名工作區的區分方式](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/client/ui-workspace/tests/path-suffix.client.spec.ts)、[ZCode 側欄分頁](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/app-shell/SidePaneTabTrigger.tsx)、[OpenCode 最近關閉的分頁](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/desktop/apps/desktop/src/shell/tabs/recently_closed.rs) | 檔名衝突時顯示必要目錄。以 Neo 已有的起始紀錄區分同一檔案的歷史修改。截取時排除行號欄，對照當時的文字。 |
+| 目標受阻後按恢復 | 前一輪剛結算時，較晚的讀取可能令本次點擊失效 | [ZCode 恢復時保留原修訂](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/v4/SessionPane.tsx) | 等重疊讀取交回最新狀態，仍以原修訂核對。改目標、暫停或達限時不沿用舊的啟動要求。 |
 
 以上對照採用固定版本的原始碼、互動測試與公開文件。沒有把其他產品的測試結果計為 Neo 的驗收結果。
 

@@ -264,6 +264,8 @@ async function exercise(win) {
   assert.deepEqual((await checkControls()).actions,['修改目標','清除目標','恢復目標'])
   assert.deepEqual(resumeRequests,[1,2,3,3,3])
   await capture('blocked-resumable')
+  // A pending round-closed notification may cross the preflight. This
+  // single user action must finish the same objective without a second click.
   await action('恢復目標')
   const resumed = await wait('same Goal completes on the next automatic round', async () => {
     const {goal:g} = await goal()
@@ -342,7 +344,8 @@ async function run() {
         const result = await exercise(win)
         await fs.writeFile(path.join(dir,'verified.json'),JSON.stringify(result,null,2))
       } catch (error) {
-        await fs.writeFile(path.join(dir,'error.txt'),String(error.stack)+'\n'+JSON.stringify({seen,issues}))
+        await fs.writeFile(path.join(dir,'error.txt'),String(error.stack)+'\n'+
+          JSON.stringify({ seen, issues, resumeRequests, ordinaryRequests }))
         await fs.writeFile(path.join(dir,'failed.png'),(await win.webContents.capturePage()).toPNG())
       } finally {
         hold.resolve()
