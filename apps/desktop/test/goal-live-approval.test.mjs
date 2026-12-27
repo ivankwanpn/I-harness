@@ -239,10 +239,12 @@ it.skipIf(!runtime)(
     expect([updated.record, claim.record]).toEqual([
       {
         revision: change.revision,
+        historyAnchor: expect.stringMatching(new RegExp('^' + change.revision + '[.][a-f0-9]{64}$')),
         fact: { type: 'turn/approval-policy', inputId, start, policy: ask, previousRevision: start },
       },
       {
         revision: live.start + 1,
+        historyAnchor: expect.stringMatching(new RegExp('^' + (live.start + 1) + '[.][a-f0-9]{64}$')),
         fact: {
           type: 'turn/approval-policy',
           inputId: live.inputId,

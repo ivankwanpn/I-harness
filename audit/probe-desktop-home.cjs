@@ -284,7 +284,18 @@ async function check(win) {
         element.dispatchEvent(new Event('input', { bubbles: true }))
       }`,
       )
+      const leave = '.neo-settings-leave[open]'
+      const draftURL = "document.querySelector('.neo-connections input[type=url]')?.value"
       await click(win, '.navigation-open-folder')
+      await until(() => run(win, element(leave + ' button') + ' === document.activeElement'), 'protect settings draft')
+      assert.equal(report.picks, 0)
+      await click(win, leave + ' button')
+      assert.equal(await run(win, draftURL), 'https://fixture.invalid/v1')
+      assert.equal(report.picks, 0)
+      // Proceed only to the picker. Cancelling the picker must leave
+      // the original conversation and the edited form in place.
+      await click(win, '.navigation-open-folder')
+      await click(win, leave + ' button:last-child')
       await until(
         () =>
           report.picks === 1 &&
@@ -296,6 +307,11 @@ async function check(win) {
         'https://fixture.invalid/v1',
       )
       await click(win, '.neo-connections form .neo-pref-actions button[type=button]')
+      await until(() => run(win, element(leave + ' button') + ' === document.activeElement'), 'confirm clearing form')
+      assert.equal(await run(win, draftURL), 'https://fixture.invalid/v1')
+      await click(win, leave + ' button:last-child')
+      await until(() => run(win, "!document.querySelector('.neo-connections input[type=url]')"), 'cleared form')
+      assert.equal(report.picks, 1)
       await click(win, '.neo-connections .neo-setting-row.neo-pref-card button')
       await until(
         () => run(win, "document.querySelector('.neo-coding-plan .neo-plan-account button')?.offsetWidth"),
