@@ -278,5 +278,9 @@
   "最近模型請求的指引": ["最近一次模型请求使用的指引", "Instructions for the latest model request"],
   "這個回合沒有載入根目錄指引。": ["本轮未加载根目录指引。", "No root directory instructions were loaded for this turn."],
   "工具指引超出本次請求預算": ["工具指引超出本次请求的预算", "Tool instructions exceed the budget for this request"],
-  "最近工具操作": ["最近一次工具操作", "Latest tool action"]
+  "最近工具操作": ["最近一次工具操作", "Latest tool action"],
+  "差異節錄": ["差异摘录","Diff excerpt"],
+  "原第 {range} 行": ["原第 {range} 行","Original {range}"],
+  "新第 {range} 行": ["新第 {range} 行","Updated {range}"],
+  "將符合的整行加入草稿": ["将匹配的整行加入草稿","Add the entire matching line to the draft"]
 }

@@ -286,7 +286,27 @@ async function exercise(win) {
   assert(initial.omitted && !initial.hasNeedle && initial.rows > 0 && initial.rows <= 800)
   await capture('review-long-preview')
 
-  const matches = []
+  const matches = [], quotations = []
+  const followUp = '請解釋這兩行的差異，保留草稿。'
+  async function inspectQuote(button, expected, position, turn, name) {
+    await click(lines + ' ' + button)
+    const title = await wait('review excerpt in draft', () => ui(s => {
+      const list = document.querySelectorAll('.session-composer .neo-reference-open')
+      const editor = document.querySelector(s)
+      return list.length === 1 && editor === document.activeElement && list[0].title
+    }, composer))
+    assert(title.includes(ledger) && title.includes(position) && title.includes(turn.revision.slice(0, 10)), title)
+    assert.equal(await ui(s => document.querySelector(s).value, composer), followUp)
+    await click('.session-composer .neo-reference-open')
+    const shown = await wait('exact excerpt preview', () => ui(() =>
+      document.querySelector('.neo-reference-preview pre')?.textContent))
+    assert.equal(shown, expected)
+    await capture(name)
+    await click('.neo-reference-preview .settings-dialog-close')
+    await click('.session-composer .neo-reference-remove')
+    assert.equal(await ui(s => document.querySelector(s).value, composer), followUp)
+    quotations.push({ title, shown })
+  }
   async function match(index) {
     const n = numbers[index]
     const result = await wait('marked ledger entry ' + n, () => ui((s, line) => {
@@ -329,6 +349,11 @@ async function exercise(win) {
   await match(1)
   await capture('review-middle')
   await key(field, 'Enter', { shiftKey: true })
+  await match(0)
+  // This value was later corrected. Review must quote the original row even
+  // though the same file now contains a different version.
+  await write(composer, followUp)
+  await inspectQuote('.neo-diff-quote-line', '+' + entry(463), '新第 463 行', turns[0], 'review-quote-original')
   await match(0)
   await key(field, 'F3', { shiftKey: true })
   await match(2)
@@ -377,6 +402,23 @@ async function exercise(win) {
   await key(lines, 'F3', { shiftKey: true })
   await hunk(0)
   await backToPreview(lines)
+  await ui((s, previous, updated) => {
+    const code = [...document.querySelectorAll(s + ' .zc-diff code')]
+    const first = code.find(el => el.textContent === previous)
+    const last = code.find(el => el.textContent === updated)
+    first.scrollIntoView({ block: 'center' })
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.setStart(first.firstChild, 0)
+    range.setEnd(last.firstChild, updated.length)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    last.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+  }, lines, '-' + entry(651), '+' + corrected(651))
+  await wait('quote selection button', () => ui(s => !!document.querySelector(s + ' .neo-selection-add:enabled'), lines))
+  await capture('review-quote-selected')
+  await inspectQuote('.neo-selection-add', '-' + entry(651) + '\n+' + corrected(651),
+    '原第 651 行 · 新第 651 行', turns[1], 'review-quote-pair')
   await close()
 
   // Reopen the original tool after inspecting the later edit of the same
@@ -393,7 +435,7 @@ async function exercise(win) {
   assert.deepEqual(terminal, ['turn/start', 'turn/end', 'turn/start', 'turn/end'])
   return {
     mode, captures, matches, modelRequests: packets.length, reviewRequestsToModel: packets.length - 5,
-    summary: initial, summaries, hunks: headers, proposal, commits,
+    summary: initial, summaries, hunks: headers, proposal, commits, quotations,
     turns: turns.map(({ diff, ...turn }) => ({ ...turn, diffRows: diff.trimEnd().split('\n').length })),
   }
 }

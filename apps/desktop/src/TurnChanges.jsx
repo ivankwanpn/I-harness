@@ -576,7 +576,7 @@ function TurnReview({ turn, focus }) {
                       <p className="neo-turn-stat-note" role="note">這個檔案有未確認的寫入。請核對目前內容，暫不提供復原。</p>
                     )}
                     {file.truncated && <p className="neo-turn-stat-note">只顯示部分內容，請先核對完整檔案。</p>}
-                    <ReviewDiff text={file.diff} />
+                    <ReviewDiff text={file.diff} source={{ sessionId, path, version: data.version, revision }} />
                   </>
                 ) : (
                   <p role="status">讀取差異中…</p>

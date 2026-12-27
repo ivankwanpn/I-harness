@@ -10,12 +10,18 @@ import { useText } from "../../design/i18n.ts"
 // Adapted from lib/patchDiffPreview.ts's bounded head/tail fallback (800 rows).
 const MAX_RENDER_LINES = 800
 
-export function LightweightDiffPreview({ text }: { text: string }) {
+export function LightweightDiffPreview({ text, rowOffset = 0, onPageChange }: {
+  text: string; rowOffset?: number; onPageChange?: () => void
+}) {
   const t = useText()
   const lines = useMemo(() => parseUnifiedDiff(text), [text])
-  const [page, setPage] = useState<number>()
+  const [page, changePage] = useState<number>()
   const scroller = useRef<HTMLDivElement>(null)
-  useEffect(() => { setPage(undefined) }, [text])
+  useEffect(() => { changePage(undefined) }, [text])
+  const setPage = (next?: number) => {
+    onPageChange?.()
+    changePage(next)
+  }
   useEffect(() => { if (scroller.current) scroller.current.scrollTop = 0 }, [page, text])
   const paged = lines.length > MAX_RENDER_LINES
   const pageCount = Math.ceil(lines.length / MAX_RENDER_LINES)
@@ -34,10 +40,13 @@ export function LightweightDiffPreview({ text }: { text: string }) {
     <div ref={scroller} className="zc-diff w-full min-w-0 overflow-auto bg-background" data-lightweight-diff-preview>
     <div className="min-w-full w-max font-mono leading-relaxed text-foreground" style={{ fontSize: 12 }}>
       {visible.map((row, index) => {
-        if ("omitted" in row) return <p key={index} className="notice">{t("預覽略去中間 {count} 列；可逐段瀏覽。", { count: row.omitted })}</p>
+        if ("omitted" in row) return <p key="omitted" className="notice">{t("預覽略去中間 {count} 列；可逐段瀏覽。", { count: row.omitted })}</p>
         const { line, kind, oldLine, newLine } = row
         const color = kind === "added" ? "var(--color-diff-added)" : "var(--color-diff-removed)"
-        return <div className="flex min-w-full w-full" key={index} style={kind === "context" ? undefined : {
+        // Report the original row even after paging or omitting the middle.
+        const sourceIndex = paged && page === undefined && index > 400
+          ? lines.length - visible.length + index : currentPage * MAX_RENDER_LINES + index
+        return <div className="flex min-w-full w-full" key={sourceIndex} data-diff-row={rowOffset + sourceIndex} style={kind === "context" ? undefined : {
           backgroundColor: `color-mix(in srgb, ${color} 14%, transparent)`,
           boxShadow: `inset 3px 0 0 ${color}`,
         }}><span className="zc-diff-gutter" aria-hidden="true"><span>{oldLine ?? ""}</span><span>{newLine ?? ""}</span></span><code className="block flex-1 px-3 whitespace-pre">{line || " "}</code></div>

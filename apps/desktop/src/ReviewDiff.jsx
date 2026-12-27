@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Search, WrapText, X } from 'lucide-react'
 import { LightweightDiffPreview, parseUnifiedDiff } from '../build/retained.mjs'
 import { diffMatches, diffSections } from './review-diff-navigation.mjs'
+import { useDiffQuote } from './diff-quote.jsx'
 import { uiText, useLanguage } from './ui-language.mjs'
 import './review-diff.css'
 
@@ -38,7 +39,7 @@ function LocatedDiff({ rows, target, skip, wrap }) {
           const selected = first + i === target.row
           const marking = selected && target.start !== undefined
           return (
-            <div className="flex" data-kind={kind} data-current={selected || undefined} key={first + i}
+            <div className="flex" data-diff-row={first + i} data-kind={kind} data-current={selected || undefined} key={first + i}
               ref={selected && !marking ? active : undefined}>
               <span className="zc-diff-gutter" aria-hidden="true"><span>{oldLine}</span><span>{newLine}</span></span>
               <code className="whitespace-pre">{marking
@@ -54,7 +55,7 @@ function LocatedDiff({ rows, target, skip, wrap }) {
 
 // Share the same line layout for directory, Git and proposed changes. Keeping
 // wrapping in CSS preserves whitespace, diff syntax, numbering and copy text.
-export function ReviewDiff({ text = '' }) {
+export function ReviewDiff({ text = '', source }) {
   useLanguage()
   const [wrap, setWrap] = useState(true)
   const [raw, show] = useState(false)
@@ -73,6 +74,7 @@ export function ReviewDiff({ text = '' }) {
     index !== null && index < hunks.length ? { row: hunks[index] } : null, [index, hunks, matches, searching])
   const reveal = header && target && target.row < header.lines
   const expanded = raw || !!reveal
+  const quote = useDiffQuote(source, text, rows, target, expanded)
   const file = target && files.length > 1 ? files.findLast(item => item.row <= target.row)?.name : null
 
   useLayoutEffect(() => {
@@ -117,12 +119,14 @@ export function ReviewDiff({ text = '' }) {
   const next = searching ? uiText('下一處符合文字') : uiText('下一個差異區段')
   return (
     <div className="neo-review-lines" data-wrap={wrap} onKeyDown={keyboard} tabIndex={0}
+      ref={quote.root} onPointerUp={quote.capture} onKeyUp={quote.capture}
       role="group" aria-label={uiText('差異檢閱')}>
       <div className="neo-review-lines-actions">
         <button type="button" className="neo-diff-find" ref={trigger} onClick={find} aria-pressed={searching}
           title={uiText('搜尋差異')} aria-label={uiText('搜尋差異')} aria-keyshortcuts="Control+f Meta+f">
           <Search size={14} aria-hidden="true" />
         </button>
+        {quote.line}
         {header && (
           <button type="button" aria-pressed={expanded} onClick={() => {
             if (reveal) reset()
@@ -171,7 +175,9 @@ export function ReviewDiff({ text = '' }) {
           </div>
           <LocatedDiff rows={rows} target={target} skip={expanded ? 0 : header?.lines ?? 0} wrap={wrap} />
         </>
-      ) : <LightweightDiffPreview text={header && !expanded ? text.slice(header.offset) : text} />}
+      ) : <LightweightDiffPreview text={header && !expanded ? text.slice(header.offset) : text}
+        rowOffset={header && !expanded ? header.lines : 0} onPageChange={quote.clear} />}
+      {quote.selection}
     </div>
   )
 }

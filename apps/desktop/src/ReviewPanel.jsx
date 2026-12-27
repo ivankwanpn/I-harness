@@ -192,7 +192,8 @@ function WorkingChanges({ bridge, view, tab, openTerminal, onView, plain, path, 
         <GitStatus text={data.text} entries={data.entries} onView={onView} openFile={openFile} />
       ) : (
         <div className="neo-reviewed-diff">
-          <ReviewDiff text={data.text} />
+          <ReviewDiff text={data.text}
+            source={path && { sessionId: view.sessionId, path, version: data.version }} />
         </div>
       )}
     </section>
@@ -258,13 +259,14 @@ function ProjectReview({ bridge, view, workspace, ...props }) {
       ) : sourceId && !selected?.writable ? (
         <p role="alert">此來源無法使用，請選擇其他資料夾。</p>
       ) : (
-        <SourceReview key={sourceId} {...props} view={view} secondary={!!sourceId} bridge={scoped} />
+        <SourceReview key={sourceId} {...props} view={view} secondary={!!sourceId}
+          folder={selected?.name} bridge={scoped} />
       )}
     </div>
   )
 }
 
-function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, openTerminal, initialPath }) {
+function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, openTerminal, initialPath, folder }) {
   const { epoch, refresh: refreshOverview } = useReviewRefresh()
   const [rewind, setRewind] = useState(null)
   useEffect(() => {
@@ -481,7 +483,8 @@ function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, 
               {source}
               {page.revision ? ' · ' + page.revision.slice(0, 12) : ''}
             </small>
-            <ReviewDiff text={page.diff} />
+            <ReviewDiff text={page.diff}
+              source={{ sessionId: view.sessionId, path: selected, version, revision: page.revision, folder }} />
           </div>
         ) : (
           <div className="neo-file-empty">
