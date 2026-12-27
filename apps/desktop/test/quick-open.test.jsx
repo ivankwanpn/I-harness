@@ -103,6 +103,30 @@ it('keeps the selected chat anchored when another folder finishes reading', asyn
   expect(props.navigation.pickConversation).toHaveBeenCalledWith(local, 'second')
 })
 
+it('does not execute a different command if an explicitly selected result disappears', async () => {
+  await render()
+  await press('ArrowDown')
+  expect(el('[aria-selected=true]').textContent).toContain('設定')
+  await render({ commands: [] })
+  await press('Enter')
+  expect(props.navigation.pickConversation).not.toHaveBeenCalled()
+  expect(props.close).not.toHaveBeenCalled()
+  await press('ArrowUp')
+  await press('Enter')
+  expect(props.navigation.pickConversation).toHaveBeenCalledWith(local, 'second')
+})
+
+it('puts actual visits first without opening another workspace or ordering by a background update', async () => {
+  const entry = { folderId: 'b', sessionId: 'other', birth: 'remote-birth', title: '昨天的工作' }
+  props.navigation.visits = { recent: [entry], pending: false, go: vi.fn() }
+  await render()
+  expect(labels()[0]).toBe(entry.title)
+  expect(props.navigation.bridge.request).not.toHaveBeenCalled()
+  await press('Enter')
+  expect(props.navigation.visits.go).toHaveBeenCalledWith(entry)
+  expect(props.navigation.pickConversation).not.toHaveBeenCalled()
+})
+
 it('navigates by folder and chat identity only after explicit selection', async () => {
   await render()
   await type('#新工作')

@@ -25,7 +25,8 @@ function host(router, key) {
     check: vi.fn(async () => {}),
     leave: vi.fn(),
     shutdown: vi.fn(async () => {}),
-    reveal: vi.fn((sessionId, anchor) => ({ sessionId, anchor, sequence: 1 })),
+    reveal: vi.fn((sessionId, anchor, _notify, expectedBirth) =>
+      ({ sessionId, anchor, sequence: 1, ...(expectedBirth && { expectedBirth }) })),
     calls: [],
     async handle(_event, kind, params) {
       ctx.calls.push([kind, params])
@@ -105,6 +106,50 @@ it('only restores an unwritten starting chat when chosen explicitly as a draft',
   const draft = { folderId: 'B', sessionId: 'main', draft: true }
   await expect(port.request('navigation/open', draft)).resolves.toEqual({ opened: true })
   expect(changes[0].sessionId).toBe('main')
+  expect(b.calls).toEqual(preflight)
+})
+
+it('preflights the visited generation and carries it to the ordinary open without a passage or a delivery', async () => {
+  const { port, a, b, changes } = await desktop()
+  const expectedBirth = 'b'.repeat(64)
+  b.catalog = ok({ sessions: [{ id: session.sessionId, birth: expectedBirth }] })
+  await port.request('navigation/open', { folderId: 'B', ...session, expectedBirth })
+  expect(changes).toMatchObject([{ ...session, reveal: { ...session, expectedBirth, anchor: undefined } }])
+  expect(a.leave).toHaveBeenCalledOnce()
+  expect(b.calls).toEqual(preflight)
+})
+
+it.each([
+  ['a replacement', { id: 'shared', birth: 'c'.repeat(64) }, 0, 'VISIT_UNAVAILABLE'],
+  ['a missing chat', null, 0, 'VISIT_UNAVAILABLE'],
+  ['an incomplete list', null, 1, 'WORKSPACE_UNAVAILABLE'],
+  ['an unverified generation', { id: 'shared' }, 0, 'WORKSPACE_UNAVAILABLE'],
+])('does not switch to %s when returning to an existing chat', async (_case, row, unavailable, code) => {
+  const { port, a, b, changes, router } = await desktop()
+  b.catalog = ok({ sessions: row ? [row] : [], unavailable })
+  await expect(port.request('navigation/open', { folderId: 'B', ...session, expectedBirth: 'a'.repeat(64) }))
+    .rejects.toMatchObject({ code })
+  expect(changes).toEqual([])
+  expect(b.calls).toEqual(preflight)
+  expect(router.active).toBe(a)
+  expect(a.leave).not.toHaveBeenCalled()
+})
+
+it('does not apply a draft visit to a same-id materialized chat', async () => {
+  const { port, b, changes } = await desktop()
+  b.catalog = ok({ sessions: [{ id: 'main', birth: 'c'.repeat(64) }] })
+  await expect(port.request('navigation/open', { folderId: 'B', sessionId: 'main', expectedBirth: null, draft: true }))
+    .rejects.toMatchObject({ code: 'VISIT_UNAVAILABLE' })
+  expect(changes).toEqual([])
+})
+
+it('restores the original unwritten draft over an older search reveal without creating another conversation', async () => {
+  const { port, b, changes } = await desktop()
+  b.catalog = ok({ sessions: [] })
+  b.bootstrap = ok({ sessionScope: 'B', reveal: { sessionId: 'old', anchor, sequence: 0 } })
+  await port.request('navigation/open', { folderId: 'B', sessionId: 'main', expectedBirth: null, draft: true })
+  expect(changes[0].reveal).toMatchObject({ sessionId: 'main', anchor: undefined })
+  expect(changes[0].reveal).not.toHaveProperty('expectedBirth')
   expect(b.calls).toEqual(preflight)
 })
 

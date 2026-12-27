@@ -2,7 +2,7 @@ import { it, expect } from 'vitest'
 import {
   draftDelivery,
   editDraft,
-  sideMessageDraft,
+  messageDraft,
   resolveDelivery,
   refusedBeforeAdmission,
   admissionMatches,
@@ -13,14 +13,25 @@ const selection = { profile: 'one', model: 'swift', reasoningEffort: 'low' }
 
 it('preserves literal slash content on a /btw retry and keeps plain side drafts editable', () => {
   const references = [{ name: 'Parent' }]
-  expect(sideMessageDraft('What changed?', references)).toEqual({ text: 'What changed?', references })
+  expect(messageDraft('What changed?', references)).toEqual({ text: 'What changed?', references })
   for (const text of ['/goal check', '  /目標 說明', '/compact notes', '/btw /goal', '/queue next']) {
-    const draft = sideMessageDraft(text, references)
+    const draft = messageDraft(text, references)
     expect(draft.references).toBe(references)
     const retry = editDraft({ ...draft, references: [] }, text + ' again')
     expect(draftDelivery(retry)).toBe('queue')
     expect(resolveDelivery(retry, false, 'steer')).toMatchObject({
       typed: false, control: false, needsTurn: false, text: text + ' again',
+    })
+  }
+})
+
+it('retains literal slash text in editable forks without requiring side references', () => {
+  for (const text of ['/goal literal', '  /compact report', '/btw notes', '/queue /steer file']) {
+    const draft = messageDraft(text)
+    expect(draft).toEqual({ text, delivery: 'queue' })
+    const edited = editDraft(draft, text + ' amended')
+    expect(resolveDelivery(edited, false, 'steer')).toMatchObject({
+      typed: false, control: false, needsTurn: false, text: text + ' amended',
     })
   }
 })

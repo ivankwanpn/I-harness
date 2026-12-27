@@ -1,3 +1,7 @@
+.neo-visit-controls { display: flex; align-items: center; gap: 1px; app-region: no-drag; }
+.neo-visit-controls .neo-icon { width: 26px; height: 26px; }
+.neo-visit-controls .neo-icon:disabled { opacity: .36; }
+@media (max-width: 720px) { .neo-visit-controls { display: none; } }
 .neo-quick-trigger {
   display: inline-flex;
   align-items: center;

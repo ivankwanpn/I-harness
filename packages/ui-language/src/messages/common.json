@@ -538,5 +538,9 @@
   "引用至草稿": ["引用到草稿","Add quote to draft"],
   "在側邊追問": ["在侧边追问","Ask in side chat"],
   "從此提問分支": ["从此提问分支","Branch from this prompt"],
-  "選取文字操作": ["所选文本操作","Selected text actions"]
+  "選取文字操作": ["所选文本操作","Selected text actions"],
+  "返回上一個對話": ["返回上一个对话","Go back in chat history"],
+  "前進至下一個對話": ["前进到下一个对话","Go forward in chat history"],
+  "無法開啟先前的對話，已回到原處。": ["无法打开之前的对话，已返回原处。","Could not open the previous conversation. Returned to the original chat."],
+  "節錄保留在本機，模型需要時再讀取。": ["选段保留在本机，模型需要时再读取。","The excerpt stays on this device until the model requests it."]
 }

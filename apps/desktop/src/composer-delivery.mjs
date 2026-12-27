@@ -60,10 +60,10 @@ export function editDraft(draft, text) {
 
 export const slashDelivery = (name) => (name === 'btw' ? 'aside' : name)
 
-// After /btw consumes the command, a leading slash belongs to the message.
-// Keep that literal delivery on a retry, even if a reference is removed.
-export function sideMessageDraft(text, references) {
-  return { text, references, ...(/^\s*\//u.test(text) && { delivery: 'queue' }) }
+// A message copied from a previous turn or the body of /btw is already
+// interpreted. Its initial slash belongs to the text, even after editing.
+export function messageDraft(text, references) {
+  return { text, ...(references && { references }), ...(/^\s*\//u.test(text) && { delivery: 'queue' }) }
 }
 
 export function resolveDelivery(draft, active, preference, hasMedia = false) {

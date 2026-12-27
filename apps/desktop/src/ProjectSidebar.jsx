@@ -76,16 +76,17 @@ export function useProjects(bridge, scope, tree, sessions, embedded = false) {
     }
   }
   async function open(folder, selection = {}) {
-    if (opening) return
+    if (opening) return { opened: false }
     setOpening(true)
     setOpenError('')
     try {
-      await bridge.request(
+      return await bridge.request(
         folder ? 'navigation/open' : 'navigation/choose',
         folder ? { folderId: folder.id, ...selection } : {},
       )
     } catch (e) {
       setOpenError(e.message)
+      return { opened: false, code: e.code }
     } finally {
       setOpening(false)
     }

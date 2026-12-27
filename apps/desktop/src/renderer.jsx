@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createRoot } from 'react-dom/client'
 import {
   ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Brain,
   ChevronDown,
@@ -23,7 +24,8 @@ import { WorkbenchNavigation } from './WorkbenchNavigation.jsx'
 import { toolLabel } from './RecordedTool.jsx'
 import { SnapshotLocation } from './SnapshotLocation.jsx'
 import { WorkspaceLocation } from './WorkspaceLocation.jsx'
-import { applyNotice, composerModel, composerPending, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
+import { applyNotice, composerModel, composerPending, earlierPage, initialView, turnPhase, timelineRows } from './view.mjs'
+import { TurnElapsed, RemainingWork } from './TurnStatus.jsx'
 import { ModelPicker } from './ModelPicker.jsx'
 import { AutomaticSummary } from './AutomaticSummary.jsx'
 import { InputMeterPanel } from './InputMeter.jsx'
@@ -34,7 +36,7 @@ import {
   editDraft,
   resolveDelivery,
   slashDelivery,
-  sideMessageDraft,
+  messageDraft,
   refusedBeforeAdmission,
   admissionMatches,
   attemptGenerationChanged,
@@ -96,6 +98,7 @@ import { useWorkbenchCommands } from './use-workbench-commands.mjs'
 import { useProjectDrawer } from './use-project-drawer.mjs'
 import { ProjectSidebar, useProjects } from './ProjectSidebar.jsx'
 import { useProjectActivity } from './useProjectActivity.jsx'
+import { createVisitHistory, useVisitHistory } from './visit-history.mjs'
 import { ConversationSearch } from './ConversationSearch.jsx'
 import { HistoricalConversation } from './HistoricalConversation.jsx'
 import { WorkbenchSettings } from './WorkbenchSettings.jsx'
@@ -306,6 +309,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const info = withoutWorkspace ? null : desktop
   const [nonce, reload] = useState(0),
     [issue, setIssue] = useState(''),
+    [draftIssue, setDraftIssue] = useState(''),
     [offline, setOffline] = useState(false),
     [draft, setDraft] = useState({ text: '' }),
     [attachments, setAttachments] = useState([])
@@ -336,6 +340,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
     [tabScope, tree.drafts, info?.sessionScope],
   )
   const openSource = useCallback((ref) => toolTabs.show(sourceTab(ref)), [toolTabs])
+  const openWorkspaceFile = useCallback((path, location) => {
+    toolTabs.openFile(path, undefined, true, { location })
+  }, [toolTabs])
   const [outputFocus, setOutputFocus] = useState(null)
   const openOutput = useCallback(
     (o) => {
@@ -370,7 +377,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
   // Reopening the current workspace also sends a reveal sequence, even
   // when the target is the live thread. Only an anchored passage is history.
   const historical = Boolean(jump?.anchor && view?.passage?.revision > 0 && jump.anchor === view.passage.anchor)
-  const progress = useProgressDisplay(bridge, view, diagnosticScope, Boolean(teamOpen || page || historical))
+  const progress = useProgressDisplay(bridge, view, diagnosticScope, Boolean(teamOpen || page || historical), agents, commands)
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog, embedded)
   navigation.label = (value) => titleFor(names, value)
@@ -562,11 +569,19 @@ function Workbench({ location, tree, videoFor, images, side }) {
     [preference, setPreference] = useState(null),
     [modeBusy, setModeBusy] = useState(false)
   const navDrawer = useProjectDrawer(Boolean(page || panel))
+  const settingsLeave = useRef(null)
+  const leaveSettings = (action) => {
+    if (!settingsLeave.current?.(action)) return action()
+  }
   const openPage = (next) => {
-    navDrawer.close()
-    setPanel(null)
     if (embedded) return sideOwner.openPage(next)
-    setPage(next)
+    const go = () => {
+      navDrawer.close()
+      setPanel(null)
+      setPage(next)
+    }
+    if (next === page) go()
+    else leaveSettings(go)
   }
   const findMessages = (scope, query = '') => {
     const saved = searchMemory.current
@@ -578,12 +593,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
     requestSearch((previous) => previous + 1)
     openPage('search')
   }
-  const closePage = () => {
+  const closePage = () => leaveSettings(() => {
     // Restore the document's active element even if the window lost OS focus
     // while the page was open. Never activate or raise the native window.
     document.querySelector('.navigation-rail [aria-current=page]')?.focus({ preventScroll: true })
     setPage(null)
-  }
+  })
   const pageTitle = page === 'search' ? '搜尋會話' : page === 'library' ? '專案' : '設定'
   const [editProject, setProjectEditor] = useState(null)
   const [branchPoint, setBranchPoint] = useState(null)
@@ -627,6 +642,19 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setJump(null)
     select(id)
   }
+  const visits = useVisitHistory({
+    navigation, scope: info?.sessionScope, current: id, embedded,
+    openLocal: ({ sessionId, birth }) => {
+      setPage(null)
+      setPanel(null)
+      setJump(birth ? { sessionId, expectedBirth: birth, origin: id, returning: true } : null)
+      select(sessionId)
+    },
+  })
+  navigation.visits = visits
+  useEffect(() => {
+    if (view?.birth) visits.onOpen(view)
+  }, [visits.onOpen, view?.birth])
   const activity = useProjectActivity({
     navigation, scope: info?.sessionScope, current: id, view, needsApproval, embedded,
     thread: progress.thread, readingNavigation,
@@ -804,7 +832,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
     if (!info || !id) return
     const current = { id }
     scope.current = current
-    if (!embedded) save(selectKey, id)
     setIssue('')
     setView(null)
     setPanel(null)
@@ -846,7 +873,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       const restoredAttempt = initial ? null : recovered.attempt
       attemptRef.current = restoredAttempt
       setAttempt(restoredAttempt)
-      const local = initial ? { text: initial.text ?? '' } : recovered.draft
+      const local = initial ? messageDraft(initial.text ?? '') : recovered.draft
       draftRef.current = local
       setDraft(local)
       setAttachments(initial?.attachments ?? [])
@@ -924,6 +951,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
         tree.questions.sync(info.sessionScope, id, first.question ?? null)
         ready = true
         buffer = []
+        if (!embedded && !first.gap) {
+          save(selectKey, id)
+          visits.onOpen(first)
+        }
         setView(first)
         if (data.birth)
           setCatalog((rows) =>
@@ -940,10 +971,13 @@ function Workbench({ location, tree, videoFor, images, side }) {
       .catch((e) => {
         if (sideOwner?.seed) sideOwner.seed.deliver = false
         if (scope.current !== current) return
-        if (jump?.expectedBirth && jump.origin && jump.origin !== id && e.code === 'RELATION_UNAVAILABLE') {
+        visits.failed(id, e)
+        if (jump?.expectedBirth && jump.origin && jump.origin !== id &&
+            (jump.returning || e.code === 'RELATION_UNAVAILABLE')) {
           relationReturn.current = {
             id: jump.origin,
-            message: '目標會話已變更，已返回來源。請重新整理關係清單。',
+            message: jump.returning ? ui('無法開啟先前的對話，已回到原處。') :
+              '目標會話已變更，已返回來源。請重新整理關係清單。',
           }
           setJump(null)
           select(jump.origin)
@@ -1021,11 +1055,15 @@ function Workbench({ location, tree, videoFor, images, side }) {
     (attachments.length && !imageCapable ? '此模型未宣告圖片輸入。請選擇支援圖片的模型，或移除附件。' : '')
   const changeDraft = (value, { keepGoalStatus = false } = {}) => {
     if (attemptRef.current || sendingLock.current) return false
+    setDraftIssue('')
     if (!keepGoalStatus) goalEntry.current?.onDraftChange?.()
     draftRef.current = value
     setDraft(value)
     rememberRecovery(value, null)
   }
+  // Validation applies to this draft only. Editing a message must not hide a
+  // disconnected host, unconfirmed submission or permission error.
+  useEffect(() => setDraftIssue(''), [id, attachments, recording?.id, selectedModel?.model, selectedModel?.profile])
   const updateImages = (operation) => {
     if (!view || !imageKey || imageActivity.busy() || sendingLock.current || attemptRef.current) return
     setIssue('')
@@ -1102,6 +1140,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     const lock = { here, attempt }
     sendingLock.current = lock
     setSending(true)
+    setDraftIssue('')
     setIssue('')
     setCompactionDone('')
     let delivered = false
@@ -1293,16 +1332,16 @@ function Workbench({ location, tree, videoFor, images, side }) {
     if (!view || offline || sendingLock.current || compacting || attemptRef.current) return
     const original = draftRef.current
     if (attachments.length || recording || imageBusy || original.references?.length || references.busy()) {
-      setIssue(ui('壓縮只接受文字指示。請先移除附件和引用。'))
+      setDraftIssue(ui('壓縮只接受文字指示。請先移除附件和引用。'))
       return
     }
     if (!selectedModel || !available) {
-      setIssue('請先選擇模型。')
+      setDraftIssue('請先選擇模型。')
       return
     }
     const focus = instructions.trim()
     if (focus.length > 2000) {
-      setIssue('摘要指示最多 2000 個字元。')
+      setDraftIssue('摘要指示最多 2000 個字元。')
       return
     }
     const here = scope.current,
@@ -1512,11 +1551,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
     if (!canOpenGoal || scope.current?.id !== id || references.busy() ||
         sendingLock.current || attemptRef.current) return
     if (original.references?.length || attachments.length || recording) {
-      setIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
+      setDraftIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
       return
     }
     if (original.delivery || (!fromSlash && original.text && goalCommand(original.text) !== '')) {
-      setIssue(ui('請先送出或清空目前的草稿，再建立目標。'))
+      setDraftIssue(ui('請先送出或清空目前的草稿，再建立目標。'))
       return
     }
     const text = '/goal '
@@ -1539,7 +1578,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setPanel(null)
     navDrawer.close()
     if (objective && (attachments.length || recording || original.references?.length))
-      return setIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
+      return setDraftIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
     const accepted = await (objective ? entry.open(objective) : entry.open())
     if (!accepted || scope.current !== owner || draftRef.current !== original) return
     // A status lookup must leave an attached draft intact.
@@ -1705,7 +1744,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       let linked
       try { linked = mergeReferences(refs, [parentReference()]) }
       catch (error) { setIssue(error.message); return }
-      const seed = { draft: sideMessageDraft(route.text, linked), attachments, attempt: null,
+      const seed = { draft: messageDraft(route.text, linked), attachments, attempt: null,
         deliver: Boolean(route.text.trim() || refs.length || attachments.length) }
       openSideChat(undefined, seed)
       changeDraft({ text: '' })
@@ -1713,11 +1752,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
       return
     }
     if (route.needsTurn) {
-      setIssue('目前沒有進行中的回合。請先移除指令或取消這次投遞方式。')
+      setDraftIssue('目前沒有進行中的回合。請先移除指令或取消這次投遞方式。')
       return
     }
     if (recording && active) {
-      setIssue('請等目前回合結束再送出影片。影片仍在附件中。')
+      setDraftIssue('請等目前回合結束再送出影片。影片仍在附件中。')
       return
     }
     if (route.typed) {
@@ -1726,7 +1765,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     }
     if (route.control) {
       if (attachments.length || recording || imageBusy || stopping || draftRef.current.references?.length) {
-        setIssue('這次無法引導或旁問。含附件的訊息可先排入下一回合。')
+        setDraftIssue('這次無法引導或旁問。含附件的訊息可先排入下一回合。')
         return
       }
       await sendControl(route.kind)
@@ -1772,7 +1811,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     : view?.question || view?.approval
       ? null
       : active
-        ? phaseText[active.phase] +
+        ? turnPhase(view) +
           (active.selection && !sameSelection(active.selection, selectedModel)
             ? ' · ' + modelText(active.selection)
             : '')
@@ -1789,11 +1828,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const canCreate = Boolean(info) && !creating && !navigation.opening && !modeBusy && !offline
   const quickMode = panel?.startsWith('quick:') ? panel.slice(6) : null
   const commandsForWindow = useWorkbenchCommands({
-    embedded, panel, page, setPanel, setPage, findMessages, openPage, showTool, launchTool, toolTabs,
+    embedded, panel, page, setPanel, setPage, findMessages, openPage, showTool, launchTool, toolTabs, leaveSettings,
     sidebar: navDrawer, view, info, sessions, navigation, sort, editor, progress, teamTrigger, activity,
     create: newConversation, canCreate, canChooseModel: !!view && !offline && !pendingAttempt && !sending,
     loadModels, canOpenGoal, openSideChat, canSeeProgress: !!view && !emptyChat && !offline && !historical,
-    readingNavigation: historical || emptyChat ? undefined : readingNavigation,
+    readingNavigation: historical || emptyChat ? undefined : readingNavigation, showDiagnostics,
     allowSideSession, offline,
   })
   const quickButton = (
@@ -1829,6 +1868,16 @@ function Workbench({ location, tree, videoFor, images, side }) {
         >
           <PanelLeft size={17} />
         </button>
+        {(visits.canBack || visits.canForward || visits.pending) && (
+          <div className="neo-visit-controls">
+            <button type="button" className="neo-icon" aria-label="返回上一個對話" aria-keyshortcuts="Control+["
+              disabled={!visits.canBack || !view || offline} onClick={visits.back}
+              title={ui('返回上一個對話') + ' · Ctrl+['}><ArrowLeft size={15} /></button>
+            <button type="button" className="neo-icon" aria-label="前進至下一個對話" aria-keyshortcuts="Control+]"
+              disabled={!visits.canForward || !view || offline} onClick={visits.forward}
+              title={ui('前進至下一個對話') + ' · Ctrl+]'}><ArrowRight size={15} /></button>
+          </div>
+        )}
         {quickButton}
       </>}
     >
@@ -1928,12 +1977,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
         }}
         homeOpen={!page && navDrawer.visible}
         homeButtonRef={navDrawer.home}
-        onOpenWorkspace={withoutWorkspace ? () => void navigation.open() : undefined}
-        onHome={page ? () => setPage(null) : navDrawer.toggle}
+        onOpenWorkspace={withoutWorkspace ? () => leaveSettings(() => navigation.open()) : undefined}
+        onHome={page ? closePage : navDrawer.toggle}
         onHomePointerEnter={navDrawer.enterHome}
         onHomePointerLeave={navDrawer.leave}
         canCreate={canCreate}
-        onCreate={newConversation}
+        onCreate={() => leaveSettings(newConversation)}
       />
       {header}
       {navDrawer.narrow && navDrawer.temporary && (
@@ -2019,10 +2068,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 />
               ) : desktop ? (
                 <WorkbenchSettings
+                  leaveRef={settingsLeave}
                   showDiagnostics={withoutWorkspace ? undefined : showDiagnostics}
                   useSkill={
                     view && !pendingAttempt && !sending
-                      ? (s) => {
+                      ? (s) => leaveSettings(() => {
                           if (scope.current?.id !== id || sendingLock.current || attemptRef.current) return
                           const old = draftRef.current
                           changeDraft({
@@ -2043,7 +2093,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                           })
                           closePage()
                           requestAnimationFrame(() => editor.current?.focus())
-                        }
+                        })
                       : undefined
                   }
                   choice={selectedModel}
@@ -2126,7 +2176,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     title="查看團隊進度"
                     aria-expanded={teamOpen}
                     aria-controls={teamOpen ? 'neo-session-team' : undefined}
-                    data-active={teamActive || undefined}
+                    data-active={teamActive || progress.agentCount > 0 || undefined}
                     disabled={offline || historical}
                     onClick={() => {
                       if (teamOpen) return closeTeam()
@@ -2192,6 +2242,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     sessionId={id}
                     sessionScope={info.sessionScope}
                     reading={!!jump.reading}
+                    openFile={offline ? undefined : openWorkspaceFile}
                     memory={jump.reading ? undefined : searchMemory}
                     onResults={() => openPage('search')}
                     initial={view.passage}
@@ -2238,6 +2289,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     openSource={openSource}
                     openOutput={openOutput}
                     key={'timeline:' + id}
+                    openFile={offline ? undefined : openWorkspaceFile}
                     bridge={bridge}
                     sessionId={id}
                     rows={rows}
@@ -2269,7 +2321,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     offline ||
                     issue ||
                     view?.issue ||
-                    queued.length > 0 ||
+                    (view?.dormantQueue && queued.length > 0) ||
                     attempt) && (
                     <div className="neo-diagnostics-shortcuts">
                       <button type="button" onClick={showDiagnostics}>
@@ -2277,11 +2329,13 @@ function Workbench({ location, tree, videoFor, images, side }) {
                       </button>
                     </div>
                   )}
-                <div className="neo-status" role="status" aria-live="polite" data-phase={active?.phase ?? ''}>
+                <div className="neo-status" data-phase={active?.phase ?? ''}>
                   {(status || ((view?.approval || view?.question) && active && hasReadyDraft)) && (
                     <>
                       <i />
-                      {status}
+                      {status && <span role="status" aria-live="polite">{status}</span>}
+                      {status && active && !stopping && !offline && !historical && !page && !view.gap && !view.unconfirmed &&
+                        <TurnElapsed live={active} />}
                       {active && hasReadyDraft && (
                         <button
                           type="button"
@@ -2293,8 +2347,15 @@ function Workbench({ location, tree, videoFor, images, side }) {
                           停止目前回合
                         </button>
                       )}
+                      {alternateSend && !view?.approval && !view?.question && (
+                        <span className="neo-followup-hint">
+                          <kbd>Enter</kbd> {routing.kind === 'queue' ? '排隊' : '引導'}
+                          <kbd>Ctrl+Enter</kbd> {routing.alternate === 'queue' ? '排隊' : '引導'}
+                        </span>
+                      )}
                     </>
                   )}
+                  {!embedded && !historical && !offline && !page && <RemainingWork view={view} progress={progress} />}
                 </div>
                 <RetryProgress retry={retry} live={active} onStop={stop} stopping={stopping} offline={offline} />
                 {view?.dormantQueue && queued.length > 0 && (
@@ -2357,7 +2418,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                           className="neo-action"
                           disabled={Boolean(draft.text) || sending || offline}
                           onClick={() => {
-                            changeDraft(editDraft(draftRef.current, s.text))
+                            changeDraft({ ...draftRef.current, ...messageDraft(s.text) })
                             editor.current?.focus()
                           }}
                         >
@@ -2509,8 +2570,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
                   <ComposerSurface
                     onSubmit={routeDraft}
                     error={
-                      (issue || imageProblem || view?.issue) && (
-                        <span role="alert">{issue || imageProblem || view?.issue}</span>
+                      (issue || draftIssue || imageProblem || view?.issue) && (
+                        <span role="alert">{issue || draftIssue || imageProblem || view?.issue}</span>
                       )
                     }
                     editor={
@@ -2753,8 +2814,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
           key={diagnosticScope} mode={quickMode} commands={commandsForWindow}
           navigation={navigation} sessions={sessions} current={id} scope={info?.sessionScope}
           hasFiles={!!view && !offline} sort={sort} findMessages={findMessages}
+          leaveSettings={leaveSettings}
           close={closeModelPicker}
-          openFile={(path) => { setPage(null); toolTabs.openFile(path, undefined, true) }}
+          openFile={(path) => { setPage(null); openWorkspaceFile(path) }}
         />
       )}
       {panel === 'permissions' && view && (
@@ -2872,6 +2934,7 @@ function Desktop() {
       collapsed: new Set(),
       activity: new Map(),
       returned: returnedMessages(),
+      visits: createVisitHistory(),
       searchMemory: { current: null },
       readingPositions: new Map(),
       dates: new Map(),

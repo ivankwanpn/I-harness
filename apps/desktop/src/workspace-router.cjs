@@ -44,7 +44,8 @@ function workspaceRouter() {
       return { opened: false }
     }
     if (target === origin) {
-      if (intent.sessionId) target.reveal(intent.sessionId, intent.anchor)
+      if (intent.expectedBirth) target.reveal(intent.sessionId, intent.anchor, true, intent.expectedBirth)
+      else if (intent.sessionId) target.reveal(intent.sessionId, intent.anchor)
       return { opened: true }
     }
     const ticket = randomUUID()
@@ -73,6 +74,16 @@ function workspaceRouter() {
       }
       if (kind !== 'window/workspace-ready') return replaced()
       proposal.checking = true
+      // A history visit names a particular log, or an explicitly unwritten
+      // chat. Check it while the original workspace is still mounted.
+      if (params?.ok && proposal.info && proposal.sessions && intent.expectedBirth !== undefined) {
+        const row = proposal.sessions.find(s => s.id === intent.sessionId)
+        if (intent.expectedBirth === null ? !!row : row?.birth !== intent.expectedBirth) {
+          await cancel(proposal)
+          return (row ? !row.birth : proposal.incomplete) ? unavailable() :
+            denied('VISIT_UNAVAILABLE', '無法讀取這一頁，請重新選擇對話。')
+        }
+      }
       if (
         !params?.ok ||
         !proposal.info ||
@@ -121,7 +132,10 @@ function workspaceRouter() {
         sessionId: intent.sessionId,
         create: intent.create,
       }
-      if (intent.anchor) destination.reveal = target.reveal(intent.sessionId, intent.anchor, false)
+      if (intent.expectedBirth)
+        destination.reveal = target.reveal(intent.sessionId, intent.anchor, false, intent.expectedBirth)
+      else if (intent.anchor || intent.expectedBirth === null)
+        destination.reveal = target.reveal(intent.sessionId, intent.anchor, false)
       return { ok: true, value: destination }
     }
     if (visit !== undefined && visit !== active.visit) {

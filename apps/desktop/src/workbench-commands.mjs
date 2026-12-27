@@ -5,6 +5,7 @@ export const bindings = {
   shortcuts: 'Ctrl+/', create: 'Ctrl+N', find: 'Ctrl+F', search: 'Ctrl+Shift+F',
   focus: 'Ctrl+L', models: 'Ctrl+M', sidebar: 'Ctrl+B', general: 'Ctrl+,',
   previous: 'Ctrl+Shift+[', next: 'Ctrl+Shift+]', pending: 'Ctrl+Shift+J',
+  back: 'Ctrl+[', forward: 'Ctrl+]',
   previousPrompt: 'Ctrl+Alt+[', nextPrompt: 'Ctrl+Alt+]',
   changes: 'Ctrl+Alt+R', browser: 'Ctrl+Alt+B', terminal: 'Ctrl+Alt+T', picker: 'Ctrl+Alt+P',
 }

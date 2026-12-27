@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import {
-  ArrowDown, ArrowUp, ChartNoAxesColumn, CircleDot, Compass, FileSearch, FolderOpen, Keyboard,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChartNoAxesColumn, CircleDot, Compass, FileSearch, FolderOpen, Keyboard,
   ListChecks, MessageSquarePlus, MessagesSquare, PanelLeft, PanelRight, Search, Settings,
   SlidersHorizontal, SquarePen, TextCursorInput, Users,
 } from 'lucide-react'
@@ -14,7 +14,7 @@ function workbenchActions({
   page, setPage, setPanel, findMessages, openPage, showTool, launchTool,
   toolTabs, sidebar, view, info, sessions, navigation, sort, editor, progress, teamTrigger,
   activity, create, canCreate, canChooseModel, loadModels, canOpenGoal, openSideChat,
-  canSeeProgress, allowSideSession, offline, readingNavigation,
+  canSeeProgress, allowSideSession, offline, readingNavigation, showDiagnostics,
 }) {
   const enabled = Boolean(view && !offline)
   const commands = []
@@ -46,6 +46,11 @@ function workbenchActions({
   add('workspace', ui('開啟工作區'), FolderOpen, !navigation.opening && (() => navigation.open()), 'open folder workspace')
   add('find', ui('在目前對話中尋找'), Search, enabled && view.birth && (() => findMessages('session')), 'find chat message')
   add('search', ui('搜尋所有對話'), FileSearch, () => findMessages('all'), 'search messages')
+  if (enabled && navigation.visits) {
+    const { back, forward, canBack, canForward } = navigation.visits
+    add('back', ui('返回上一個對話'), ArrowLeft, canBack && back, 'history back')
+    add('forward', ui('前進至下一個對話'), ArrowRight, canForward && forward, 'history forward')
+  }
   add('pending', ui('下一個待處理對話'), CircleDot,
     activity.pendingCount && !navigation.opening && act(activity.nextPending), 'pending approval question', String(activity.pendingCount))
   add('unread', ui('下一個未讀對話'), MessagesSquare,
@@ -92,6 +97,7 @@ function workbenchActions({
   add('usage', ui('用量統計'), ChartNoAxesColumn, () => openPage('usage'), 'usage tokens')
   add('providers', ui('供應商與模型'), SlidersHorizontal, () => openPage('providers'), 'providers')
   add('projects', ui('專案'), FolderOpen, () => openPage('library'), 'projects')
+  add('diagnostics', ui('查看會話診斷'), ListChecks, info && showDiagnostics && inChat(showDiagnostics), 'session diagnostics')
   add('quick', ui('快速開啟'), Compass, switcher('all'), 'quick open')
   add('actions', ui('搜尋操作'), Keyboard, switcher('actions'), 'commands')
   add('conversations', ui('切換對話'), MessagesSquare, switcher('conversations'), 'switch conversations')
@@ -117,7 +123,9 @@ export function useWorkbenchCommands(options) {
       const command = key && workbenchActions(live).find((row) => row.id === key)
       if (!command || document.querySelector('dialog[open], [aria-modal="true"]:not([hidden])')) return
       event.preventDefault()
-      command.run()
+      if (live.page && !['quick', 'actions', 'conversations', 'files', 'shortcuts', live.page].includes(key))
+        live.leaveSettings(command.run)
+      else command.run()
     }
     window.addEventListener('keydown', handleKey)
     return () => window.removeEventListener('keydown', handleKey)

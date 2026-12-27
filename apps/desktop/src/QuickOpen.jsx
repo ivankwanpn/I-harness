@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CornerDownLeft, File, Folder, Keyboard, MessageSquare, Search, X } from 'lucide-react'
 import { folderLabel, projectHints, projectRows } from './project-rows.mjs'
-import { sessionRows, useSessionLists } from './ProjectSessions.jsx'
+import { sessionRows, titleFor, useSessionLists } from './ProjectSessions.jsx'
 import { commandQuery, matchingCommands } from './workbench-commands.mjs'
 import { ui, uiText } from './ui-language.mjs'
 import './quick-open.css'
@@ -69,7 +69,7 @@ function activityText(status) {
 }
 
 export function QuickOpen({
-  mode, commands, navigation, sessions, current, scope, hasFiles, close, openFile, findMessages, sort,
+  mode, commands, navigation, sessions, current, scope, hasFiles, close, openFile, findMessages, sort, leaveSettings,
 }) {
   const [tab, setTab] = useState(mode)
   const [conversationLimit, setConversationLimit] = useState(40)
@@ -102,6 +102,10 @@ export function QuickOpen({
   let waiting = false, partial = false
   if (include('conversations')) {
     const matches = []
+    const recent = !text && navigation.visits?.recent || []
+    const rank = new Map()
+    const chatId = (folderId, sessionId, birth) => JSON.stringify([folderId, sessionId, birth])
+    for (const entry of recent) rank.set(chatId(entry.folderId, entry.sessionId, entry.birth), entry)
     for (const project of projects) {
       const scoped = acrossFolders ? project : { ...project, folders: project.folders.filter((f) => f.id === scope) }
       const found = sessionRows(scoped, data, { scope, local: sessions, label: navigation.label, order: sort })
@@ -111,15 +115,31 @@ export function QuickOpen({
       for (const { folder, s, name, pinned } of found.rows) {
         if (s.id === current && folder.id === scope && section === 'all' && !text) continue
         const status = navigation.activity?.status(folder.id, s.id, s.birth)
+        const id = chatId(folder.id, s.id, s.birth)
+        const visit = rank.get(id)
         matches.push({
-          id: JSON.stringify([folder.id, s.id, s.birth]), Icon: MessageSquare, label: name,
+          id, Icon: MessageSquare, label: name,
           detail: [project.name, hint || (project.folders.length > 1 && folderLabel(folder))].filter(Boolean).join(' · '),
           names: folder.path, badge: activityText(status), pinned, time: s.updatedAt ?? 0,
-          run: () => navigation.pickConversation(folder, s.id),
+          visit, run: () => visit ? navigation.visits.go(visit) : navigation.pickConversation(folder, s.id),
         })
       }
     }
-    matches.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
+    // The first screen can include recently visited folders without opening
+    // their indexes. A late background reply does not reorder this history.
+    if (!acrossFolders) for (const visit of recent) {
+      if (visit.folderId === scope) continue
+      const folder = navigation.state?.folders.find(item => item.id === visit.folderId)
+      if (!folder) continue
+      matches.push({
+        id: chatId(folder.id, visit.sessionId, visit.birth), Icon: MessageSquare, visit,
+        label: visit.title || titleFor({}, visit.sessionId), detail: folderLabel(folder),
+        badge: activityText(navigation.activity?.status(folder.id, visit.sessionId, visit.birth)),
+        run: () => navigation.visits.go(visit),
+      })
+    }
+    const position = item => item.visit ? recent.indexOf(item.visit) : recent.length
+    matches.sort((a, b) => position(a) - position(b) || Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
     const filtered = matchingCommands(matches, text)
     const take = section === 'all' ? (text ? 5 : 3) : conversationLimit
     const shown = filtered.slice(0, take)
@@ -164,7 +184,7 @@ export function QuickOpen({
   })
   // Results can arrive after a key press. Pin an explicit selection by
   // identity, never by an array offset that could now select a different chat.
-  const active = Math.max(0, rows.findIndex((item) => item.id === highlight))
+  const active = highlight === null ? 0 : rows.findIndex((item) => item.id === highlight)
   const selected = rows[active]
   const loading = waiting || files.loading
   const [announced, setAnnounced] = useState('')
@@ -184,11 +204,12 @@ export function QuickOpen({
   }, [active, selected?.id])
 
   function execute(row) {
-    if (!row || composing || navigation.opening) return
+    if (!row || composing || navigation.opening || navigation.visits?.pending) return
     if (row.stay) return row.stay()
     root.current.close()
     close()
-    row.run()
+    if (leaveSettings && !['general', 'usage', 'providers', 'projects'].includes(row.id)) leaveSettings(row.run)
+    else row.run()
   }
   function handleKey(event) {
     if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -206,7 +227,8 @@ export function QuickOpen({
     if (rows.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
       event.preventDefault()
       const change = event.key === 'ArrowDown' ? 1 : -1
-      select(rows[(active + change + rows.length) % rows.length].id)
+      const next = active === -1 && change === -1 ? rows.length - 1 : (active + change + rows.length) % rows.length
+      select(rows[next].id)
     }
   }
   return (

@@ -1,3 +1,15 @@
+.neo-followup-hint {
+  margin-inline-start: auto;
+  display: inline-flex;
+  gap: 5px;
+  align-items: baseline;
+  white-space: nowrap;
+}
+.neo-followup-hint kbd { font: inherit; font-size: 11px; color: var(--ih-text); }
+.neo-followup-hint kbd + kbd { margin-inline-start: 6px; }
+@container neo-chat (max-width: 620px) {
+  .neo-followup-hint { display: none; }
+}
 .neo-queue {
   min-width: 0;
   max-height: min(148px, 18vh);

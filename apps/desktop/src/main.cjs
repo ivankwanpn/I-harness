@@ -708,14 +708,16 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       const membership = project?.memberships?.find(([key]) => key === id)?.[1]
       return { ...folder, membership }
     }
-    function confirmBookmark(before, create) {
+    function confirmBookmark(before, create, returning) {
       return async () => {
         const after = await bookmarkFor(before.id, create)
         if (
           before.directoryId !== after.directoryId ||
           before.path !== after.path ||
           before.project !== after.project ||
-          before.membership !== after.membership
+          before.membership !== after.membership ||
+          (returning && (returning.from !== viewRevision ||
+            after.archived?.some(s => s.id === returning.sessionId && s.birth === returning.expectedBirth)))
         )
           throw failure('WORKSPACE_CHANGED', '專案清單已更新，請重新選擇。')
       }
@@ -725,6 +727,12 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       selecting = true
       try {
         let requested, bookmark
+        const returning = kind === 'navigation/open' && params?.expectedBirth !== undefined
+          ? { from: viewRevision, sessionId: params.sessionId, expectedBirth: params.expectedBirth } : null
+        if (returning && (params.create || typeof params.sessionId !== 'string' || !params.sessionId ||
+            (params.expectedBirth === null ? params.draft !== true :
+              params.draft || typeof params.expectedBirth !== 'string' || !/^[a-f0-9]{64}$/.test(params.expectedBirth))))
+          throw failure('INVALID_WORKSPACE_ACTION', '無法讀取這一頁，請重新選擇對話。')
         if (kind === 'navigation/worktree') {
           const selected = viewRevision
           if (params?.sessionId !== instance.selectedId || !params?.digest)
@@ -811,7 +819,8 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           if (!sessions.some((s) => s.id === params.sessionId)) return { opened: false }
         }
         return router.propose(instance, target, {
-          ...(bookmark && { verify: confirmBookmark(bookmark, params?.create === true) }),
+          ...(bookmark && { verify: confirmBookmark(bookmark, params?.create === true, returning) }),
+          ...(returning && { expectedBirth: returning.expectedBirth }),
           ...((bookmark || relaunch) && params?.sessionId ? { sessionId: params.sessionId } : {}),
           ...(bookmark && params?.draft === true && { draft: true }),
           create: params?.create === true,
@@ -1298,8 +1307,8 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         viewRevision++
         browsers?.select(undefined)
       },
-      reveal(sessionId, anchor, notify = true) {
-        pendingReveal = { sessionId, anchor, sequence: ++revealSequence }
+      reveal(sessionId, anchor, notify = true, expectedBirth) {
+        pendingReveal = { sessionId, anchor, sequence: ++revealSequence, ...(expectedBirth && { expectedBirth }) }
         if (notify) output({ type: 'navigation/reveal', target: pendingReveal })
         return pendingReveal
       },
