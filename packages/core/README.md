@@ -12,6 +12,8 @@
 
 以 `deferRestoredQueue` 開啟執行端可保留舊佇列。另送的新問題須有人類來源。同一目標由使用者明確接續時，也可在核實先前輪次及較新版次後優先進行。被動重播不能擁有派工權。詳見[前景工具恢復](../../docs/foreground-tool-deadlines.md)。
 
+撤回指定排隊訊息時，使用 `session.cancelQueuedInput(inputId, admitted)`，其中 `admitted` 是原始 `input/admitted` 紀錄的版次。只有仍在排隊的同一筆訊息會寫入 `input/cancelled`。若已開始、已結束或身分不符，呼叫會以 `QUEUE_CHANGED` 拒絕，正在執行的回合不受影響。持有離線寫入權的主機可呼叫 `cancelQueuedInput(journal, inputId, admitted)`。停止已開始的回合仍使用 `session.cancel`。
+
 ```js
 import { openTextSession } from '@ih-neo/core'
 

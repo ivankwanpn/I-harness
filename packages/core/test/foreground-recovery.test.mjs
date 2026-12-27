@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { openTextSession, replayTextHistory } from '@ih-neo/core'
+import { cancelQueuedInput, openTextSession, replayTextHistory } from '@ih-neo/core'
 
 const human = { kind: 'human' }
 const host = { kind: 'host', purpose: 'automation' }
@@ -34,6 +34,72 @@ async function open(prefix, options = {}, generate = vi.fn(async () => end)) {
   const facts = (type) => log.map(({ fact }) => fact).filter((fact) => fact.type === type)
   return { session, log, facts, generate, journal }
 }
+
+it('withdraws only a matching queued admission, settles its waiters and preserves a dormant queue', async () => {
+  const { session, log, facts, generate, journal } = await open([
+    admit('first', human), admit('middle', human), admit('last', host),
+  ], { deferRestoredQueue: true })
+  const changed = { code: 'QUEUE_CHANGED' }
+  await expect(session.cancelQueuedInput('missing', 2)).rejects.toMatchObject(changed)
+  await expect(session.cancelQueuedInput('middle', 1)).rejects.toMatchObject(changed)
+  const waiting = session.settled('middle')
+  const [one, two] = await Promise.allSettled([
+    session.cancelQueuedInput('middle', 2), session.cancelQueuedInput('middle', 2),
+  ])
+  expect(one).toMatchObject({ status: 'fulfilled', value: { status: 'cancelled', admitted: 2 } })
+  expect(two).toMatchObject({ status: 'rejected', reason: changed })
+  expect(await waiting).toEqual(one.value)
+  expect(session.queueDormant).toBe(true)
+  expect(session.dormantThrough).toBe(3)
+  expect(facts('input/cancelled')).toEqual([{ type: 'input/cancelled', inputId: 'middle' }])
+  expect(facts('turn/start')).toEqual([])
+  expect(generate).not.toHaveBeenCalled()
+  await session.close()
+  await expect(cancelQueuedInput(journal, 'first', 2)).rejects.toMatchObject(changed)
+  expect(await cancelQueuedInput(journal, 'first', 1)).toMatchObject({ status: 'cancelled', inputId: 'first' })
+  await expect(cancelQueuedInput(journal, 'first', 1)).rejects.toMatchObject(changed)
+  expect(replayTextHistory(log).inputs.map(i => i.status)).toEqual(['cancelled', 'cancelled', 'queued'])
+})
+
+it('does not interrupt a claim that wins while the turn/start append is still in flight', async () => {
+  const writing = Promise.withResolvers(), commit = Promise.withResolvers()
+  const generating = Promise.withResolvers(), complete = Promise.withResolvers()
+  const model = vi.fn(async request => {
+    generating.resolve(request)
+    await complete.promise
+    return end
+  })
+  const { session, journal, facts } = await open([admit('claim', human)], { deferRestoredQueue: true }, model)
+  const append = journal.append
+  journal.append = async (revision, fact) => {
+    if (fact.type === 'turn/start') {
+      writing.resolve()
+      await commit.promise
+    }
+    return append(revision, fact)
+  }
+  try {
+    await session.resumeQueuedInput('claim', 1)
+    await writing.promise
+    expect(session.input('claim').status).toBe('queued')
+    const withdraw = session.cancelQueuedInput('claim', 1)
+    commit.resolve()
+    await expect(withdraw).rejects.toMatchObject({ code: 'QUEUE_CHANGED' })
+    const request = await generating.promise
+    expect(request.signal.aborted).toBe(false)
+    await expect(session.cancelQueuedInput('claim', 1)).rejects.toMatchObject({ code: 'QUEUE_CHANGED' })
+    expect(request.signal.aborted).toBe(false)
+    complete.resolve()
+    expect((await session.settled('claim')).status).toBe('completed')
+    await expect(session.cancelQueuedInput('claim', 1)).rejects.toMatchObject({ code: 'QUEUE_CHANGED' })
+    expect(facts('input/cancelled')).toEqual([])
+    expect(facts('turn/stopped')).toEqual([])
+    expect(model).toHaveBeenCalledTimes(1)
+  } finally {
+    commit.resolve()
+    complete.resolve()
+  }
+})
 
 it('accepts only fresh human questions while a recovered queue is dormant', async () => {
   const { session, facts, generate, log } = await open([

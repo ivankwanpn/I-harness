@@ -175,6 +175,8 @@ export interface TextSession {
   readonly queueDormant: boolean
   readonly dormantThrough?: number
   resumeQueuedInput(inputId: string, admitted: number): Promise<InputState>
+  /** Withdraw this exact admission only while it is queued. Never stop a claimed turn. */
+  cancelQueuedInput(inputId: string, admitted: number): Promise<InputState>
   input(inputId: string): InputState | undefined
   approvalState(): ApprovalState | undefined
   setApproval(
@@ -945,6 +947,19 @@ class Session implements TextSession {
       const list = this.waiters.get(inputId) ?? new Set<Waiter>()
       list.add({ resolve, reject })
       this.waiters.set(inputId, list)
+    })
+  }
+
+  cancelQueuedInput(inputId: string, admitted: number): Promise<InputState> {
+    // Claiming and withdrawing share this mailbox. Never set flight.stopping
+    // or call cancel() if a queued item started while the request was in transit.
+    return this.serial(async () => {
+      this.assertAvailable()
+      const input = this.history.input(inputId)
+      if (input?.status !== 'queued' || input.admitted !== admitted)
+        throw this.problem('QUEUE_CHANGED', inputId)
+      await this.commit({ type: 'input/cancelled', inputId })
+      return this.history.input(inputId)!
     })
   }
 
@@ -3219,9 +3234,10 @@ export async function acknowledgeInterruptedTurn(
   return recoverInput(journal, (session) => session.acknowledgeInterruption(inputId, start))
 }
 
-/** Cancel an already queued input under the verified writer without waking any other input. */
-export async function cancelQueuedInput(journal: TurnJournal, inputId: string): Promise<InputState> {
-  return recoverInput(journal, (session) => session.cancel(inputId))
+/** Supply the admission revision to require a new cancellation of that exact queued input. */
+export async function cancelQueuedInput(journal: TurnJournal, inputId: string, admitted?: number): Promise<InputState> {
+  return recoverInput(journal, (session) =>
+    admitted === undefined ? session.cancel(inputId) : session.cancelQueuedInput(inputId, admitted))
 }
 
 async function recoverInput(
