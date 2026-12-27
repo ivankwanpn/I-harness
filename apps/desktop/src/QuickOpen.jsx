@@ -78,6 +78,7 @@ export function QuickOpen({
   const [composing, setComposing] = useState(false)
   const root = useRef(null), input = useRef(null), list = useRef(null)
   const listId = useId()
+  const opener = useRef(null)
   const { section, text } = commandQuery(value, tab)
   const include = (name) => section === 'all' || section === name
   const projects = projectRows(navigation.state, navigation.tree)
@@ -195,19 +196,43 @@ export function QuickOpen({
   }, [loading, composing, rows.length])
   useLayoutEffect(() => {
     const dialog = root.current
+    const field = dialog.ownerDocument.activeElement
+    if (field?.matches('textarea.composer-input')) {
+      opener.current = {
+        field, text: field.value, start: field.selectionStart, end: field.selectionEnd,
+        direction: field.selectionDirection, top: field.scrollTop,
+      }
+    }
     dialog.showModal()
     input.current.focus()
-    return () => dialog.close()
+    return () => {
+      opener.current = null
+      if (dialog.open) dialog.close()
+    }
   }, [])
   useLayoutEffect(() => {
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' })
   }, [active, selected?.id])
 
+  function dismiss() {
+    // Closing the native dialog can return focus without an editable
+    // caret. Restore it before unmount, only for the unchanged composer.
+    const saved = opener.current
+    root.current.close()
+    if (saved) {
+      const { field, text, start, end, direction, top } = saved
+      if (field.isConnected && field.ownerDocument.activeElement === field &&
+          !field.disabled && field.value === text) {
+        field.setSelectionRange(start, end, direction)
+        field.scrollTop = top
+      }
+    }
+    close()
+  }
   function execute(row) {
     if (!row || composing || navigation.opening || navigation.visits?.pending) return
     if (row.stay) return row.stay()
-    root.current.close()
-    close()
+    dismiss()
     if (leaveSettings && !['general', 'usage', 'providers', 'projects'].includes(row.id)) leaveSettings(row.run)
     else row.run()
   }
@@ -216,7 +241,7 @@ export function QuickOpen({
     if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && event.code === 'KeyK')) {
       event.preventDefault()
       event.stopPropagation()
-      close()
+      dismiss()
       return
     }
     if (event.target !== input.current || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
@@ -234,8 +259,8 @@ export function QuickOpen({
   return (
     <dialog ref={root} className="neo-quick" aria-label="快速開啟"
       onKeyDown={handleKey}
-      onCancel={(e) => { e.preventDefault(); if (!composing) close() }}
-      onClick={(e) => { if (e.target === root.current) close() }}>
+      onCancel={(e) => { e.preventDefault(); if (!composing) dismiss() }}
+      onClick={(e) => { if (e.target === root.current) dismiss() }}>
       <div className="neo-quick-inner">
         <div className="neo-quick-search">
           <Search size={17} aria-hidden="true" />
@@ -246,7 +271,7 @@ export function QuickOpen({
             onChange={(e) => { setValue(e.target.value); select(null) }} />
           {value ? <button type="button" className="neo-icon" aria-label="清除搜尋" onClick={() => change(tab)}>
             <X size={15} />
-          </button> : <button className="neo-quick-escape" type="button" aria-label="關閉" onClick={close}>Esc</button>}
+          </button> : <button className="neo-quick-escape" type="button" aria-label="關閉" onClick={dismiss}>Esc</button>}
         </div>
         <div className="neo-quick-modes" role="group" aria-label="搜尋範圍">
           {Object.entries(modes).filter(([id]) => id !== 'files' || hasFiles).map(([id, name]) => (

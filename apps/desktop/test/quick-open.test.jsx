@@ -64,6 +64,61 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+it.each(['Escape', 'Ctrl+K', 'button', 'backdrop', 'cancel', 'command'])(
+  'restores the original selection before dismissing via %s', async action => {
+    const field = document.createElement('textarea')
+    field.className = 'composer-input'
+    field.value = '四月的報表保留草稿。'
+    document.body.prepend(field)
+    field.focus()
+    field.setSelectionRange(2, 6, 'backward')
+    field.scrollTop = 35
+    // Model Chromium returning focus without an insertion point.
+    window.HTMLDialogElement.prototype.close = function () {
+      this.open = false
+      field.focus()
+      field.setSelectionRange(0, 0)
+      field.scrollTop = 0
+    }
+    await render({ mode: 'actions' })
+    if (action === 'Escape') await press('Escape')
+    if (action === 'Ctrl+K') await press('k', { ctrlKey: true, code: 'KeyK' })
+    if (action === 'button') await act(async () => el('.neo-quick-escape').click())
+    if (action === 'backdrop') await act(async () => el('dialog').click())
+    if (action === 'cancel') await act(async () =>
+      el('dialog').dispatchEvent(new window.Event('cancel', { cancelable: true })))
+    if (action === 'command') await press('Enter')
+    expect(props.close).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(field)
+    expect(field.selectionStart).toBe(2)
+    expect(field.selectionEnd).toBe(6)
+    expect(field.selectionDirection).toBe('backward')
+    expect(field.scrollTop).toBe(35)
+    expect(props.commands[0].run).toHaveBeenCalledTimes(action === 'command' ? 1 : 0)
+  },
+)
+
+it.each(['replacement', 'changed', 'other control', 'empty'])(
+  'only restores the selection for the same composer, including an empty caret (%s)', async scenario => {
+    const old = document.createElement('textarea')
+    old.className = scenario === 'other control' ? 'settings-field' : 'composer-input'
+    old.value = scenario === 'empty' ? '' : 'keep'
+    document.body.prepend(old)
+    old.focus()
+    old.setSelectionRange(0, 0)
+    const restore = vi.spyOn(old, 'setSelectionRange')
+    window.HTMLDialogElement.prototype.close = function () {
+      this.open = false
+      document.querySelector('textarea').focus()
+    }
+    await render()
+    if (scenario === 'replacement') old.replaceWith(old.cloneNode(true))
+    if (scenario === 'changed') old.value = 'next'
+    await press('Escape')
+    expect(restore).toHaveBeenCalledTimes(scenario === 'empty' ? 1 : 0)
+  },
+)
+
 it('opens on recent local conversations without a disk scan and excludes hidden sessions', async () => {
   await render()
   await wait()

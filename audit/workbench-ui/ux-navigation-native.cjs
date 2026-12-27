@@ -84,11 +84,85 @@ async function exercise(win) {
     await wait('focused quick search', s => document.querySelector(s) === document.activeElement, quick)
   }
   const contents = () => ui(s => document.querySelector(s)?.value, main)
+  // Send input only to the private test webContents. A focused textarea
+  // can still have no insertion point after the native dialog closes.
+  const keyboard = []
+  const actualKey = async (keyCode, modifiers = [], char = false) => {
+    const send = type => win.webContents.sendInputEvent({ type, keyCode, modifiers })
+    send('keyDown')
+    if (char) send('char')
+    send('keyUp')
+    await frame()
+  }
+  async function editAfterQuickOpen() {
+    const original = '四月的報表保留草稿。'
+    win.setContentSize(660, 470)
+    win.focus()
+    win.webContents.focus()
+    for (const [locale, zoom, shortcut, start, end] of [
+      ['zh-Hant', 1, 'K', 2, 6], ['zh-Hans', 1.25, 'P', 4, 4], ['en', 1.5, 'K', 0, 0],
+    ]) {
+      win.webContents.setZoomFactor(zoom)
+      await ui(value => {
+        localStorage.setItem('neo-ui-language-v1', value)
+        window.dispatchEvent(new StorageEvent('storage', { key: 'neo-ui-language-v1' }))
+      }, locale)
+      await frame()
+      const value = locale === 'en' ? '' : original
+      await change(main, value)
+      await ui((s, start, end) => document.querySelector(s).setSelectionRange(start, end, 'backward'), main, start, end)
+      await actualKey(shortcut, ['control'])
+      await wait('real keyboard shortcut', s => document.activeElement === document.querySelector(s), quick)
+      await wait('keyboard results', () => !!document.querySelector('.neo-quick [role=option]'))
+      await actualKey('Up')
+      const facts = await ui(() => {
+        const dialog = document.querySelector('.neo-quick[open]')
+        const input = dialog.querySelector('[role=combobox]')
+        const list = dialog.querySelector('[role=listbox]')
+        const items = [...list.querySelectorAll('[role=option]')]
+        const selected = list.querySelector('[aria-selected=true]')
+        const focus = selected.getBoundingClientRect(), box = list.getBoundingClientRect()
+        return {
+          locale: document.documentElement.lang, width: innerWidth, height: innerHeight,
+          labels: [...dialog.querySelectorAll('button,input,[role=option]')]
+            .every(node => !!(node.ariaLabel?.trim() || node.innerText.trim())),
+          linked: input.getAttribute('aria-controls') === list.id && input.getAttribute('aria-activedescendant') === selected.id,
+          visible: selected === items.at(-1) && focus.top >= box.top - 1 && focus.bottom <= box.bottom + 1,
+        }
+      })
+      assert(facts.locale === locale && facts.labels && facts.linked && facts.visible, JSON.stringify(facts))
+      await capture('keyboard-' + locale, '.neo-quick')
+      await actualKey('Down')
+      await actualKey('Tab')
+      assert(await ui(() => Boolean(document.activeElement.closest('dialog.neo-quick'))))
+      await actualKey('Tab', ['shift'])
+      await actualKey(locale === 'en' ? 'K' : 'Escape', locale === 'en' ? ['control'] : [])
+      await wait('returned editable focus', s => document.activeElement === document.querySelector(s), main)
+      const selection = await ui(s => {
+        const el = document.querySelector(s)
+        return [el.selectionStart, el.selectionEnd]
+      }, main)
+      assert.deepEqual(selection, [start, end])
+      await actualKey('X', [], true)
+      await actualKey('Y', [], true)
+      assert.equal(await contents(), value.slice(0, start) + 'XY' + value.slice(end))
+      keyboard.push({ ...facts, zoom, shortcut, selection, replaced: true })
+    }
+    win.webContents.setZoomFactor(1)
+    win.setContentSize(1210, 795)
+    await ui(() => {
+      localStorage.setItem('neo-ui-language-v1', 'zh-Hant')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'neo-ui-language-v1' }))
+    })
+    await frame()
+    assert.equal(packets.length, 0)
+  }
   const hasReply = () => wait('settled answer', () => document.querySelector('.timeline')?.innerText.includes('歸檔期限另看') &&
     !!document.querySelector('.session-composer [data-action=composer-primary][type=submit]'))
   win.setContentSize(1210, 795)
   await wait('editable conversation', s => !!document.querySelector(s + ':not(:disabled)'), main)
   if (phase === 'verified') {
+    await editAfterQuickOpen()
     await change(main, message)
     await click('.session-composer [data-action=composer-primary][type=submit]')
   }
@@ -340,7 +414,7 @@ async function exercise(win) {
         !JSON.stringify(data).includes('回覆節錄')
     }), draft)
   assert.equal(packets.length, 1, 'Reading results must not cause additional model requests')
-  return { mode, phase, captures, matchCount: 4, anchoredNavigation: true, composerRestored: true,
+  return { mode, phase, captures, keyboard, matchCount: 4, anchoredNavigation: true, composerRestored: true,
     reference: 'README.md:2', sideDraftRestored: true, sourceDraftKept: true, quoteWithoutSend: true,
     leaveGuard: true, visitHistory: true, fileLocation: true, fileFind: true,
     modelRequests: packets.length, passiveRequests: packets.length - 1 }
