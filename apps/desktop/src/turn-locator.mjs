@@ -14,6 +14,55 @@ const writes = new Set([
 ])
 const terminal = new Set(['turn/end', 'turn/stopped', 'turn/interrupted', 'turn/failed'])
 
+// Extract paths only from successful host receipts, before the timeline
+// shortens arguments and program details. The turn review independently
+// verifies that the same paths are present in the recorded changes.
+export function verifiedEditTargets(call, fact, programReceipts, visibleCalls) {
+  if (!call || call.id !== fact?.callId) return
+  const targets = []
+  const valid = path => typeof path === 'string' && path.trim() && !/[\x00-\x1f\x7f]/.test(path)
+  function single(call, result, index) {
+    if (result.errorCode || result.outcomeUnknown) return
+    const workspace = call.name === 'edit_workspace_file' || call.name === 'create_workspace_file'
+    if (!workspace && (index || !['edit_file', 'create_file'].includes(call.name))) return
+    const args = JSON.parse(call.argumentsJson)
+    const receipt = JSON.parse(result.content)
+    if (!valid(receipt?.path) || args?.path !== receipt.path || typeof receipt.version !== 'string' || !receipt.version) return
+    if (!workspace && (!receipt.operation || !receipt.revision || !receipt.ref)) return
+    targets.push({ path: receipt.path, ...(index && { index, tool: call.name }) })
+  }
+  try {
+    if (call.name === 'run_code') {
+      // A later failure, timeout or unknown sibling cannot identify which
+      // edit succeeded. Require the broker's own receipt for each visible row.
+      if (!visibleCalls?.length || fact.errorCode === 'PTC_RECORD_UNCONFIRMED') return
+      const steps = programReceipts(call, fact)
+      if (!steps) return
+      for (const { index, tool, state } of visibleCalls) {
+        const step = steps[index - 1]
+        if (state === 'success' && step?.effect === 'write' && step.index === index && step.call.name === tool)
+          single(step.call, step.result, index)
+      }
+    } else if (call.name === 'apply_patch' && !fact.errorCode && !fact.outcomeUnknown) {
+      const args = JSON.parse(call.argumentsJson)
+      const receipt = JSON.parse(fact.content)
+      if (!receipt?.operation || !receipt.ref || !receipt.revision || !receipt.parent ||
+          receipt.parent !== args?.revision || !Array.isArray(receipt.changes)) return
+      const paths = new Set()
+      for (const change of receipt.changes) {
+        if (!valid(change?.path) || !['create', 'edit', 'delete', 'move'].includes(change.kind)) return
+        paths.add(change.path)
+        if (change.kind === 'move') {
+          if (!valid(change.to)) return
+          paths.add(change.to)
+        }
+      }
+      for (const path of paths) targets.push({ path })
+    } else single(call, fact)
+  } catch { return }
+  if (targets.length) return targets
+}
+
 function wrote(record, lookup, programEdits) {
   const f = record?.fact
   if (f?.type !== 'tool/result') return false

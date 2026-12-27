@@ -88,6 +88,16 @@ export function TurnReviews({ bridge, view, tabs, children }) {
     [bridge, sessionId, birth, view?.selectionVersion],
   )
   const expanded = useMemo(() => new Set(), [sessionId, birth])
+  const toolEdits = useMemo(() => {
+    const edits = new Map(), latest = new Map()
+    for (const row of view?.records ?? []) {
+      const f = row.fact
+      if (row.changeRevision) latest.set(f.start, row.changeRevision)
+      if (f.type === 'tool/result' && row.changeRevision === row.revision && row.editTargets?.length)
+        edits.set(row.revision, row)
+    }
+    return { edits, latest }
+  }, [view?.records])
   const busy = Boolean(view?.live || view?.unconfirmed || view?.pending?.length)
   const lastChange =
     view?.live?.changeRevision ?? view?.records?.findLast((r) => r.changeRevision)?.changeRevision
@@ -103,6 +113,7 @@ export function TurnReviews({ bridge, view, tabs, children }) {
       sessionId,
       birth,
       reads,
+      toolEdits,
       focus,
       liveStart: view?.live?.start,
       lastChange,
@@ -119,9 +130,9 @@ export function TurnReviews({ bridge, view, tabs, children }) {
         view?.lastRenameRevision,
         epoch,
       ]),
-      open(anchor, path) {
+      open(anchor, path, version) {
         const tab = turnTab(anchor)
-        setFocus({ tab, path })
+        setFocus({ tab, path, version })
         tabs.show(tab)
         if (path) tabs.rememberTurn?.(tab, path)
       },
@@ -134,6 +145,7 @@ export function TurnReviews({ bridge, view, tabs, children }) {
       sessionId,
       birth,
       reads,
+      toolEdits,
       focus,
       view?.live?.start,
       lastChange,
@@ -198,6 +210,41 @@ function useSummary(turn) {
   const retrying = !current && revision > 0 && result?.reads === reads && Boolean(result.error)
   const canRewind = Boolean(data?.canRewind && !data.partial && checkUndo)
   return { ctx, anchor, live, method, data, error: current?.error, retry, retrying, canRewind }
+}
+
+// The same call ID and path can occur in multiple turns. Match the exact
+// result first, then verify its files against the host's turn summary.
+export function ToolReviewTargets({ context, children }) {
+  const ctx = useContext(Reviews)
+  const row = ctx?.toolEdits.edits.get(context.revision)
+  const f = row?.fact
+  if (!row || context.sessionId !== ctx.sessionId || context.ref !== row.outputRef ||
+      context.inputId !== f.inputId || context.name !== row.toolName ||
+      context.rowId !== 'tool:' + f.request + ':' + f.callId) return children()
+  const turn = { start: f.start, inputId: f.inputId, changeRevision: ctx.toolEdits.latest.get(f.start) }
+  const workspace = row.toolName === 'run_code' || row.toolName.endsWith('_workspace_file')
+  return <VerifiedTargets turn={turn} workspace={workspace} targets={row.editTargets}>{children}</VerifiedTargets>
+}
+
+function VerifiedTargets({ turn, workspace, targets, children }) {
+  const { ctx, anchor, data } = useSummary(turn)
+  // A combined project review has host-prefixed paths. A relative tool
+  // argument alone cannot identify its root, even when the suffix matches.
+  if (!data?.version || data.partial || data.unavailableSources !== undefined ||
+      workspace !== isRecordedEdits(data) || !data.files?.length) return children()
+  const paths = new Set(data.files.filter(file => !file.unconfirmedWrite).map(file => file.path))
+  const verified = targets.filter(t => paths.has(t.path))
+  if (!verified.length) return children()
+  return children(verified.map(target => ({
+    ...target,
+    link: (
+      <button type="button" className="neo-tool-review-link" dir="ltr" key={target.path} title={target.path}
+        aria-label={uiText('檢閱本回合的 {path}', { path: target.path })}
+        onClick={() => ctx.open(anchor, target.path, data.version)}>
+        {target.path}
+      </button>
+    ),
+  })))
 }
 
 function ReviewRetry({ live, error, retry }) {
@@ -399,11 +446,18 @@ function TurnReview({ turn, focus }) {
   const { ctx, anchor, method, live, data, error, retry } = useSummary(turn)
   const tab = turnTab(turn)
   const [selected, choose] = useState(() => ctx.remembered(tab) ?? focus?.path)
+  const [manual, setManual] = useState(null)
   const previousFocus = useRef(focus)
   const [detail, read] = useState()
   const tree = useRef()
   const { bridge, sessionId } = ctx
-  const path = data?.files?.find((file) => file.path === selected)?.path ?? data?.files?.[0]?.path
+  // A tool link is an exact target. If another live edit won the race,
+  // show the updated list without silently displaying a different file.
+  const target = focus?.version && manual !== focus
+  const stale = target && data && (focus.version !== data.version || data.partial ||
+    !data.files?.some(file => file.path === focus.path && !file.unconfirmedWrite))
+  const path = target ? (stale ? undefined : focus.path) :
+    data?.files?.find((file) => file.path === selected)?.path ?? data?.files?.[0]?.path
   const entry = data?.files?.find((file) => file.path === path)
   const parent = entry?.parent ?? data?.parent
   const revision = entry?.revision ?? data?.revision
@@ -480,49 +534,56 @@ function TurnReview({ turn, focus }) {
                 hint={hint}
                 selected={path === f.path}
                 choose={(path) => {
+                  setManual(focus)
                   choose(path)
                   ctx.remember(tab, path)
                 }}
               />
             ))}
           </div>
-          <header>
-            <span className="neo-turn-path" dir="ltr" title={path} tabIndex={0} key={path}>
-              {path}
-            </span>
-            {parent && revision && (
-              <code title={parent + ' → ' + revision}>
-                {parent.slice(0, 7)} → {revision.slice(0, 7)}
-              </code>
-            )}
-            {recorded && !live && entry?.restore === 'preview' && ctx.canRestore && (
-              <button className="neo-restore-file" type="button" onClick={() => ctx.restoreFile(request)}>
-                <Undo2 size={13} /> 預覽復原
-              </button>
-            )}
-            {recorded && entry?.restore === 'restored' && <small className="neo-restored">已復原 · 歷史差異</small>}
-          </header>
-          <div
-            className="neo-reviewed-diff"
-            key={data.version + path}
-            role="region"
-            aria-label={uiText('檔案差異') + ' · ' + path}
-            tabIndex={0}
-          >
-            {file?.error ? (
-              <p role="alert">{file.error}</p>
-            ) : file ? (
-              <>
-                {recorded && entry?.unconfirmedWrite && (
-                  <p className="neo-turn-stat-note" role="note">這個檔案有未確認的寫入。請核對目前內容，暫不提供復原。</p>
+          {stale ? (
+            <p role="status">{uiText('檢閱版本已變更，請重新選取檔案。')}</p>
+          ) : (
+            <>
+              <header>
+                <span className="neo-turn-path" dir="ltr" title={path} tabIndex={0} key={path}>
+                  {path}
+                </span>
+                {parent && revision && (
+                  <code title={parent + ' → ' + revision}>
+                    {parent.slice(0, 7)} → {revision.slice(0, 7)}
+                  </code>
                 )}
-                {file.truncated && <p className="neo-turn-stat-note">只顯示部分內容，請先核對完整檔案。</p>}
-                <ReviewDiff text={file.diff} />
-              </>
-            ) : (
-              <p role="status">讀取差異中…</p>
-            )}
-          </div>
+                {recorded && !live && entry?.restore === 'preview' && ctx.canRestore && (
+                  <button className="neo-restore-file" type="button" onClick={() => ctx.restoreFile(request)}>
+                    <Undo2 size={13} /> 預覽復原
+                  </button>
+                )}
+                {recorded && entry?.restore === 'restored' && <small className="neo-restored">已復原 · 歷史差異</small>}
+              </header>
+              <div
+                className="neo-reviewed-diff"
+                key={data.version + path}
+                role="region"
+                aria-label={uiText('檔案差異') + ' · ' + path}
+                tabIndex={0}
+              >
+                {file?.error ? (
+                  <p role="alert">{file.error}</p>
+                ) : file ? (
+                  <>
+                    {recorded && entry?.unconfirmedWrite && (
+                      <p className="neo-turn-stat-note" role="note">這個檔案有未確認的寫入。請核對目前內容，暫不提供復原。</p>
+                    )}
+                    {file.truncated && <p className="neo-turn-stat-note">只顯示部分內容，請先核對完整檔案。</p>}
+                    <ReviewDiff text={file.diff} />
+                  </>
+                ) : (
+                  <p role="status">讀取差異中…</p>
+                )}
+              </div>
+            </>
+          )}
         </>
       )}
     </section>

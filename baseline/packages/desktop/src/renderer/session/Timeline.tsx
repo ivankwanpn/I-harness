@@ -122,13 +122,22 @@ function RowView({ row, open, toggle, activeReasoningId, page, setPage, navigati
   return <ToolActivity resultReader={resultReader} name={row.name} args={row.args} summary={row.summary} change={row.change} durationMs={row.durationMs} output={row.output} envelope={row.envelope} resultReceived={row.resultReceived} isError={row.isError} waitState={row.waitState} dispatched={row.dispatched} cellId={row.cellId} parentCallId={row.parentCallId} resultRefs={row.resultRefs} expanded={open.get(row.id) === true} onToggle={() => toggle(row.id)} navigation={navigation} onPreview={onPreview} />
 }
 
+/** A reader can seek a projected row without starting a search or taking over future gestures. */
+export interface TimelineReading {
+  readonly items: readonly WorkItem[]
+  readonly following: boolean
+  pause(): void
+  latest(): void
+  offset(index: number): number | undefined
+  scroll(top: number): void
+}
 /** Only the visible rows are mounted, so a long session stays bounded. */
-export interface TimelineProps { resultReader?: RecordedResultReader; rows: TimelineRow[]; assistantPreview?: AssistantPreview; reasoningText?: ReadonlyMap<string,string>; navigation?: FileNavigation; running?: boolean; targetSeq?: number; historical?: boolean; history?: HistoryScroll; onTargetVisible?(seq: number): void }
+export interface TimelineProps { resultReader?: RecordedResultReader; rows: TimelineRow[]; assistantPreview?: AssistantPreview; reasoningText?: ReadonlyMap<string,string>; navigation?: FileNavigation; running?: boolean; targetSeq?: number; historical?: boolean; history?: HistoryScroll; onTargetVisible?(seq: number): void; readingRef?: { current: TimelineReading | null } }
 const HISTORY_EDGE_PX = 96
 function timelineKey(row: WorkItem): string {
   return row.kind === "message" && row.stepStartSeq !== undefined ? `assistant:${row.stepStartSeq}` : row.id
 }
-export function Timeline({ rows, assistantPreview, reasoningText, navigation, running = false, targetSeq, historical = false, history, onTargetVisible, resultReader }: TimelineProps) {
+export function Timeline({ rows, assistantPreview, reasoningText, navigation, running = false, targetSeq, historical = false, history, onTargetVisible, resultReader, readingRef }: TimelineProps) {
   const t = useText()
   const tt = useToolText()
   const latestTurn = rows.at(-1)?.turn
@@ -200,7 +209,7 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
     overscan: 8,
     // Resolve the existing row key before the virtualizer renders the new
     // range. Its measurements then keep the same reading offset on prepend.
-    anchorTo: history?.viewport ? "end" : "start",
+    anchorTo: history?.viewport || (readingRef && showLatest) ? "end" : "start",
     // Seed the first measurement so rows mount before any observer fires.
     initialRect: { width: 1024, height: 768 },
     scrollToFn: writeScroll,
@@ -310,6 +319,21 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
       followFrame.current = undefined
     }
   }, [followLatest, historical, targetSeq, updateHistoryEdges])
+  const returnLatest = () => {
+    history?.latest?.()
+    following.current = true; setShowLatest(false); followLatest()
+  }
+  useLayoutEffect(() => {
+    if (!readingRef || historical || targetSeq !== undefined) return
+    readingRef.current = {
+      items,
+      get following() { return following.current },
+      pause: pauseFollowing, latest: returnLatest,
+      offset: index => virtualizer.getOffsetForIndex(index, "start")?.[0],
+      scroll: top => writeScroll(top, {}, virtualizer),
+    }
+    return () => { readingRef.current = null }
+  })
   const canReturnLatest = history?.viewport !== undefined || (!historical && showLatest && itemCount > 0)
   const showEarlier = !!history?.earlier && (historyEdges.before || !!history.error)
   const showLater = !!history?.later && (historyEdges.after || !!history.error)
@@ -393,10 +417,7 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
       {history?.error ? <span role="alert">{displayError(history.error).summary}</span> : null}
     </div> : null}
     {canReturnLatest || liveGeneration ? <div className="timeline-controls">
-      {canReturnLatest ? <button type="button" className="timeline-latest" onClick={() => {
-        history?.latest?.()
-        following.current = true; setShowLatest(false); followLatest()
-      }}><ArrowDown size={14} aria-hidden="true" />{t("回到最新內容")}</button> : null}
+      {canReturnLatest ? <button type="button" className="timeline-latest" onClick={returnLatest}><ArrowDown size={14} aria-hidden="true" />{t("回到最新內容")}</button> : null}
       {liveGeneration ? <div className="timeline-activity-speed"><span>{tt("本輪已量測", "This turn so far")}</span><GenerationSpeed generation={liveGeneration} /></div> : null}
     </div> : null}
     {preview ? <SettingsDialog title={preview.name} closeLabel={t("關閉")} initialFocusSelector=".settings-dialog-close" className="timeline-image-dialog" onClose={() => setPreview(undefined)}>

@@ -885,6 +885,10 @@ it('uses the live program entry for edits, commands and todos and recovers edits
   await expect(readFile(f.file('note.md'))).rejects.toMatchObject({ code: 'ENOENT' })
   const saved = await f.request('open')
   expect(saved.events.some(r => r.fact.type === 'turn/end' && r.changeRevision)).toBe(true)
+  expect(saved.events.filter(row => row.editTargets).map(row => [row.fact.callId, row.editTargets])).toEqual([
+    ['check-script', [{ path: 'target.txt', index: 3, tool: 'edit_workspace_file' }]],
+    ['partial', [{ path: 'note.md', index: 1, tool: 'create_workspace_file' }]],
+  ])
   expect(f.notices.filter(e => e.type === 'approval/pending' && e.item).map(e => e.item.tool))
     .toEqual(['edit_workspace_file', 'run_command', 'create_workspace_file'])
   await f.request('ptc/mode', { enabled: false })

@@ -235,7 +235,7 @@ function Highlighted({ language, text }) {
   )
 }
 
-function FileChange({ change }) {
+function FileChange({ change, link }) {
   const [copied, setCopied] = useState(false)
   const rows = changeRows(change)
   const language = languageOf(change.path)
@@ -249,7 +249,7 @@ function FileChange({ change }) {
   return (
     <section className="neo-recorded-diff" aria-label={'檔案差異 ' + change.path}>
       <div className="neo-recorded-diffhead">
-        <code title={change.path}>{change.path}</code>
+        {link ?? <code title={change.path}>{change.path}</code>}
         <span className="neo-recorded-diffstat">
           <b>+{change.added.toLocaleString()}</b>
           <em>−{change.deleted.toLocaleString()}</em>
@@ -282,7 +282,28 @@ function resultHeading(isError, waitState, meta) {
   return isError || (waiting && waiting !== 'running' && waiting !== 'cancelled') ? '錯誤詳情' : '結果'
 }
 
+function OutputSelection({ context, title, text, children }) {
+  const Region = context?.Selection
+  if (!Region || !text) return children
+  return (
+    <Region sessionId={context.sessionId} source={context.ref} text={text}
+      label={range => [context.name, '#' + context.revision, typeof title === 'function' ? title(range) : title, context.ref].join(' · ')}>
+      {children}
+    </Region>
+  )
+}
+
+function OutputText({ meta, output, title }) {
+  const text = display(output)
+  return (
+    <OutputSelection context={meta.context} text={output && text} title={title + (meta.truncated ? ' · 節錄' : '')}>
+      <pre tabIndex={0}>{text}</pre>
+    </OutputSelection>
+  )
+}
+
 function ShellCard({
+  context,
   command,
   commandComplete,
   result,
@@ -358,22 +379,27 @@ function ShellCard({
       )}
       {result ? (
         <>
-          {result.stdout ? (
-            <pre className="neo-recorded-shell-output" aria-label={t('標準輸出')}>
-              {result.stdout}
-            </pre>
-          ) : null}
-          {result.stderr ? (
-            <pre className="neo-recorded-shell-output neo-recorded-shell-stderr" aria-label={t('標準錯誤')}>
-              {result.stderr}
-            </pre>
-          ) : null}
+          {['stdout', 'stderr'].map(stream => {
+            if (!result[stream]) return null
+            const label = stream === 'stdout' ? t('標準輸出') : t('標準錯誤')
+            const title = [label, status, (truncated || running) && t('節錄')].filter(Boolean).join(' · ')
+            return (
+              <OutputSelection key={stream} context={context} text={result[stream]} title={title}>
+                <pre tabIndex={0} className={'neo-recorded-shell-output' + (stream === 'stderr' ? ' neo-recorded-shell-stderr' : '')}
+                  aria-label={label}>{result[stream]}</pre>
+              </OutputSelection>
+            )
+          })}
           {!hasOutput && (
             <p className="neo-recorded-shell-empty">{running ? t('當時尚未收到輸出') : t('沒有輸出')}</p>
           )}
         </>
       ) : (
-        resultReceived && output && <pre className="neo-recorded-shell-output">{output}</pre>
+        resultReceived && output && (
+          <OutputSelection context={context} text={output} title={status}>
+            <pre tabIndex={0} className="neo-recorded-shell-output">{output}</pre>
+          </OutputSelection>
+        )
       )}
       <footer className="neo-recorded-shell-foot">
         {running && (
@@ -426,7 +452,7 @@ function RawDetails({ name, args, output, resultReceived, isError, waitState, me
                   {meta.truncated ? ' · 節錄' : ''}
                 </small>
               </div>
-              <pre>{display(output)}</pre>
+              <OutputText meta={meta} output={output} title={resultHeading(isError, waitState, meta)} />
             </>
           )}
         </>
@@ -435,7 +461,7 @@ function RawDetails({ name, args, output, resultReceived, isError, waitState, me
   )
 }
 
-function ProgramActivity({ program }) {
+function ProgramActivity({ program, targets, context, status: programStatus }) {
   const t = useText()
   return (
     <section className="neo-program-activity">
@@ -449,6 +475,7 @@ function ProgramActivity({ program }) {
             {program.rows.map(({ tool, detail, index, state, exit }) => {
               const [label, Icon] = names.get(tool) ?? [tool, Wrench]
               const [status, Mark] = states[state] ?? states.unknown
+              const target = state === 'success' && targets?.find(t => t.index === index && t.tool === tool)
               return (
                 <React.Fragment key={index}>
                   {index > 21 && index === program.total - 19 && (
@@ -458,7 +485,7 @@ function ProgramActivity({ program }) {
                     <Icon size={14} aria-hidden="true" />
                     <span className="neo-program-step" title={tool}>
                       <b>{label}</b>
-                      {detail && <span title={detail}>{detail}</span>}
+                      {target?.link ?? (detail && <span title={detail}>{detail}</span>)}
                     </span>
                     <span className="neo-program-state">
                       <Mark size={12} aria-hidden="true" />{status}
@@ -472,13 +499,26 @@ function ProgramActivity({ program }) {
         </>
       )}
       {(program.text || !program.total) && (
-        <ToolResultContent preview={{ title: t('程式輸出'), text: program.text, excerpt: program.excerpt }} />
+        <OutputSelection context={context} text={program.text} title={programStatus + (program.excerpt ? t(' · 節錄') : '')}>
+          <ToolResultContent preview={{ title: t('程式輸出'), text: program.text, excerpt: program.excerpt }} />
+        </OutputSelection>
       )}
     </section>
   )
 }
 
-export function ToolActivity({
+export function ToolActivity(props) {
+  const context = props.envelope?.context
+  const Review = context?.Review
+  if (!Review) return <RecordedActivity {...props} />
+  return (
+    <Review context={context}>
+      {targets => <RecordedActivity {...props} targets={targets} />}
+    </Review>
+  )
+}
+
+function RecordedActivity({
   name,
   args,
   summary: recordedSummary,
@@ -491,6 +531,7 @@ export function ToolActivity({
   waitState,
   expanded,
   onToggle,
+  targets,
 }) {
   const id = useId()
   const t = useText()
@@ -525,21 +566,34 @@ export function ToolActivity({
     running: shellOutput?.status === 'running',
   })
   const [status, Mark] = program?.issues && state === 'success' ? states.partial : states[state] ?? states.waiting
+  const links = !program && state === 'success' && targets?.length ? targets : null
+  // Keep the disclosure button mounted while verification is pending.
+  const separate = meta.context?.Review && !program && state === 'success'
+  const Summary = separate ? 'div' : 'button'
+  const toggle = {
+    type: 'button', 'aria-label': t('工具詳情 ') + name, 'aria-expanded': expanded,
+    'aria-controls': expanded ? id : undefined, onClick: onToggle,
+  }
   return (
     <div className="tool-activity neo-recorded-tool" data-tool-state={state}>
-      <button
-        type="button"
-        aria-label={'工具詳情 ' + name}
-        aria-expanded={expanded}
-        aria-controls={expanded ? id : undefined}
-        onClick={onToggle}
-        className="neo-recorded-summary"
-      >
-        <Icon size={15} aria-hidden="true" />
-        <span className="neo-recorded-name">
-          {label}
-          {arg && <strong title={argTitle}>{arg}</strong>}
-        </span>
+      <Summary className="neo-recorded-summary" {...(separate ? { 'data-linked': true } : toggle)}>
+        {separate ? <>
+          <button className="neo-tool-toggle" {...toggle}>
+            <Icon size={15} aria-hidden="true" />{label}
+          </button>
+          {links ? (
+            <span className="neo-tool-review-files" data-expanded={expanded}>
+              {links.slice(0, expanded ? undefined : 2).map(t => t.link)}
+              {!expanded && links.length > 2 && <span>+{links.length - 2}</span>}
+            </span>
+          ) : arg && <span className="neo-recorded-name"><strong title={argTitle}>{arg}</strong></span>}
+        </> : <>
+          <Icon size={15} aria-hidden="true" />
+          <span className="neo-recorded-name">
+            {label}
+            {arg && <strong title={argTitle}>{arg}</strong>}
+          </span>
+        </>}
         <span className="neo-recorded-status">
           {durationMs !== undefined && (
             <span
@@ -559,24 +613,27 @@ export function ToolActivity({
           {status}
         </span>
         <ChevronRight size={14} className="neo-recorded-arrow" aria-hidden="true" />
-      </button>
+      </Summary>
       {expanded && (
         <div id={id} className="neo-recorded-details">
           {program ? (
             <>
-              <ProgramActivity program={program} />
+              <ProgramActivity program={program} targets={targets} context={meta.context} status={status} />
               <RawDetails name={name} args={args} output={output} resultReceived={resultReceived}
                 isError={failed} waitState={waitState} meta={meta} />
             </>
           ) : preview && !change ? (
             <>
-              <ToolResultContent preview={preview} />
+              <OutputSelection context={meta.context} text={!preview.gitStatus && preview.text}
+                title={meta.context?.fileLabel ?? preview.title}>
+                <ToolResultContent preview={preview} />
+              </OutputSelection>
               <RawDetails name={name} args={args} output={output} resultReceived={resultReceived}
                 isError={failed} waitState={waitState} meta={meta} />
             </>
           ) : change ? (
             <>
-              <FileChange change={change} />
+              <FileChange change={change} link={links?.find(t => t.path === change.path)?.link} />
               <RawDetails
                 name={name}
                 args={args}
@@ -590,6 +647,7 @@ export function ToolActivity({
           ) : shell ? (
             <>
               <ShellCard
+                context={meta.context}
                 command={command}
                 commandComplete={commandInfo.complete}
                 result={shellOutput}
@@ -624,7 +682,7 @@ export function ToolActivity({
                       {meta.truncated ? ' · 節錄' : ''}
                     </small>
                   </div>
-                  <pre>{display(output)}</pre>
+                  <OutputText meta={meta} output={output} title={status} />
                 </>
               )}
             </>

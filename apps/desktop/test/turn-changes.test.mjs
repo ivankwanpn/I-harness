@@ -255,6 +255,13 @@ describe.runIf(runtime)('Desktop turn/changes', () => {
       canRewind: true,
     })
     expect(earlier.version).not.toBe(latest.version)
+    for (const [anchor, paths] of [[first, [source, draft]], [last, [source, draft, added]]]) {
+      const results = opened.events.filter(row => row.fact.type === 'tool/result' && row.fact.start === anchor.start)
+      const patch = results.find(row => row.fact.callId === 'patch')
+      expect(patch.editTargets.map(t => t.path).sort()).toEqual(paths.slice().sort())
+      expect(results.find(row => row.fact.callId === 'edit').editTargets).toEqual([{ path: source }])
+      expect(results.find(row => row.fact.callId === 'read').editTargets).toBeUndefined()
+    }
     for (const [anchor, summary] of [
       [first, earlier],
       [last, latest],

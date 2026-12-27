@@ -1,4 +1,6 @@
 {
+  "檢閱本回合的 {path}": ["审阅本轮的 {path}", "Review {path} in this turn"],
+  "檢閱版本已變更，請重新選取檔案。": ["审阅版本已更改，请重新选择文件。", "The review changed. Select the file again."],
   "上下文用量，比例未知": ["上下文用量，比例未知", "Context usage, percentage unknown"],
   "上下文用量": ["上下文用量", "Context usage"],
   "約": ["约", " about "],

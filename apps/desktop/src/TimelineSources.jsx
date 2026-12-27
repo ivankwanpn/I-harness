@@ -3,7 +3,22 @@ import { createPortal } from 'react-dom'
 import { FileSearch, FileText, CircleAlert } from 'lucide-react'
 import { groupActivities } from '../build/retained.mjs'
 import { failureExplanation } from './failure-message.mjs'
-import { TurnChangeCard } from './TurnChanges.jsx'
+import { TurnChangeCard, ToolReviewTargets } from './TurnChanges.jsx'
+import { fileSelectionLabel, SelectionRegion } from './selection-draft.jsx'
+
+// Pass the workbench components through the existing tool envelope. The
+// separately bundled timeline must use the owning chat's review and draft.
+export function recordedToolContext(row, sessionId) {
+  if (!row.resultReceived || !row.outputLink?.ref) return
+  const review = row.change || row.program || ['edit_file', 'create_file', 'apply_patch'].includes(row.name)
+  return {
+    sessionId, rowId: row.id, name: row.name, ...row.outputLink,
+    ...(row.name === 'read_file' && !row.truncated && !row.isError && {
+      fileLabel: range => fileSelectionLabel(JSON.parse(row.output), undefined, range),
+    }),
+    ...(review && { Review: ToolReviewTargets }), Selection: SelectionRegion,
+  }
+}
 
 export function TurnIssue({ row }) {
   const partial = row.code === 'MODEL_TRUNCATED'

@@ -1,0 +1,28 @@
+.neo-timeline-area .timeline-row[aria-current="step"] {
+  outline: 2px solid var(--ih-accent);
+  outline-offset: -2px;
+  border-radius: var(--ih-radius-control);
+}
+.neo-reading-history {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  max-width: 100%;
+  margin: 4px 0;
+  border-radius: var(--ih-radius-control);
+  border: 1px solid var(--ih-divider);
+}
+.neo-reading-history > button:first-child {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 5px 8px;
+  gap: 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--ih-text);
+  background: transparent;
+  border: 0;
+}
+.neo-reading-history > button:first-child:hover { background: var(--ih-hover); }
+.neo-reading-history svg { flex: none; }

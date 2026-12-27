@@ -1,11 +1,18 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { BookMarked, X } from 'lucide-react'
 import { Timeline } from '../build/retained.mjs'
 import { sameImages } from '@ih-neo/core'
-import { useTimelineSources } from './TimelineSources.jsx'
+import { useTimelineSources, recordedToolContext } from './TimelineSources.jsx'
 import { useReasoningRows } from './ModelPresentation.jsx'
+import { useTimelineReading } from './use-timeline-reading.mjs'
+import { ui } from './ui-language.mjs'
+import './timeline-reading.css'
 
 /** The retained virtual list exposes mounted row IDs. Fetch original images only for visible user rows. */
-export function AttachmentTimeline({ bridge, sessionId, rows, openSource, openOutput, approval, ...props }) {
+export function AttachmentTimeline({
+  bridge, sessionId, rows, openSource, openOutput, approval,
+  records, readingScope, readingMemory, readingNavigation, onReadingHistory, ...props
+}) {
   const container = useRef(null),
     byId = useRef(new Map()),
     schedule = useRef(null)
@@ -118,6 +125,7 @@ export function AttachmentTimeline({ bridge, sessionId, rows, openSource, openOu
           : {
               ...row,
               envelope: {
+                context: recordedToolContext(row, sessionId),
                 waitState: row.waitState,
                 notDispatched: row.notDispatched,
                 closed: row.turn?.complete,
@@ -130,12 +138,22 @@ export function AttachmentTimeline({ bridge, sessionId, rows, openSource, openOu
               },
             },
       ),
-    [withReasoning, approval],
+    [withReasoning, approval, sessionId],
   )
   const sourceActions = useTimelineSources(container, visible, openSource, openOutput)
+  const { readingRef, shortcut } = useTimelineReading(container, {
+    records, readingScope, readingMemory, readingNavigation, history: props.history,
+  })
   return (
     <div className="neo-timeline-area" ref={container}>
-      <Timeline rows={visible} {...props} />
+      <Timeline rows={visible} {...props} readingRef={readingScope ? readingRef : undefined} />
+      {shortcut && onReadingHistory && <div className="neo-reading-history">
+        <button type="button" onClick={() => onReadingHistory(shortcut)}>
+          <BookMarked size={14} aria-hidden="true" />{ui('回到上次閱讀位置')}
+        </button>
+        <button type="button" className="neo-icon" aria-label={ui('關閉')}
+          onClick={() => readingNavigation.current?.latest()}><X size={14} aria-hidden="true" /></button>
+      </div>}
       {sourceActions}
     </div>
   )
