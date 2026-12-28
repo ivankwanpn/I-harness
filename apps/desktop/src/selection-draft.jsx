@@ -1,5 +1,7 @@
-import React, { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
-import { MessageSquarePlus } from 'lucide-react'
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Copy, Link2, MessageSquarePlus } from 'lucide-react'
+import { copyMenuText, isMenuKey, RowMenu } from './RowMenu.jsx'
 import { uiText, useLanguage } from './ui-language.mjs'
 
 export const SelectionDraft = createContext(null)
@@ -63,7 +65,100 @@ export function SelectionButton({ disabled, add }) {
   )
 }
 
-export function SelectionRegion({ sessionId, source, text, label, rangeAction, children }) {
+// Only raw file previews opt in. Terminal output, commands and other shared
+// selection surfaces retain their own context menus and keyboard handling.
+function FileTextMenu({ region, ...props }) {
+  const live = useRef(null)
+  const [menu, show] = useState(null)
+  const [notice, tell] = useState(null)
+  const ticket = useRef(null)
+  useLayoutEffect(() => {
+    live.current = props
+    if (menu && !menu.valid()) show(null)
+    return () => { live.current = null }
+  })
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => tell(null), 1800)
+    return () => clearTimeout(timer)
+  }, [notice])
+  useEffect(() => {
+    const root = region.current
+    const close = () => show(null)
+    function open(event) {
+      const keyboard = event.type === 'keydown'
+      if (event.defaultPrevented || (keyboard && !isMenuKey(event)) || !live.current) return
+      const { sessionId, source, text, draft, locationFor, fileActions } = live.current
+      const node = root.querySelector('pre')
+      if (!node?.contains(event.target) || event.target.closest?.('input,textarea,button,select,a,[contenteditable]') ||
+          !source?.path || typeof text !== 'string' || source.content !== text || node.textContent !== text ||
+          (draft && draft.sessionId !== sessionId)) return
+      const selection = node.ownerDocument.getSelection()
+      const range = selection?.rangeCount === 1 && !selection.isCollapsed && selection.getRangeAt(0)
+      const { clientX: x, clientY: y } = event
+      // A selection left elsewhere in the file (including the gap between
+      // two highlighted fragments) does not own this pointer action.
+      const hit = range && range.intersectsNode(event.target) && (keyboard ||
+        Array.from(range.getClientRects()).some(rect =>
+          x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom))
+      const part = hit && selectedTextRange(node, text, selection)
+      if (hit && !part) return
+      const location = part && locationFor?.(part)
+      const { path, revision, version } = source
+      const valid = () => {
+        const now = live.current
+        if (!now || now.source !== source || now.sessionId !== sessionId || now.text !== text ||
+            now.draft?.owner !== draft?.owner || now.draft?.disabled !== draft?.disabled ||
+            source.path !== path || source.revision !== revision || source.version !== version ||
+            !node.isConnected || !root.contains(node) || node.textContent !== text) return false
+        if (!part) return true
+        if (now.locationFor?.(part) !== location) return false
+        const current = node.ownerDocument.getSelection()
+        // Menu focus may collapse the selection. A replacement selection
+        // must still match both original offsets, even for repeated words.
+        if (current?.isCollapsed) return true
+        const active = selectedTextRange(node, text, current)
+        return active?.start === part.start && active.end === part.end
+      }
+      const copy = value => async () => {
+        if (!valid()) return
+        const request = {}
+        ticket.current = request
+        const ok = await copyMenuText(value).then(() => true, () => false)
+        if (ticket.current === request && live.current?.source === source) tell({ source, ok })
+      }
+      const items = part ? [
+        ['複製選取文字', Copy, copy(part.text)],
+        typeof location === 'string' && location.trim() && ['複製位置', Link2, copy(location)],
+        draft && live.current.label && ['引用至草稿', MessageSquarePlus, !draft.disabled && (() => {
+          if (valid()) live.current.draft.append(live.current.label(part), part.text)
+        })],
+      ] : fileActions({ path, kind: 'file', ...(revision && { revision }), ...(version && { version }) })
+      if (!items?.some(Boolean)) return
+      event.preventDefault()
+      event.stopPropagation()
+      show({ anchor: node, label: uiText(part ? '選取文字操作' : '檔案操作'),
+        point: keyboard ? undefined : { x, y }, items, valid })
+    }
+    root.addEventListener('contextmenu', open)
+    root.addEventListener('keydown', open)
+    root.addEventListener('pointerdown', close)
+    return () => {
+      ticket.current = null
+      root.removeEventListener('contextmenu', open)
+      root.removeEventListener('keydown', open)
+      root.removeEventListener('pointerdown', close)
+    }
+  }, [region])
+  if (menu) return <RowMenu menu={menu} dismiss={() => show(null)} />
+  if (!notice || notice.source !== props.source) return null
+  return createPortal(
+    <span className="neo-action-notice" role={notice.ok ? 'status' : 'alert'}>
+      {notice.ok ? uiText('已複製') : uiText('複製失敗')}
+    </span>, document.body)
+}
+
+export function SelectionRegion({ sessionId, source, text, label, rangeAction, fileActions, locationFor, children }) {
   const draft = useContext(SelectionDraft)
   const region = useRef(null)
   const [range, setRange] = useState()
@@ -107,13 +202,15 @@ export function SelectionRegion({ sessionId, source, text, label, rangeAction, c
     doc.addEventListener('selectionchange', changed)
     return () => doc.removeEventListener('selectionchange', changed)
   }, [range])
-  if (!draft && !rangeAction) return children
+  if (!draft && !rangeAction && !fileActions) return children
   const add = () => {
     if (!matches() || draft.append(label(range), range.text)) setRange(undefined)
   }
   return (
     <div className="neo-selection-region" ref={region} onPointerUp={capture} onKeyUp={capture} onKeyDown={selectAll}>
       {children}
+      {fileActions && <FileTextMenu region={region} sessionId={sessionId} source={source} text={text}
+        draft={draft} label={label} fileActions={fileActions} locationFor={locationFor} />}
       {enabled && range && (
         <div className="neo-selection-tools">
           {draft && <SelectionButton disabled={draft.disabled} add={add} />}

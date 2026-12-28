@@ -114,12 +114,17 @@
   position: fixed;
   z-index: 1700;
   display: grid;
+  box-sizing: border-box;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
   gap: 1px;
   width: max-content;
-  min-width: min(185px, 90vw);
+  min-width: min(185px, calc(100vw - 12px));
   max-width: calc(100vw - 12px);
   max-height: calc(100vh - 12px);
-  overflow: auto;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 5px;
   border: 1px solid var(--ih-divider);
   border-radius: 12px;
@@ -128,6 +133,9 @@
 }
 .neo-row-menu .ih-menu-item {
   display: flex;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   align-items: center;
   padding: 7px 10px;
   gap: 10px;
@@ -139,8 +147,9 @@
   color: var(--ih-text);
   text-align: start;
 }
-.neo-row-menu .ih-menu-item:is(:hover,:focus-visible) { background: var(--ih-hover); }
-.neo-row-menu .ih-menu-item svg { color: var(--ih-muted); }
+.neo-row-menu .ih-menu-item:is(:hover,:focus-visible):enabled { background: var(--ih-hover); }
+.neo-row-menu .ih-menu-item:disabled { opacity: .5; cursor: default; }
+.neo-row-menu .ih-menu-item svg { flex: none; color: var(--ih-muted); }
 .neo-row-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--ih-divider); }
 .neo-sidebar-notice {
   padding: 8px 9px;

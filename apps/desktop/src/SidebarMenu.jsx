@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { RowMenu, copyMenuText } from './RowMenu.jsx'
 import {
   Archive,
   ArchiveRestore,
@@ -17,89 +17,7 @@ import {
 import { SettingsDialog } from '../build/retained.mjs'
 import { ui, uiText } from './ui-language.mjs'
 
-// Use the same actions for the row menu and a secondary mouse click. The anchor
-// stays with its row even when a long title is clipped or two titles coincide.
-export function RowMenu({ menu, dismiss }) {
-  const ref = useRef(null)
-  useLayoutEffect(() => {
-    const node = ref.current
-    const { anchor, point } = menu
-    const rect = anchor.getBoundingClientRect()
-    const w = node.offsetWidth,
-      h = node.offsetHeight
-    const x = point?.x ?? rect.right - w
-    const y = point?.y ?? rect.bottom + 3
-    node.style.left = Math.max(6, Math.min(window.innerWidth - w - 6, x)) + 'px'
-    node.style.top = Math.max(6, y + h + 6 <= window.innerHeight ? y : (point?.y ?? rect.top) - h - 3) + 'px'
-    node.querySelector('button:not(:disabled)')?.focus({ preventScroll: true })
-    const away = (e) => {
-      if (!node.contains(e.target) && !anchor.contains(e.target)) dismiss()
-    }
-    const close = () => dismiss()
-    const scroll = (e) => {
-      if (!node.contains(e.target)) close()
-    }
-    document.addEventListener('pointerdown', away, true)
-    document.addEventListener('focusin', away)
-    document.addEventListener('scroll', scroll, true)
-    window.addEventListener('resize', close)
-    window.addEventListener('blur', close)
-    return () => {
-      document.removeEventListener('pointerdown', away, true)
-      document.removeEventListener('focusin', away)
-      document.removeEventListener('scroll', scroll, true)
-      window.removeEventListener('resize', close)
-      window.removeEventListener('blur', close)
-    }
-  }, [menu])
-  function handleKey(event) {
-    if (event.key === 'Escape' || event.key === 'Tab') {
-      event.stopPropagation()
-      if (event.key === 'Escape') event.preventDefault()
-      dismiss()
-      menu.anchor.focus({ preventScroll: true })
-      return
-    }
-    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
-    event.preventDefault()
-    const items = [...ref.current.querySelectorAll('button:not(:disabled)')]
-    const current = items.indexOf(document.activeElement)
-    const next =
-      event.key === 'Home' ? 0 : event.key === 'End' ? -1 : current + (event.key === 'ArrowUp' ? -1 : 1)
-    items.at(next % items.length)?.focus()
-  }
-  return createPortal(
-    <div
-      ref={ref}
-      className="neo-row-menu ih-menu-surface"
-      role="menu"
-      aria-label={menu.label}
-      onKeyDown={handleKey}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {menu.items.map(([label, Icon, run, divider]) => (
-        <React.Fragment key={label}>
-          {divider && <hr />}
-          <button
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            className="ih-menu-item"
-            onClick={() => {
-              dismiss()
-              menu.anchor.focus({ preventScroll: true })
-              run()
-            }}
-          >
-            <Icon size={15} aria-hidden="true" />
-            {ui(label)}
-          </button>
-        </React.Fragment>
-      ))}
-    </div>,
-    document.body,
-  )
-}
+export { RowMenu }
 
 function Rename({ nav, target, close, onSaved }) {
   const { name, project, conversation } = target
@@ -287,6 +205,8 @@ export function useSidebarMenu({ nav, manage, onRenamed, onReference, openArchiv
         () => run(() => nav.edit(mark({ action: 'pin-session', pinned: !pinned }))),
       ],
       ['重新命名', Pencil, () => edit({ name, project, conversation })],
+      ['複製對話名稱', Copy, () => run(() => copyMenuText(name), { text: ui('已複製') }), true],
+      ['複製對話 ID', Copy, () => run(() => copyMenuText(s.id), { text: ui('已複製') })],
       !waiting && !row.running && ['封存對話', Archive, archive, true],
     ])
   }

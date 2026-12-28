@@ -1,3 +1,16 @@
+.neo-message-copy {
+  position: fixed;
+  z-index: 15;
+  pointer-events: none;
+  translate: -50% -110%;
+  white-space: nowrap;
+  padding: 5px 10px;
+  border-radius: var(--ih-radius-control);
+  background: var(--ih-field);
+  color: var(--ih-text);
+  box-shadow: var(--neo-shadow);
+  font-size: 12px;
+}
 .neo-quote-actions {
   position: fixed;
   z-index: 15;
