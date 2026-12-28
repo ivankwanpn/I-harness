@@ -39,6 +39,21 @@ const names = new Map([
   ['code_mode', ['批次讀取檔案', Files]],
   ['read_git_changes', ['檢閱 Git 變更', CodeXml, 'path']],
   ['run_code', ['執行 PTC 程式', CodeXml, 'description']],
+  ['read_turn_evidence', ['讀取回合紀錄', FileText]],
+  ['read_tool_result', ['讀取工具結果', FileText]],
+  ['read_goal_evidence', ['讀取目標紀錄', ListChecks]],
+  ['report_goal_round', ['回報目標進度', ListChecks]],
+  ['list_project_tests', ['列出專案測試', ListChecks]],
+  ['verify_tests', ['執行測試', ListChecks]],
+  ['verify_types', ['檢查型別', CodeXml]],
+  ['workspace_definition', ['尋找定義', FolderSearch, 'path']],
+  ['workspace_calls', ['查看呼叫關係', FolderSearch, 'path']],
+  ['find_related_code', ['查找相關程式碼', Search]],
+  ['read_related_code', ['讀取相關程式碼', FileText]],
+  ['model_work_sources', ['列出委派來源', Files]],
+  ['list_connected_services', ['列出已連線服務', Plug]],
+  ['create_source_workspace_file', ['新增來源檔案', PencilLine, 'path']],
+  ['edit_source_workspace_file', ['編輯來源檔案', PencilLine, 'path']],
   ['team_task_create', ['建立共享任務', ListChecks, 'title']],
   ['team_task_update', ['更新共享任務', ListChecks, 'taskId']],
   ['team_task_list', ['查看共享任務', ListChecks]],
@@ -132,6 +147,7 @@ const states = {
   unknown: ['結果未知', CircleHelp],
   denied: ['已拒絕', Shield],
   partial: ['部分未完成', CircleAlert],
+  incomplete: ['未完成', CircleAlert],
   'timed-out': ['等待逾時', Clock3],
   cancelled: ['已取消', Clock3],
   waiting: ['等待結果', Clock3],
@@ -461,6 +477,23 @@ function RawDetails({ name, args, output, resultReceived, isError, waitState, me
   )
 }
 
+const variants = new Map([
+  ['read_saved_output/find', ['搜尋先前輸出', Search]],
+  ['read_saved_output/list', ['列出先前輸出', Files]],
+  ['update_goal/edit', ['修改目標', PencilLine]],
+  ['update_goal/replace', ['取代目標', PencilLine]],
+  ['update_goal/clear', ['清除目標', PencilLine]],
+  ['update_goal/pause', ['暫停目標', Clock3]],
+  ['update_goal/resume', ['恢復目標', ListChecks]],
+  ['update_goal/complete', ['標記目標完成', ListChecks]],
+  ['update_goal/blocked', ['標記目標受阻', CircleAlert]],
+])
+
+function programOperation({ tool, variant }) {
+  return (variant && variants.get(tool + '/' + variant)) || names.get(tool) ||
+    [/^[a-z][a-z0-9_]{0,63}$/.test(tool) ? tool : '工具呼叫', Wrench]
+}
+
 function ProgramActivity({ program, targets, context, status: programStatus }) {
   const t = useText()
   return (
@@ -472,8 +505,8 @@ function ProgramActivity({ program, targets, context, status: programStatus }) {
             <span>{t('{count} 次呼叫', { count: program.total })}</span>
           </div>
           <ol aria-label={t('執行明細')} tabIndex={0}>
-            {program.rows.map(({ tool, detail, index, state, exit }) => {
-              const [label, Icon] = names.get(tool) ?? [tool, Wrench]
+            {program.rows.map(({ tool, variant, detail, index, state, exit }) => {
+              const [label, Icon] = programOperation({ tool, variant })
               const [status, Mark] = states[state] ?? states.unknown
               const target = state === 'success' && targets?.find(t => t.index === index && t.tool === tool)
               return (
@@ -507,6 +540,50 @@ function ProgramActivity({ program, targets, context, status: programStatus }) {
   )
 }
 
+// Describe the observable operations, never try to interpret guest code or
+// its printed output. A program is still one disclosure with one duration.
+function programSummary(program, activity, description, t) {
+  const groups = program?.groups ?? (activity?.tool ? [activity] : [])
+  if (!groups.length) {
+    const label = description || t('執行程式碼')
+    return { Icon: CodeXml, title: label, description: label }
+  }
+  const labels = groups.map(group => {
+    const [label] = programOperation(group)
+    return group.count > 1 ? label + ' ×' + group.count : label
+  })
+  const [first, second, third] = labels
+  const [, Icon, field] = programOperation(groups[0])
+  // Even on a result-only history page, never promote a command line
+  // into a collapsed row. It remains available in the disclosed steps.
+  const single = program ? (program.total === 1 && program.rows[0]) : activity
+  const detail = field === 'command' ? '' : single?.detail
+  const purpose = description && ![first, detail].includes(description) ? description : ''
+  const total = program?.total ?? 1
+  const more = total - (groups[0].count ?? 1) - (groups[1]?.count ?? 0)
+  const omitted = more - (groups[2]?.count ?? 0)
+  const title = [
+    activity?.index && t('最近派送'), ...labels, omitted > 0 && t('另有 {count} 項操作', { count: omitted }),
+    detail, purpose,
+  ].filter(Boolean).join(' · ')
+  return { Icon, title, first, second, third, more, omitted, detail, description: purpose }
+}
+
+function ProgramSummary({ summary }) {
+  const { first, second, third, more, omitted, detail, description, title } = summary
+  return (
+    <span className="neo-recorded-name neo-program-summary" title={title}>
+      {first && <span className="neo-program-action">{first}</span>}
+      {second && <span className="neo-program-second"> · {second}</span>}
+      {third && <span className="neo-program-third"> · {third}</span>}
+      {third && <span className="neo-program-more neo-program-compact"> +{more}</span>}
+      {omitted > 0 && <span className="neo-program-more neo-program-wide"> +{omitted}</span>}
+      {detail && <strong className="neo-program-target"> · {detail}</strong>}
+      {description && <span className="neo-program-purpose">{first && ' · '}{description}</span>}
+    </span>
+  )
+}
+
 export function ToolActivity(props) {
   const context = props.envelope?.context
   const Review = context?.Review
@@ -535,7 +612,7 @@ function RecordedActivity({
 }) {
   const id = useId()
   const t = useText()
-  const [label, Icon, field] = names.get(name) ?? [name, Wrench]
+  const [label, ToolIcon, field] = names.get(name) ?? [name, Wrench]
   const fieldValue = field && typeof args?.[field] === 'string' ? args[field] : null
   const raw = typeof recordedSummary === 'string' && recordedSummary ? recordedSummary : fieldValue
   const arg = field === 'command' && raw !== null ? commandLine(raw) : raw
@@ -555,27 +632,31 @@ function RecordedActivity({
   const failed = Boolean(isError) || shellFailed(shellOutput)
   const exitCode = typeof shellOutput?.exitCode === 'number' ? shellOutput.exitCode : undefined
   const truncated = meta.truncated === true || shellOutput?.truncated === true
-  const program = name === 'run_code' && resultReceived ? meta.program : undefined
+  const isProgram = name === 'run_code'
+  const program = isProgram && resultReceived ? meta.program : undefined
+  const summary = isProgram && programSummary(program, !resultReceived && meta.activity, arg || program?.description, t)
+  const Icon = summary ? summary.Icon : ToolIcon
   const preview = !program && expanded && resultReceived && !failed && !truncated && !waitState
     ? resultPreview(name, output) : null
-  const state = toolRowState({
+  const outer = toolRowState({
     resultReceived,
     isError: failed,
     waitState,
     meta,
     running: shellOutput?.status === 'running',
   })
-  const [status, Mark] = program?.issues && state === 'success' ? states.partial : states[state] ?? states.waiting
+  const state = outer === 'success' && program?.state ? program.state : outer
+  const [status, Mark] = states[state] ?? states.waiting
   const links = !program && state === 'success' && targets?.length ? targets : null
   // Keep the disclosure button mounted while verification is pending.
   const separate = meta.context?.Review && !program && state === 'success'
   const Summary = separate ? 'div' : 'button'
   const toggle = {
-    type: 'button', 'aria-label': t('工具詳情 ') + name, 'aria-expanded': expanded,
+    type: 'button', 'aria-label': t('工具詳情 ') + (summary ? summary.title + ' · ' + status : name), 'aria-expanded': expanded,
     'aria-controls': expanded ? id : undefined, onClick: onToggle,
   }
   return (
-    <div className="tool-activity neo-recorded-tool" data-tool-state={state}>
+    <div className="tool-activity neo-recorded-tool" data-tool={name} data-tool-state={state}>
       <Summary className="neo-recorded-summary" {...(separate ? { 'data-linked': true } : toggle)}>
         {separate ? <>
           <button className="neo-tool-toggle" {...toggle}>
@@ -587,6 +668,9 @@ function RecordedActivity({
               {!expanded && links.length > 2 && <span>+{links.length - 2}</span>}
             </span>
           ) : arg && <span className="neo-recorded-name"><strong title={argTitle}>{arg}</strong></span>}
+        </> : summary ? <>
+          <Icon size={15} aria-hidden="true" />
+          <ProgramSummary summary={summary} />
         </> : <>
           <Icon size={15} aria-hidden="true" />
           <span className="neo-recorded-name">
@@ -602,7 +686,7 @@ function RecordedActivity({
                 '從送出工具請求到收到結果的時間，包含核准等待、同批前面呼叫的排隊時間與工具執行；不是單純的工具執行時間。',
               )}
             >
-              {t('請求至結果 {duration}', { duration: durationText(durationMs) })}
+              {summary ? durationText(durationMs) : t('請求至結果 {duration}', { duration: durationText(durationMs) })}
             </span>
           )}
           {managedShell && shellOutput && shellOutput.status !== 'running' && (

@@ -158,6 +158,28 @@ summary.neo-preview-path:hover {background:var(--ih-hover);}
 .neo-recorded-name strong {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500;color:var(--ih-text);}
 .neo-recorded-status {margin-inline-start:auto;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:var(--ih-muted);font-size:12px;}
 .neo-recorded-tool[data-tool-state=success] .neo-recorded-status svg {color:var(--ih-success);}
+.neo-recorded-tool[data-tool=run_code] {container:program / inline-size;width:100%;}
+.neo-recorded-tool[data-tool=run_code] .neo-recorded-status {flex:none;}
+.neo-recorded-tool[data-tool=run_code]:is([data-tool-state=partial],[data-tool-state=incomplete],[data-tool-state=denied]) .neo-recorded-status {color:var(--ih-warning);}
+.neo-recorded-name.neo-program-summary {flex:1;gap:0;white-space:pre;}
+.neo-program-summary > span,.neo-program-summary > strong {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre;}
+.neo-program-action {flex:none;max-width:70%;}
+.neo-program-second,.neo-program-third,.neo-program-target {flex:0 1 auto;max-width:55%;}
+.neo-program-more {flex:none;font-size:12px;font-variant-numeric:tabular-nums;}
+.neo-program-compact {display:none;}
+.neo-program-purpose {flex:1 1 0;color:var(--ih-text);}
+@container program (max-width:540px) {
+  .neo-program-third,.neo-program-wide {display:none;}
+  .neo-program-compact {display:inline;}
+}
+@container program (max-width:410px) {
+  .neo-recorded-summary {gap:5px;padding-inline:2px;}
+  .neo-recorded-duration {display:none;}
+}
+@container program (max-width:300px) {
+  .neo-recorded-status {max-width:40%;overflow:hidden;text-overflow:ellipsis;}
+  .neo-program-summary>.neo-program-action {max-width:85%;}
+}
 .neo-recorded-tool[data-tool-state=failed] .neo-recorded-summary {color:var(--ih-danger);}
 .neo-recorded-tool[data-tool-state=failed] .neo-recorded-status {color:inherit;}
 .neo-recorded-tool:is([data-tool-state=unknown],[data-tool-state=timed-out],[data-tool-state=pending],[data-tool-state=running]) .neo-recorded-status {color:var(--ih-warning);}

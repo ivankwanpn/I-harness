@@ -1879,7 +1879,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     : view?.question || view?.approval
       ? null
       : active
-        ? turnPhase(view) +
+        ? turnPhase(view, toolLabel) +
           (active.selection && !sameSelection(active.selection, selectedModel)
             ? ' · ' + modelText(active.selection)
             : '')
@@ -2366,6 +2366,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 ) : view ? (
                   <AttachmentTimeline
                     approval={view.approval}
+                    programs={view.live?.programs}
                     documents={documents}
                     openSource={openSource}
                     openOutput={openOutput}

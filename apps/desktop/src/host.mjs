@@ -108,6 +108,7 @@ import {
   unfinished,
   verificationPhase,
 } from './records.mjs'
+import { programDispatched, toolProgress } from './program-progress.mjs'
 
 const reject = (code, message) => {
   throw localFailure(code, message)
@@ -2273,7 +2274,8 @@ async function hostForWorkspace(
           text: '',
         }
       }
-      if (fact.type === 'tool/request' && actor.live) actor.live = { ...actor.live, phase: 'tool', text: '' }
+      if (fact.type === 'tool/request' || fact.type === 'tool/result')
+        actor.live = toolProgress(actor.live, notice.record)
       if (fact.type === 'steer/applied' && actor.live) {
         const owner = actor.operatorInputs.get(fact.inputId)
         const human = fact.steerIds.map(key => actor.session.steerState(key))
@@ -2646,6 +2648,16 @@ async function hostForWorkspace(
         }),
         queueSignal: hostLifetime.signal,
         onPresentation: (notice) => {
+          if (notice.type === 'ptc/dispatch') {
+            const current = actors.get(id)
+            if (closed || current?.log !== log) return
+            const live = programDispatched(current.live, notice)
+            if (live !== current.live) {
+              current.live = live
+              post(id, { ...notice, birth: actorBirth })
+            }
+            return
+          }
           if (notice.type === 'model/input-meter') {
             const prior = measurements.get(id)
             if (prior?.start === notice.start) prior.inputMeter = notice
@@ -3528,7 +3540,7 @@ async function hostForWorkspace(
             } catch { /* Malformed history cannot prove the state of a process. */ }
           }
           if (call.name === 'run_code') {
-            const program = programActivity(record.fact.content)
+            const program = programActivity(record.fact.content, () => programReceipts(call, record.fact))
             if (program) row.program = program
           }
           if (write) {

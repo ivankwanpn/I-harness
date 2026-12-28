@@ -1,6 +1,8 @@
 /** Only durable public facts enter the retained timeline. Larger tool bodies stay in the journal. */
 import { computerStep } from './computer-activity.mjs'
 import { commandReceipt } from './command-activity.mjs'
+import { shellFailed } from './shell-result.mjs'
+import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
 
 const maxPreview = 4096
 export const steerLabels = Object.freeze({
@@ -94,26 +96,26 @@ function preview(text) {
   return text.length <= maxPreview ? text : text.slice(0, maxPreview) + '…'
 }
 const summaryLimit = 160
+function boundedLine(line) {
+  if (!line) return
+  if (line.length <= summaryLimit) return line
+  return line.slice(0, summaryLimit - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…'
+}
+function summaryLine(value) {
+  if (typeof value !== 'string') return
+  const line = value.split(/\r?\n/).find(row => row.trim())
+  return boundedLine(line?.replace(/\s+/g, ' ').trim())
+}
 /** A readable one-line summary for the tool row, taken before any preview truncation. */
-function callSummary(json) {
+function callSummary({ name, argumentsJson }) {
   let args
   try {
-    args = JSON.parse(json)
+    args = JSON.parse(argumentsJson)
   } catch {
     return undefined
   }
   if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
-  for (const field of ['description', 'command']) {
-    const value = args[field]
-    if (typeof value !== 'string' || !value.trim()) continue
-    const line = value
-      .split(/\r?\n/)
-      .map((row) => row.replace(/\s+/g, ' ').trim())
-      .find(Boolean)
-    if (!line) continue
-    return line.length > summaryLimit ? line.slice(0, summaryLimit - 1) + '…' : line
-  }
-  return undefined
+  return summaryLine(args.description) ?? (name === 'run_code' ? undefined : summaryLine(args.command))
 }
 // Older desktop builds put the command receipt in a structured tool error.
 // Use its exit code only for the detail line, never reclassify the saved run.
@@ -130,22 +132,82 @@ function recordedExit(tool, outcome) {
   }
 }
 
+// A field is a display target only for the tools that define it. In
+// particular a computer query, a message body or a goal is not a target.
+const programFields = new Map([
+  ['path', [
+    'read_file', 'list_directory', 'create_file', 'edit_file', 'create_workspace_file', 'edit_workspace_file',
+    'read_source_file', 'list_source_directory', 'create_source_file', 'edit_source_file',
+    'create_source_workspace_file', 'edit_source_workspace_file', 'read_git_changes',
+    'preview_symbol_rename', 'find_references', 'workspace_definition', 'workspace_calls', 'read', 'list_dir', 'write_file',
+  ]],
+  ['pattern', ['search_text', 'search_source_text']],
+  ['query', ['find_files', 'find_source_files', 'web_search', 'search_history', 'read_saved_output', 'tool_search']],
+  ['command', ['run_command', 'run_local_command', 'start_project_shell']],
+  ['name', ['get_tool_details', 'start_mcp_call']],
+  ['role', ['subagent']],
+  ['title', ['team_task_create']],
+  ['taskId', ['team_task_get', 'team_task_update']],
+].flatMap(([field, tools]) => tools.map(tool => [tool, field])))
+
+export function programDetail(tool, args) {
+  const field = programFields.get(tool)
+  if (!field || !args || typeof args !== 'object' || Array.isArray(args) || !Object.hasOwn(args, field)) return
+  const value = args[field]
+  if (typeof value !== 'string') return
+  return boundedLine(value.split(/[\r\n\u2028\u2029]/u, 1)[0].trim())
+}
+
+const goalActions = new Set(['complete', 'blocked', 'clear', 'edit', 'replace', 'pause', 'resume'])
+export function programVariant(tool, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return
+  if (tool === 'read_saved_output' && Object.hasOwn(args, 'kind') &&
+      (args.kind === 'find' || args.kind === 'list')) return args.kind
+  if (tool === 'update_goal' && Object.hasOwn(args, 'action') && goalActions.has(args.action)) return args.action
+}
+
+function programState(states, issues, total) {
+  if (!issues) return states.has('running') ? 'running' : 'success'
+  if (issues < total) return 'partial'
+  if (states.has('unknown')) return 'unknown'
+  return states.size === 1 ? states.values().next().value : 'incomplete'
+}
+
+// A successful broker call may still carry a failed process receipt.
+// Resolve explicit wait states before checking the terminal exit code.
+function commandState({ outcome, errorCode }) {
+  const result = outcome.value
+  const status = result?.status
+  const codes = [errorCode, result?.errorCode]
+  if (codes.some(isUnconfirmedToolCode) || result?.outcomeUnknown || result?.cleanupConfirmed === false ||
+      result?.cleanup === 'unconfirmed' || status === 'cleanup-unconfirmed' || status === 'outcome-unknown') return 'unknown'
+  if (codes.includes('TOOL_CANCELLED_BEFORE_DISPATCH') || codes.includes('TOOL_EFFECT_UNRESOLVED')) return 'disabled'
+  if (status === 'timed-out' || result?.timedOut || codes.includes('COMMAND_TIMEOUT') || codes.includes('TOOL_TIMEOUT'))
+    return 'timed-out'
+  if (outcome.kind === 'cancelled' || status === 'cancelled' || status === 'cancelled-before-spawn' ||
+      result?.cancelled || codes.includes('COMMAND_CANCELLED') || codes.includes('TOOL_CANCELLED')) return 'cancelled'
+  if (outcome.kind !== 'success' || codes.some(Boolean) || !result || shellFailed(result)) return 'failed'
+  return status === 'running' ? 'running' : 'success'
+}
+
 // The bounded activity list uses the broker's call ledger, never JSON chosen
 // by the guest program. Full arguments and intermediate data stay in the log.
-export function programActivity(content) {
+export function programActivity(content, verifyFixed) {
   let run
   try { run = JSON.parse(content) } catch { return }
-  if (run?.type !== 'ptc/run' || run.version !== 1 || run.registry !== true ||
+  if (run?.type !== 'ptc/run' || run.version !== 1 ||
       !['completed', 'failed', 'cancelled'].includes(run.status) || !Array.isArray(run.calls)) return
+  // A pinned tool set has no registry marker. Accept those calls only
+  // when the host has matched their receipt to the original request.
+  if (run.registry !== true &&
+      (run.registry !== undefined || verifyFixed?.()?.length !== run.calls.length)) return
   const total = run.calls.length
-  const rows = []
+  const rows = [], groups = [], states = new Set()
   let issues = 0
   for (let i = 0; i < total; i++) {
     const call = run.calls[i]
     if (!call || typeof call.tool !== 'string' || !call.outcome || typeof call.outcome.kind !== 'string') return
     const { args, tool, outcome } = call
-    const process = tool === 'run_command' || tool === 'run_local_command' ? outcome.value : undefined
-    const exit = recordedExit(tool, outcome)
     // Stopping the observer cancels the wait, not the child. A dispatched
     // write with no receipt must still be presented as unknown.
     const stoppedWait = tool === 'wait_agent' && run.status === 'cancelled' && call.started && outcome.kind === 'abandoned'
@@ -154,28 +216,40 @@ export function programActivity(content) {
       : call.notStarted === true ? 'disabled'
       : stoppedWait ? run.reason === 'timeout' ? 'timed-out' : 'cancelled'
       : outcome.kind === 'abandoned' ? call.started ? 'unknown' : 'disabled'
-      : outcome.kind === 'cancelled' || process?.cancelled || process?.status === 'cancelled' ? 'cancelled'
-      : outcome.kind !== 'success' || (exit !== undefined && exit !== 0) || process?.timedOut || process?.signal ? 'failed'
-      : process?.status === 'running' ? 'running' : 'success'
+      : tool === 'run_command' || tool === 'run_local_command' ? commandState(call)
+      : outcome.kind === 'cancelled' ? 'cancelled'
+      : outcome.kind === 'success' ? 'success' : 'failed'
+    // A call omitted from the detail list can still change the header.
+    const variant = programVariant(tool, args)
+    const group = groups.find(entry => entry.tool === tool && entry.variant === variant)
+    if (group) group.count++
+    else if (groups.length < 3) groups.push({ tool, ...(variant && { variant }), count: 1 })
+    states.add(state)
     if (state !== 'success' && state !== 'running') issues++
     if (total > 40 && i >= 20 && i < total - 20) continue
+    const exit = recordedExit(tool, outcome)
     const computer = computerStep(tool, args, outcome.value)
     const shell = commandReceipt(tool, args, outcome.value)
-    const detail = computer ? undefined : [args?.path, args?.command, args?.title, args?.taskId, args?.role, args?.name, args?.query]
-      .find((v) => typeof v === 'string' && v.trim())
-    const brief = detail?.split(/\r?\n/, 1)[0]?.trim()
+    const detail = programDetail(tool, args)
     rows.push({
-      tool, state, index: i + 1,
+      tool, ...(variant && { variant }), state, index: i + 1,
       ...(computer && { computer }),
       ...(shell && { shell }),
       ...(exit !== undefined && { exit }),
-      ...(brief && { detail: brief.length > summaryLimit ? brief.slice(0, summaryLimit - 1) + '…' : brief }),
+      ...(detail && { detail }),
     })
   }
+  // A history page may start after the request. The host stores its
+  // description on the run itself, outside the program's return value.
+  const description = summaryLine(run.description)
   const text = run.status === 'completed'
     ? typeof run.value === 'string' ? run.value : run.value == null ? '' : JSON.stringify(run.value, null, 2)
     : String(run.error?.message ?? run.reason ?? '')
-  return { rows, total, issues, text: preview(text), excerpt: text.length > maxPreview }
+  return {
+    rows, total, issues, text: preview(text), excerpt: text.length > maxPreview,
+    ...(description && { description }),
+    ...(total > 0 && { groups, state: programState(states, issues, total) }),
+  }
 }
 
 function questionParts(call) {
@@ -217,7 +291,7 @@ export function displayRecord({ revision, fact }) {
         start: fact.start,
         text: fact.text,
         calls: fact.calls.map((c) => {
-          const summary = callSummary(c.argumentsJson)
+          const summary = callSummary(c)
           return {
             id: c.id,
             name: c.name,

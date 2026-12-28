@@ -457,6 +457,19 @@ it('real RPC with a host-restricted read catalog: default off omits run_code, hu
   // No write/edit tool appears anywhere in the guest SDK, calls or allowed list.
   expect(JSON.stringify(outer.calls.map((call) => call.tool))).not.toMatch(/edit|write|create_workspace|apply_patch/)
   // Model/guest could not change durable mode; only the human RPC did.
+  const observed = notices.filter(n => n.type === 'committed' && n.record.fact.inputId === 'ptc-on-1')
+    .find(n => n.record.fact.type === 'tool/result' && n.record.fact.callId === 'call_ptc').record
+  expect(observed.program).toMatchObject({
+    total: 6, issues: 1, state: 'partial', description: 'Desktop read-only programmatic details',
+    groups: [
+      { tool: 'read_file', count: 3 },
+      { tool: 'search_text', count: 1 },
+      { tool: 'find_files', count: 1 },
+    ],
+  })
+  expect(observed.program.rows.map(r => r.tool)).toEqual(outer.calls.map(c => c.tool))
+  expect(notices.filter(n => n.type === 'ptc/dispatch' && n.inputId === 'ptc-on-1')
+    .map(n => n.tool).sort()).toEqual(outer.calls.map(c => c.tool).sort())
   expect(await host.request('ptc/mode/read', { sessionId })).toMatchObject({ enabled: true })
   const noticesAfterPtc = notices.filter((notice) => notice.type === 'ptc/mode/changed')
   expect(noticesAfterPtc).toHaveLength(1)
@@ -477,6 +490,8 @@ it('real RPC with a host-restricted read catalog: default off omits run_code, hu
   const reopenedOuter = JSON.parse(capturedRunCodeResult.content)
   expect(reopenedOuter.status).toBe('completed')
   expect(reopenedOuter.calls).toHaveLength(6)
+  const { events } = await host.request('open', { sessionId })
+  expect(events.find(row => row.revision === observed.revision).program).toEqual(observed.program)
   // Disable after reopen: omitted again.
   await host.request('ptc/mode', { sessionId, enabled: false })
   expect((await runTurn('PTC_E2E_PROGRAM after reopened disable', 'ptc-off-3')).type).toBe('turn/end')

@@ -1,4 +1,5 @@
 import { uiText } from './ui-language.mjs'
+import { programDispatched, toolProgress } from './program-progress.mjs'
 import { failureExplanation } from './failure-message.mjs'
 import { asidesAfter, withAsideRetry, steerLabels, steeringAfter, verificationPhase } from './records.mjs'
 import { choiceOf } from './model-choice.mjs'
@@ -35,7 +36,7 @@ const toolWait = new Map([
 
 // A committed request proves only which results are outstanding. Never
 // infer an inner command from a program, an argument preview or a prior turn.
-export function turnPhase(view) {
+export function turnPhase(view, toolLabel) {
   const live = view?.live
   if (!live || view.unconfirmed || view.approval || view.question) return ''
   if (view.gap) return uiText('正在讀取會話…')
@@ -52,6 +53,10 @@ export function turnPhase(view) {
     const waiting = fact.calls.filter(call => !done.has(call.id))
     if (!waiting.length) return uiText('已收到工具結果')
     if (waiting.length > 1) return uiText('等候 {count} 項工具結果', { count: waiting.length })
+    if (waiting[0].name === 'run_code' && toolLabel) {
+      const latest = live.programs?.find(item => item.request === revision && item.callId === waiting[0].id)
+      if (latest?.tool) return uiText('最近派送') + ' · ' + toolLabel(latest.tool)
+    }
     return uiText(toolWait.get(waiting[0].name) ?? phaseText.tool)
   }
   return fallback
@@ -178,6 +183,10 @@ export function applyNotice(view, notice) {
           : r,
       ),
     }
+  if (notice.type === 'ptc/dispatch') {
+    if (notice.birth === next.birth) next.live = programDispatched(view.live, notice)
+    return next
+  }
   if (notice.type === 'approval/pending') return { ...next, approval: notice.item }
   if (notice.type === 'question/pending') return { ...next, question: notice.item }
   if (notice.type === 'relations/changed')
@@ -324,9 +333,9 @@ export function applyNotice(view, notice) {
       if (view.live?.inputId === f.inputId && view.live.start === f.start)
         next.live = { ...view.live, approval: f.policy, approvalRevision: r.revision }
     }
-    if (f.type === 'tool/request' && view.live) next.live = { ...view.live, text: '', phase: 'tool' }
+    if (f.type === 'tool/request' || f.type === 'tool/result') next.live = toolProgress(view.live, r)
     if (f.type === 'tool/result' && r.changeRevision && view.live?.start === f.start)
-      next.live = { ...view.live, changeRevision: r.changeRevision }
+      next.live = { ...next.live, changeRevision: r.changeRevision }
     if (f.type === 'steer/applied' && view.live)
       next.live = { ...view.live, step: r.revision, text: '', phase: 'requesting' }
     if (['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted', 'input/cancelled'].includes(f.type)) {

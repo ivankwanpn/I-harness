@@ -5,13 +5,31 @@ import { useAnswerLinks } from './DocumentActions.jsx'
 import { sameImages } from '@ih-neo/core'
 import { useTimelineSources, recordedToolContext } from './TimelineSources.jsx'
 import { useReasoningRows } from './ModelPresentation.jsx'
+import { programDetail, programVariant } from './records.mjs'
 import { useTimelineReading } from './use-timeline-reading.mjs'
 import { ui } from './ui-language.mjs'
 import './timeline-reading.css'
 
+function liveActivity(row, approval, programs) {
+  if (row.resultReceived || row.turn?.complete || row.notDispatched) return
+  const awaiting = approval && row.id === 'tool:' + approval.request + ':' + (approval.outerCallId ?? approval.callId)
+  if (row.name !== 'run_code') return { awaiting: Boolean(awaiting) }
+  // The pending card identifies an exact proposed operation. It takes
+  // precedence over an earlier dispatch, but does not count as a dispatch.
+  if (awaiting) {
+    if (!approval.outerCallId) return { awaiting: true }
+    const tool = approval.tool
+    let args
+    try { args = JSON.parse(approval.argumentsJson) } catch {}
+    return { awaiting: true, activity: { tool, detail: programDetail(tool, args), variant: programVariant(tool, args) } }
+  }
+  const latest = programs?.find(entry => entry.tool && row.id === 'tool:' + entry.request + ':' + entry.callId)
+  if (latest) return { activity: latest }
+}
+
 /** The retained virtual list exposes mounted row IDs. Fetch original images only for visible user rows. */
 export function AttachmentTimeline({
-  bridge, sessionId, rows, openSource, openOutput, openFile, documents, approval,
+  bridge, sessionId, rows, openSource, openOutput, openFile, documents, approval, programs,
   records, readingScope, readingMemory, readingNavigation, onReadingHistory, ...props
 }) {
   const container = useRef(null),
@@ -132,14 +150,11 @@ export function AttachmentTimeline({
                 closed: row.turn?.complete,
                 truncated: row.truncated,
                 program: row.program,
-                awaiting:
-                  !!approval &&
-                  !row.resultReceived &&
-                  row.id === 'tool:' + approval.request + ':' + (approval.outerCallId ?? approval.callId),
+                ...liveActivity(row, approval, programs),
               },
             },
       ),
-    [withReasoning, approval, sessionId],
+    [withReasoning, approval, programs, sessionId],
   )
   const sourceActions = useTimelineSources(container, visible, openSource, openOutput)
   const { onLink, linkMenu } = useAnswerLinks(container, visible, openFile, documents)
