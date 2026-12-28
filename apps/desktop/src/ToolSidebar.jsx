@@ -2,7 +2,9 @@ import { uiText } from './ui-language.mjs'
 import { recordedProviderText } from './model-choice.mjs'
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, PanelRightClose, Plus, X } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, Copy, ExternalLink, Files, Maximize, Minimize, PanelRightClose, Pin, Plus, RotateCcw, X } from 'lucide-react'
+import { RowMenu, copyMenuText, isMenuKey } from './RowMenu.jsx'
+import { fileTabsToClose } from './sidebar-tabs.mjs'
 import { ReviewPanel } from './ReviewPanel.jsx'
 import { WorkspaceFileBrowser } from './SidebarFiles.jsx'
 import { SubagentPage } from './SubagentPage.jsx'
@@ -637,6 +639,13 @@ export function ToolSidebar({
   reopen,
   covered,
   workspace,
+  fileActions,
+  openLink,
+  openExternal,
+  returnToChat,
+  chooseDocument,
+  expanded,
+  toggleExpanded,
   setMode,
   modeBusy,
   cancelJob,
@@ -670,7 +679,6 @@ export function ToolSidebar({
     }
   }, [overflow, listOpen])
   const dragged = useRef(null)
-  const guestAction = useRef(null)
   useEffect(
     () =>
       bridge.onEvent((e) => {
@@ -678,16 +686,17 @@ export function ToolSidebar({
           const url = e.state.url
           store.namePage('browser:' + e.id, e.state.title || (URL.canParse(url) ? new URL(url).hostname : ''))
         }
-        if (
-          e.type === 'browser/shortcut' &&
-          e.sessionId === view.sessionId &&
-          store.snapshot().current === 'browser:' + e.id
-        )
-          guestAction.current?.(e.action)
       }),
     [bridge, store, view.sessionId],
   )
   const { tabs, current } = layout
+  const [tabMenu, setTabMenu] = useState(null)
+  const menuOwner = useRef(null)
+  useLayoutEffect(() => {
+    menuOwner.current = {}
+    setTabMenu(null)
+    return () => { menuOwner.current = null }
+  }, [bridge, store, sessionScope, workspace, view.sessionId, view.birth, view.selectionVersion, current, tabs, covered])
   const infoFor = (key) => tabInfo(
     key,
     tabs,
@@ -762,12 +771,75 @@ export function ToolSidebar({
     store.close(key, page)
     if (before.current === key && !store.snapshot().visible) returnFocus()
   }
-  guestAction.current = (action) => {
+  function guestAction(action) {
+    if (store.snapshot().current !== current || covered) return
     if (action === 'new') store.newTab()
     if (action === 'close') void closeTab(current)
     if (action === 'reopen' && store.recent().length) reopen(store.recent()[0].key, current)
   }
+  function openTabMenu(e, key) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (covered || !tabs.includes(key)) return
+    const anchor = e.currentTarget.matches('[role="tab"]') ? e.currentTarget : e.currentTarget.querySelector('[role="tab"]')
+    const point = e.type === 'contextmenu' && (e.clientX || e.clientY) ? { x: e.clientX, y: e.clientY } : null
+    const owner = menuOwner.current
+    const selection = key.startsWith('file:') ? store.fileSelection(key) : undefined
+    function valid() {
+      const latest = store.snapshot()
+      return owner && owner === menuOwner.current && latest.visible && latest.current === current &&
+        latest.tabs === tabs && (!key.startsWith('file:') || selection === store.fileSelection(key))
+    }
+    async function perform(run) {
+      if (!valid()) return
+      try {
+        await run()
+      } catch (error) {
+        if (valid()) setTabError(error.message)
+      }
+    }
+    async function withAddress(run) {
+      const id = key.slice(8)
+      const page = await bridge.request('browser/state', { sessionId: view.sessionId, id })
+      if (!valid()) return
+      const url = typeof page?.url === 'string' && URL.canParse(page.url) ? new URL(page.url) : null
+      if (!url || (page.id !== undefined && page.id !== id) ||
+          !['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+        throw new Error(uiText('此分頁沒有可用的網頁網址。'))
+      await run(url.href)
+    }
+    const items = []
+    if (store.preview() === key) items.push(['固定預覽分頁', Pin, () => store.pin(key)])
+    if (key.startsWith('file:') && fileActions) {
+      const version = selection?.hit?.version ?? selection?.location?.version
+      items.push(...fileActions({
+        path: key.slice(5), kind: 'file',
+        ...(selection?.revision && { revision: selection.revision }),
+        ...(version && { version }),
+      }))
+    }
+    if (key.startsWith('browser:')) {
+      items.push(['複製網址', Copy, () => withAddress(copyMenuText)])
+      if (openExternal) items.push(['在系統瀏覽器開啟', ExternalLink, () => withAddress(openExternal)])
+    }
+    const recent = store.recent()[0]?.key
+    items.push(
+      ['關閉此分頁', X, () => closeTab(key), true],
+      ['關閉其他檔案分頁', Files, fileTabsToClose(tabs, key).length ? () => store.closeFiles(key) : null],
+      ['關閉右側檔案分頁', ArrowRight, fileTabsToClose(tabs, key, true).length ? () => store.closeFiles(key, true) : null],
+      ['重新開啟最近關閉的分頁', RotateCcw, recent ? () => reopen(recent, key) : null, true],
+    )
+    showList(false)
+    setTabError('')
+    setTabMenu({
+      key, anchor, point, valid, label: uiText('分頁操作'),
+      items: items.filter(Boolean).map(([label, Icon, run, divider]) =>
+        [label, Icon, run && (() => perform(run)), divider]),
+    })
+  }
   function onKey(e, key) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (isMenuKey(e)) return openTabMenu(e, key)
     const i = tabs.indexOf(key)
     if (e.key === 'Delete') {
       e.preventDefault()
@@ -826,6 +898,8 @@ export function ToolSidebar({
                   }
                   role="presentation"
                   data-tool-kind={key.split(':')[0]}
+                  data-menu-open={tabMenu?.key === key || undefined}
+                  onContextMenu={e => openTabMenu(e, key)}
                   data-source-tab={key.startsWith('source:') ? key : undefined}
                   draggable={!key.startsWith('new:')}
                   onDragStart={(e) => {
@@ -856,6 +930,8 @@ export function ToolSidebar({
                   <button
                     type="button"
                     role="tab"
+                    aria-haspopup="menu"
+                    aria-keyshortcuts="Shift+F10"
                     id={prefix + '-tab-' + i}
                     aria-controls={current === key ? prefix + '-panel' : undefined}
                     aria-selected={current === key}
@@ -937,6 +1013,12 @@ export function ToolSidebar({
           >
             <Plus size={16} />
           </button>
+          {toggleExpanded && <button type="button" className="neo-icon neo-pane-expand"
+            aria-label={uiText(expanded ? '回到並排檢視' : '展開閱讀區')}
+            title={uiText(expanded ? '回到並排檢視' : '展開閱讀區')} aria-pressed={expanded}
+            onClick={toggleExpanded}>
+            {expanded ? <Minimize size={15} /> : <Maximize size={15} />}
+          </button>}
           <button
             type="button"
             className="neo-icon"
@@ -977,14 +1059,29 @@ export function ToolSidebar({
           )}
           {current.startsWith('browser:') && (
             <ManualBrowser
+              key={current + ':' + (view.birth ?? '')}
+              memory={store.readerState?.(current, view.birth)}
               bridge={bridge}
               sessionId={view.sessionId}
               id={current.slice(8)}
+              openLink={openLink}
+              onTabAction={guestAction}
+              workspace={workspace}
+              openDocument={(path, location) => store.openFile(path, undefined, true, { location })}
+              chooseDocument={chooseDocument}
+              returnToChat={returnToChat}
               covered={covered}
             />
           )}
           {filePanel && (
             <WorkspaceFileBrowser
+              store={store}
+              memory={store.readerState?.(current, view.birth)}
+              chooseDocument={chooseDocument}
+              fileActions={fileActions}
+              openLink={openLink}
+              openExternal={openExternal}
+              openDocument={(path, location) => store.openFile(path, undefined, true, { location })}
               live={view.fileSourceKind === 'workspace'}
               bridge={bridge}
               sessionId={view.sessionId}
@@ -1202,6 +1299,7 @@ export function ToolSidebar({
           )}
         </section>
       </aside>
+      {tabMenu && <RowMenu menu={tabMenu} dismiss={() => setTabMenu(null)} />}
     </>
   )
 }

@@ -59,6 +59,12 @@ export function sidebarKey(info, sessionId) {
     : null
 }
 
+export function fileTabsToClose(tabs, keep, rightOnly = false) {
+  const position = tabs.indexOf(keep)
+  if (position < 0) return []
+  return tabs.filter((key, i) => key.startsWith('file:') && key !== keep && (!rightOnly || i > position))
+}
+
 /** Only navigation is stored. File contents, tool grants and running operations have their own owners. */
 export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
   const memory = windowDrafts?.sideTabs(sessionScope, scope)
@@ -91,6 +97,9 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
   // File positions, search hits and their previews are scoped to this live
   // tab set. Persist only the existing file tab names, never search contents.
   const fileSelections = new Map()
+  // Zoom, reading offsets and an unfinished address are window-only. They
+  // belong to the open tab, not to the persisted recent-pages list.
+  const readers = memory ? (memory.readers ??= new Map()) : new Map()
   const sources = new Map()
   const turnPaths = new Map()
   const sideDrafts = memory?.drafts ?? new Map()
@@ -149,6 +158,7 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
   }
   function set(next) {
     for (const key of fileSelections.keys()) if (!next.tabs.includes(key)) fileSelections.delete(key)
+    for (const key of readers.keys()) if (!next.tabs.includes(key)) readers.delete(key)
     if (!scope) return
     if (delivery && (!next.visible || next.current !== delivery.key)) dropDelivery()
     state = next
@@ -222,10 +232,19 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
       for (const notify of listeners) notify()
     },
     preview: () => preview,
+    readerState(key, birth) {
+      if (!state.tabs.includes(key) || !(key.startsWith('file:') || key.startsWith('browser:'))) return
+      const saved = readers.get(key)
+      if (saved && saved.birth === birth) return saved.state
+      const view = {}
+      readers.set(key, { birth, state: view })
+      return view
+    },
     fileSelection: key => fileSelections.get(key),
     openFile(path, from, permanent = false, { revision, hit, location } = {}) {
       const key = 'file:' + path
       if (!validTab(key)) return
+      readers.delete(key)
       // Every explicit open replaces the old target for this path. A file
       // link must not reveal an older version pinned by a content search.
       fileSelections.set(key, { revision, hit, location, sequence: (fileSelections.get(key)?.sequence ?? 0) + 1 })
@@ -308,6 +327,21 @@ export function sidebarTabs(storage, scope, windowDrafts, sessionScope) {
       const tabs = state.tabs.filter((k) => k !== key)
       tabs.splice(tabs.indexOf(target) + (after ? 1 : 0), 0, key)
       set({ ...state, tabs })
+    },
+    closeFiles(keep, rightOnly) {
+      const removed = new Set(fileTabsToClose(state.tabs, keep, rightOnly))
+      if (!removed.size) return
+      // Publish once. Reopening leftmost first restores the original positions
+      // without activating intervening terminals, side conversations or guests.
+      const closed = []
+      const tabs = state.tabs.filter((key, index) => {
+        if (!removed.has(key)) return true
+        closed.push({ key, index })
+        return false
+      })
+      recent = [...closed, ...recent].slice(0, closedTabLimit)
+      if (removed.has(preview)) preview = undefined
+      set({ ...state, tabs, current: removed.has(state.current) ? keep : state.current })
     },
     close(key, page) {
       const index = state.tabs.indexOf(key)

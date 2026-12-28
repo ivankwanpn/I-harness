@@ -6,6 +6,17 @@ import messageMarkdown from '../src/message-markdown.mjs'
 
 const display = (text) => renderToStaticMarkup(<Markdown remarkPlugins={[messageMarkdown]}>{text}</Markdown>)
 
+it('keeps drive separators in local document links and accepts explicit paths with spaces', () => {
+  expect(display(String.raw`[Doc](D:\work\.notes\_draft.md)`)).toContain('href="/D:/work/.notes/_draft.md"')
+  expect(display('Before [Doc](D:/work/New Report.html) after')).toBe(
+    '<p>Before <a href="/D:/work/New%20Report.html">Doc</a> after</p>')
+  expect(display('[Doc](file:///D:/work/one.pdf)')).toContain('href="/D:/work/one.pdf"')
+  expect(display('[Doc][here]\n\n[here]: D:\\work\\.notes\\report.md')).toContain('href="/D:/work/.notes/report.md"')
+  for (const s of ['![Img](D:/work/Some sheet.jpg)', '[text](https://example.org/Some words.html)',
+    '\\[text](D:/work/Some words.html)', '~~~\n[text](D:/work/Some words.html)\n~~~'])
+    expect(display(s)).not.toContain('<a href="/D:')
+})
+
 it('recognizes emphasis around CJK punctuation without a separating space', () => {
   expect(display('**執行紀錄：**主代理讀取兩個檔案。')).toContain('<strong>執行紀錄：</strong>主代理')
   expect(display('結果**「已完成」**全部通過')).toContain('結果<strong>「已完成」</strong>全部通過')

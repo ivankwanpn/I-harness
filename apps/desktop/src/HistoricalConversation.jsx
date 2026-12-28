@@ -37,6 +37,7 @@ export function HistoricalConversation({
   openSource,
   openOutput,
   openFile,
+  documents,
 }) {
   const [search, setSearch] = useState(() => {
     if (reading) return
@@ -193,6 +194,7 @@ export function HistoricalConversation({
         bridge={bridge}
         openSource={openSource}
         openFile={openFile}
+        documents={documents}
         openOutput={openOutput}
         sessionId={sessionId}
         rows={passageRows(page, reading)}

@@ -242,6 +242,22 @@ it('isolates the file picker, ignores obsolete reads and descends into a directo
   expect(request).toHaveBeenLastCalledWith('closeFilePicker', expect.objectContaining({ surface: 'quick-open' }))
 })
 
+it('opens a quoted workspace path or an exact position without searching a different root', async () => {
+  await render({ mode: 'files', workspace: 'D:\\project' })
+  await type('"D:\\project\\Docs\\April Report.html"')
+  expect(labels()).toEqual(['April Report.html'])
+  await press('Enter')
+  expect(props.openFile).toHaveBeenCalledExactlyOnceWith('Docs/April Report.html')
+  await act(async () => root.render(null))
+  await render({ mode: 'files', workspace: 'D:\\project' })
+  await type('D:/projects/other.md')
+  await press('Enter')
+  expect(props.openFile).toHaveBeenCalledOnce()
+  await type('src/main.ts:40:5')
+  await press('Enter')
+  expect(props.openFile).toHaveBeenLastCalledWith('src/main.ts', { line: 40, column: 5 })
+})
+
 it('does not call a file picker in a window without a workspace', async () => {
   await render({ current: undefined, scope: undefined, sessions: [], hasFiles: false })
   await type('@some')

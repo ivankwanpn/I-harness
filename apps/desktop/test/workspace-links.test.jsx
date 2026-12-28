@@ -1,10 +1,10 @@
-import React from 'react'
+import React, { act, useRef } from 'react'
 import { JSDOM } from 'jsdom'
-import { renderToStaticMarkup } from 'react-dom/server'
 import Markdown from 'react-markdown'
 import { expect, it, vi } from 'vitest'
 import messageMarkdown from '../src/message-markdown.mjs'
-import { openWorkspaceLink, workspaceLink } from '../src/workspace-links.mjs'
+import { workspaceLink } from '../src/workspace-links.mjs'
+import { useAnswerLinks } from '../src/DocumentActions.jsx'
 import { sidebarTabs } from '../src/sidebar-tabs.mjs'
 
 it.each([
@@ -29,33 +29,63 @@ it('leaves non-workspace destinations, parent traversal and invalid ranges out o
   }
 })
 
-it('only handles explicit links from committed answers, preserving punctuation and raw code', () => {
-  const html = renderToStaticMarkup(
-    <Markdown remarkPlugins={[messageMarkdown]}>{'[開啟](index.ts:7) [文件](docs/a%20b.md#L2-L3) [站點](https://example.org) `fn.ts:4`'}</Markdown>,
-  )
-  const dom = new JSDOM('<div data-row-id="message:8"><div class="timeline-assistant">' + html + '</div></div>')
+it('routes only committed answer links, preserving punctuation, code samples and modified clicks', async () => {
+  const dom = new JSDOM('<main></main>', { url: 'https://fixture.invalid' })
+  for (const key of ['window','document','MutationObserver']) vi.stubGlobal(key, dom.window[key])
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = (await import('react-dom/client')).createRoot(document.querySelector('main'))
+  const open = vi.fn(), web = vi.fn()
+  const row = { role: 'assistant', kind: 'message', id: 'message:8' }
+  const sample = '[開啟](index.ts:7) [文件](docs/a%20b.md#L2-L3) [站點](https://example.org) `fn.ts:4`'
+  function Example({ record, online }) {
+    const ref = useRef(null)
+    const { onLink } = useAnswerLinks(ref, [record], open, { openLink: online && web })
+    return <div ref={ref} className="neo-timeline-area" onClick={onLink}>
+      <div data-row-id="message:8"><div className="timeline-assistant">
+        <Markdown remarkPlugins={[messageMarkdown]}>{sample}</Markdown>
+      </div></div>
+    </div>
+  }
+  const show = (record, online = false) => act(async () => root.render(<Example record={record} online={online} />))
   try {
-    const links = [...dom.window.document.querySelectorAll('a')]
-    expect(links).toHaveLength(3)
-    const open = vi.fn(), preventDefault = vi.fn()
-    const rows = [{ role: 'assistant', kind: 'message', id: 'message:8' }]
-    const click = (index, options = {}, items = rows) =>
-      openWorkspaceLink({ button: 0, target: links[index], preventDefault, ...options }, items, open)
+    await show(row)
+    expect(document.links).toHaveLength(3)
+    expect(document.querySelector('code').getAttribute('role')).toBeNull()
+    const click = (index, options = {}) => {
+      const event = new window.MouseEvent('click',{bubbles:true,cancelable:true,...options})
+      if (options.defaultPrevented) event.preventDefault()
+      let handled
+      const block = e => { handled = e.defaultPrevented; e.preventDefault() }
+      document.addEventListener('click', block)
+      document.links[index].dispatchEvent(event)
+      document.removeEventListener('click', block)
+      return handled ?? event.defaultPrevented
+    }
     click(0, { defaultPrevented: true })
-    click(0, { ctrlKey: true })
-    click(1, {}, [{ ...rows[0], transient: true }])
-    click(1, {}, [{ ...rows[0], role: 'user' }])
-    click(1, {}, [{ ...rows[0], id: 'message:9' }])
-    click(2)
-    expect(preventDefault).not.toHaveBeenCalled()
-    click(0)
-    click(1)
+    expect(click(0, { ctrlKey: true })).toBe(false)
+    for (const changes of [{ transient: true }, { role: 'user' }, { id:'message:9' }]) {
+      await show({ ...row, ...changes },true)
+      expect(click(1)).toBe(false)
+      expect(click(2)).toBe(false)
+    }
+    await show(row)
+    expect(click(2)).toBe(false)
+    expect(open).not.toHaveBeenCalled()
+    expect(web).not.toHaveBeenCalled()
+    expect(click(0)).toBe(true)
+    expect(click(1)).toBe(true)
     expect(open.mock.calls).toEqual([
       ['index.ts', { line: 7 }],
       ['docs/a b.md', { line: 2, endLine: 3 }],
     ])
-    expect(preventDefault).toHaveBeenCalledTimes(2)
-  } finally { dom.window.close() }
+    await show(row,true)
+    expect(click(2)).toBe(true)
+    expect(web).toHaveBeenCalledExactlyOnceWith('https://example.org/')
+  } finally {
+    await act(async () => root.unmount())
+    dom.window.close()
+    vi.unstubAllGlobals()
+  }
 })
 
 it('replaces prior pinned positions on an explicit open and never saves a search extract', () => {

@@ -1,3 +1,13 @@
+// Preserve a Windows drive or an explicit local file: target across the
+// Markdown URL transform. It remains a path, never a navigable file: URL.
+export function localLinkSpelling(raw) {
+  if (typeof raw !== 'string') return raw
+  const name = raw.replaceAll('\\', '/')
+  if (/^[a-z]:\//i.test(name)) return '/' + name
+  if (/^file:\/\/\/(?!\/)/i.test(name)) return name.slice(7)
+  return raw
+}
+
 // A Markdown file link is a request for the existing workspace reader.
 // Never resolve it against the Electron page URL or infer a different root.
 export function workspaceLink(href) {
@@ -26,16 +36,4 @@ export function workspaceLink(href) {
   if ([start, end, col].some(n => n !== undefined && (!Number.isSafeInteger(+n) || +n < 1))) return
   if (end && +end < +start) return
   return { path, location: { line: +start, ...(end && { endLine: +end }), ...(col && { column: +col }) } }
-}
-
-export function openWorkspaceLink(event, rows, open) {
-  if (!open || event.defaultPrevented || event.button !== 0 || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey)
-    return
-  const link = event.target.closest?.('.timeline-assistant a[href]')
-  const id = link?.closest('[data-row-id]')?.dataset.rowId
-  if (!id || !rows.some(row => row.id === id && row.kind === 'message' && row.role === 'assistant' && !row.transient)) return
-  const target = workspaceLink(link.getAttribute('href'))
-  if (!target) return
-  event.preventDefault()
-  open(target.path, target.location)
 }

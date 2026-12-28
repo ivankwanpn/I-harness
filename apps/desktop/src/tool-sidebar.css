@@ -355,6 +355,7 @@
   background: var(--ih-selected);
   border-color: var(--ih-divider);
 }
+.neo-side-tab[data-menu-open]:not(.active),
 .neo-side-tab:hover,
 .neo-file-row:hover,
 .neo-close-tab:hover {

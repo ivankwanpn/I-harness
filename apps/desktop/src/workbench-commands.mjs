@@ -4,6 +4,7 @@ export const bindings = {
   quick: 'Ctrl+K', actions: 'Ctrl+Shift+P', conversations: 'Ctrl+Shift+K', files: 'Ctrl+P',
   shortcuts: 'Ctrl+/', create: 'Ctrl+N', find: 'Ctrl+F', search: 'Ctrl+Shift+F',
   focus: 'Ctrl+L', models: 'Ctrl+M', sidebar: 'Ctrl+B', general: 'Ctrl+,',
+  openDocument: 'Ctrl+O',
   previous: 'Ctrl+Shift+[', next: 'Ctrl+Shift+]', pending: 'Ctrl+Shift+J',
   back: 'Ctrl+[', forward: 'Ctrl+]',
   previousPrompt: 'Ctrl+Alt+[', nextPrompt: 'Ctrl+Alt+]',

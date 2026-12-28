@@ -177,6 +177,7 @@ export function useComposerReferences({
     remove,
     addFiles,
     chooseFolder,
+    attach,
     conversation: (row) => attach(conversationTarget(row)),
     drag(event, source, label) {
       if (disabled || busy() || locked()) return

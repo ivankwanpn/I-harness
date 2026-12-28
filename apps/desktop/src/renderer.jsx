@@ -56,6 +56,7 @@ import { ComposerDrag } from './reference-gesture.mjs'
 import { SelectionDraft } from './selection-draft.jsx'
 import { QueuedMessages, returnedMessages } from './QueuedMessages.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
+import { useDocumentActions } from './DocumentActions.jsx'
 import { CompactionNotice } from './CompactionNotice.jsx'
 import { compactionStatus } from './compaction-status.mjs'
 import { manualCompactOutcome } from './manual-compact-result.mjs'
@@ -125,6 +126,7 @@ import './interaction-surfaces.css'
 import './turn-changes.css'
 import './sidebar-navigation.css'
 import './composer-references.css'
+import './browser-controls.css'
 
 const imageActivityKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
 // Which owner this renderer has active. A page reload starts with null and may
@@ -362,6 +364,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
     [toolTabs, id],
   )
   const toolLayout = useSyncExternalStore(toolTabs.subscribe, toolTabs.snapshot)
+  const [fullReader, setFullReader] = useState(null)
+  const reader = !embedded && toolLayout.visible && /^(file|picker|browser):|^files$/.test(toolLayout.current)
+  const expanded = Boolean(reader && fullReader === tabScope)
+  useLayoutEffect(() => {
+    if (!reader || fullReader !== tabScope) setFullReader(null)
+  }, [reader, tabScope, fullReader])
   const allowSideSession = Boolean(!embedded && view?.birth && view.workspaceEdits && !sideParent(id))
   const commands = useMemo(() => view ? commandActivity(view) : [], [view?.records, view?.localCommands])
   const teamData = useTeamActivity(bridge, view, teamOpen || (toolLayout.visible &&
@@ -662,7 +670,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const activity = useProjectActivity({
     navigation, scope: info?.sessionScope, current: id, view, needsApproval, embedded,
     thread: progress.thread, readingNavigation,
-    visible: !embedded && !page && !teamOpen && !historical && !panel && !offline,
+    visible: !embedded && !page && !teamOpen && !historical && !panel && !offline && !expanded,
   })
   navigation.activity = activity
   const closeModelPicker = useCallback(() => setPanel(null), [])
@@ -1669,7 +1677,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     showTool(key === 'todo' ? 'todos' : key)
   }
   const startingPane = useRef(new Set())
-  async function launchTool(kind, from, closedKey) {
+  async function launchTool(kind, from, closedKey, initialURL) {
     if (!view || offline) return
     setPanel(null)
     navDrawer.close()
@@ -1685,7 +1693,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     const native = ['browser', 'terminal'].includes(kind)
     const nativeId = crypto.randomUUID()
     const key = native ? kind + ':' + nativeId : kind === 'files' ? 'picker:' + nativeId : 'changes'
-    const lock = JSON.stringify([tabScope, source, kind])
+    const lock = JSON.stringify([tabScope, source, kind, initialURL])
     if (startingPane.current.has(lock)) return
     startingPane.current.add(lock)
     try {
@@ -1699,7 +1707,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
         toolTabs.reopen(closedKey, source, key)
         if (kind === 'browser' && page?.url)
           await bridge.request('browser/navigate', { sessionId, id: nativeId, url: page.url })
-      } else toolTabs.launch(key, source)
+      } else {
+        toolTabs.launch(key, source)
+        if (kind === 'browser' && initialURL)
+          await bridge.request('browser/navigate', { sessionId, id: nativeId, url: initialURL })
+      }
     } catch (e) {
       if (here === scope.current) setIssue(e.message)
     } finally {
@@ -1710,6 +1722,28 @@ function Workbench({ location, tree, videoFor, images, side }) {
     if (key.startsWith('terminal:') || key.startsWith('browser:'))
       return launchTool(key.split(':')[0], from, key)
     toolTabs.reopen(key, from)
+  }
+  const documents = useDocumentActions({ view, bridge, references, offline, embedded, report: setIssue })
+  documents.workspace = info?.workspace
+  documents.openLink = !offline && view && !embedded ? url => launchTool('browser', undefined, undefined, url) : undefined
+  const chooseDocument = !embedded && !offline && view?.fileSourceKind === 'workspace' && !view.proposal
+    ? async () => {
+        const origin = scope.current
+        if (origin?.id !== id) return
+        try {
+          const result = await bridge.request('workspace/choose-document', { sessionId: id })
+          if (scope.current === origin && result?.path) openWorkspaceFile(result.path)
+        } catch (error) {
+          if (scope.current === origin) setIssue(uiText(error.message))
+        }
+      }
+    : undefined
+  function returnToChat() {
+    setFullReader(null)
+    // When the tools are an overlay, merely focusing a covered input is not enough.
+    const backdrop = editor.current?.closest('.neo-work-area')?.querySelector(':scope > .neo-tool-backdrop')
+    if (backdrop?.getClientRects().length) toolTabs.hide()
+    editor.current?.focus({ preventScroll: true })
   }
   const active = view?.live
   const { queued, steering } = composerPending(view)
@@ -1867,7 +1901,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     create: newConversation, canCreate, canChooseModel: !!view && !offline && !pendingAttempt && !sending,
     loadModels, canOpenGoal, openSideChat, canSeeProgress: !!view && !emptyChat && !offline && !historical,
     readingNavigation: historical || emptyChat ? undefined : readingNavigation, showDiagnostics,
-    allowSideSession, offline,
+    allowSideSession, offline, chooseDocument,
   })
   const quickButton = (
     <button type="button" className="neo-quick-trigger"
@@ -2073,6 +2107,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
         offline={offline}
       >
         <div className="neo-workspace">
+          {documents.feedback}
           {page && withoutWorkspace && navigation.openError && (
             <div className="neo-nav-error" role="alert">
               {navigation.openError}
@@ -2152,6 +2187,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
           <div
             hidden={Boolean(page)}
             className={'neo-work-area' + (view && toolLayout.visible ? ' has-tools' : '')}
+            data-expanded-reader={expanded || undefined}
+            onFocusCapture={event => {
+              if (toolLayout.visible && event.target.closest('.neo-conversation') === event.currentTarget.firstElementChild) {
+                if (expanded) setFullReader(null)
+                if (event.target === editor.current &&
+                    event.currentTarget.querySelector(':scope > .neo-tool-backdrop')?.getClientRects().length) toolTabs.hide()
+              }
+            }}
           >
             <main className={'neo-conversation' + (emptyChat ? ' neo-empty-chat' : '')}>
               {view && !emptyChat && !embedded && (
@@ -2278,6 +2321,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     birth={view.birth}
                     suspended={Boolean(page)}
                     reading={!!jump.reading}
+                    documents={documents}
                     openFile={offline ? undefined : openWorkspaceFile}
                     memory={jump.reading ? undefined : searchMemory}
                     onResults={() => openPage('search')}
@@ -2322,6 +2366,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 ) : view ? (
                   <AttachmentTimeline
                     approval={view.approval}
+                    documents={documents}
                     openSource={openSource}
                     openOutput={openOutput}
                     key={'timeline:' + id}
@@ -2773,6 +2818,13 @@ function Workbench({ location, tree, videoFor, images, side }) {
             {view && toolLayout.visible && (
               <ToolSidebar
                 commands={commands}
+                fileActions={documents.fileActions}
+                openLink={documents.openLink}
+                openExternal={documents.openExternal}
+                returnToChat={returnToChat}
+                chooseDocument={chooseDocument}
+                expanded={expanded}
+                toggleExpanded={reader ? () => setFullReader(expanded ? null : tabScope) : undefined}
                 chats={chats}
                 renderSide={embedded ? undefined : (key) => {
                   const child = sideAnchor(key)
@@ -2857,10 +2909,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
         <QuickOpen
           key={diagnosticScope} mode={quickMode} commands={commandsForWindow}
           navigation={navigation} sessions={sessions} current={id} scope={info?.sessionScope}
+          workspace={info?.workspace}
           hasFiles={!!view && !offline} sort={sort} findMessages={findMessages}
           leaveSettings={leaveSettings}
           close={closeModelPicker}
-          openFile={(path) => { setPage(null); openWorkspaceFile(path) }}
+          openFile={(path, location) => { setPage(null); openWorkspaceFile(path, location) }}
         />
       )}
       {panel === 'permissions' && view && (

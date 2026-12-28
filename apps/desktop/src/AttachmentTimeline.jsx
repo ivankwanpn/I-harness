@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BookMarked, X } from 'lucide-react'
 import { Timeline } from '../build/retained.mjs'
-import { openWorkspaceLink } from './workspace-links.mjs'
+import { useAnswerLinks } from './DocumentActions.jsx'
 import { sameImages } from '@ih-neo/core'
 import { useTimelineSources, recordedToolContext } from './TimelineSources.jsx'
 import { useReasoningRows } from './ModelPresentation.jsx'
@@ -11,7 +11,7 @@ import './timeline-reading.css'
 
 /** The retained virtual list exposes mounted row IDs. Fetch original images only for visible user rows. */
 export function AttachmentTimeline({
-  bridge, sessionId, rows, openSource, openOutput, openFile, approval,
+  bridge, sessionId, rows, openSource, openOutput, openFile, documents, approval,
   records, readingScope, readingMemory, readingNavigation, onReadingHistory, ...props
 }) {
   const container = useRef(null),
@@ -142,12 +142,13 @@ export function AttachmentTimeline({
     [withReasoning, approval, sessionId],
   )
   const sourceActions = useTimelineSources(container, visible, openSource, openOutput)
+  const { onLink, linkMenu } = useAnswerLinks(container, visible, openFile, documents)
   const { readingRef, shortcut } = useTimelineReading(container, {
     records, readingScope, readingMemory, readingNavigation, history: props.history,
   })
   return (
     <div className="neo-timeline-area" ref={container}
-      onClick={event => openWorkspaceLink(event, visible, openFile)}>
+      onClick={onLink} onAuxClick={onLink} onContextMenu={onLink} onKeyDown={onLink}>
       <Timeline rows={visible} {...props} readingRef={readingScope ? readingRef : undefined} />
       {shortcut && onReadingHistory && <div className="neo-reading-history">
         <button type="button" onClick={() => onReadingHistory(shortcut)}>
@@ -157,6 +158,7 @@ export function AttachmentTimeline({
           onClick={() => readingNavigation.current?.latest()}><X size={14} aria-hidden="true" /></button>
       </div>}
       {sourceActions}
+      {linkMenu}
     </div>
   )
 }

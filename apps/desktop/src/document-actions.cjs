@@ -22,7 +22,7 @@ function nativeEditMenu(params, text) {
   return [
     edit('undo', '復原', flags.canUndo), edit('redo', '重做', flags.canRedo),
     { type: 'separator' },
-    ...secret ? [] : [edit('cut', '剪下', flags.canCut), edit('copy', '複製', flags.canCopy)],
+    ...(secret ? [] : [edit('cut', '剪下', flags.canCut), edit('copy', '複製', flags.canCopy)]),
     edit('paste', '貼上', flags.canPaste), edit('delete', '刪除', flags.canDelete),
     { type: 'separator' }, edit('selectAll', '全選', flags.canSelectAll),
   ]

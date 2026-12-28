@@ -3,6 +3,7 @@ import { CornerDownLeft, File, Folder, Keyboard, MessageSquare, Search, X } from
 import { folderLabel, projectHints, projectRows } from './project-rows.mjs'
 import { sessionRows, titleFor, useSessionLists } from './ProjectSessions.jsx'
 import { commandQuery, matchingCommands } from './workbench-commands.mjs'
+import { documentLink } from './document-links.mjs'
 import { ui, uiText } from './ui-language.mjs'
 import './quick-open.css'
 
@@ -69,7 +70,7 @@ function activityText(status) {
 }
 
 export function QuickOpen({
-  mode, commands, navigation, sessions, current, scope, hasFiles, close, openFile, findMessages, sort, leaveSettings,
+  mode, commands, navigation, sessions, current, scope, workspace, hasFiles, close, openFile, findMessages, sort, leaveSettings,
 }) {
   const [tab, setTab] = useState(mode)
   const [conversationLimit, setConversationLimit] = useState(40)
@@ -80,14 +81,21 @@ export function QuickOpen({
   const listId = useId()
   const opener = useRef(null)
   const { section, text } = commandQuery(value, tab)
+  // Explorer's "Copy as path" includes quotes. Keep these out of both
+  // fuzzy matching and the opened target, without changing what was typed.
+  const name = text.replace(/^"(.+)"$/u, '$1')
+  const explicitPath = section === 'files' && /^(?:file:|[A-Za-z]:[\\/]|[\\/])/.test(name)
+  const direct = !composing && hasFiles && section === 'files' ? documentLink(name, workspace) : undefined
+  const exactFile = direct?.path && (explicitPath || direct.location)
   const include = (name) => section === 'all' || section === name
   const projects = projectRows(navigation.state, navigation.tree)
   const hintsById = projectHints(projects)
   const acrossFolders = !composing && (section === 'conversations' || (section === 'all' && !!text))
   const folders = acrossFolders ? projects.flatMap((p) => p.folders) : []
   const { data } = useSessionLists(navigation.bridge, folders, scope, navigation.observedSessions)
-  const files = useFileMatches(navigation.bridge, current, text,
-    !composing && hasFiles && (section === 'files' || (section === 'all' && !!text && !text.startsWith('/'))))
+  const files = useFileMatches(navigation.bridge, current, section === 'files' ? name : text,
+    !composing && hasFiles && !explicitPath && !exactFile &&
+      (section === 'files' || (section === 'all' && !!text && !text.startsWith('/'))))
   const rows = []
   const add = (group, items) => {
     for (let index = 0; index < items.length; index++)
@@ -163,7 +171,13 @@ export function QuickOpen({
       stay: () => change('actions', text) })
     add(ui(section === 'shortcuts' ? '鍵盤快速鍵' : '操作'), shown)
   }
-  if (include('files') && hasFiles) {
+  if (exactFile) {
+    const { path, location } = direct
+    add(ui('開啟檔案'), [{
+      id: 'exact:' + name, Icon: File, label: path.split('/').at(-1), detail: path,
+      run: () => location ? openFile(path, location) : openFile(path),
+    }])
+  } else if (include('files') && hasFiles) {
     const items = files.items.slice(0, section === 'all' ? 5 : undefined).map((item) => {
       const folder = item.kind === 'directory'
       const path = item.path.replace(/\/$/, '')
@@ -303,7 +317,8 @@ export function QuickOpen({
         </div>
         {(loading || files.error || !rows.length || partial || files.partial) && (
           <div className="neo-quick-info" role="status">
-            {files.error || (loading ? '搜尋中…' : partial || files.partial ? '部分結果無法讀取。' : '沒有符合的結果')}
+            {explicitPath && !exactFile && !composing ? ui('請選擇目前工作區內的檔案。') :
+              files.error || (loading ? '搜尋中…' : partial || files.partial ? '部分結果無法讀取。' : '沒有符合的結果')}
           </div>
         )}
         <div className="neo-quick-footer">

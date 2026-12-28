@@ -14,7 +14,7 @@ function workbenchActions({
   page, setPage, setPanel, findMessages, openPage, showTool, launchTool,
   toolTabs, sidebar, view, info, sessions, navigation, sort, editor, progress, teamTrigger,
   activity, create, canCreate, canChooseModel, loadModels, canOpenGoal, openSideChat,
-  canSeeProgress, allowSideSession, offline, readingNavigation, showDiagnostics,
+  canSeeProgress, allowSideSession, offline, readingNavigation, showDiagnostics, chooseDocument,
 }) {
   const enabled = Boolean(view && !offline)
   const commands = []
@@ -87,6 +87,7 @@ function workbenchActions({
     else toolTabs.reveal()
   }), 'panel')
   if (enabled) {
+    if (chooseDocument) add('openDocument', ui('開啟工作區檔案'), FolderOpen, inChat(chooseDocument), 'open file document')
     for (const key of [...launchers, 'outputs', 'jobs', 'context', 'notes', 'instructions', 'skills', 'relations']) {
       const { label, Icon } = panelTools[key]
       add(key === 'files' ? 'picker' : key, label, Icon,
