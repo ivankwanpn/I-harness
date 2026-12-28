@@ -1,0 +1,150 @@
+.neo-pdf-preview {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  color: var(--ih-text);
+  font-size: 12px;
+}
+.neo-pdf-controls,
+.neo-pdf-controls > div {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.neo-pdf-controls {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ih-divider);
+  font-variant-numeric: tabular-nums;
+}
+.neo-pdf-controls .neo-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+.neo-pdf-controls .neo-icon[aria-pressed="true"] {
+  background: var(--ih-selected);
+  color: var(--ih-accent);
+}
+.neo-pdf-controls input {
+  box-sizing: border-box;
+  width: 5ch;
+  min-width: 3ch;
+  padding: 3px 2px;
+  text-align: center;
+  font: inherit;
+  background: var(--ih-field);
+  color: inherit;
+  border: 1px solid var(--ih-divider);
+  border-radius: var(--ih-radius-control);
+}
+.neo-pdf-controls span {
+  flex: none;
+  padding-inline: 2px;
+  white-space: nowrap;
+  color: var(--ih-muted);
+}
+.neo-pdf-controls > div:last-child span {
+  min-width: 3.25em;
+  text-align: center;
+}
+@container neo-preview (max-width: 300px) {
+  .neo-pdf-controls .neo-icon { width: 24px; }
+  .neo-pdf-controls input { width: 4.5ch; }
+}
+.neo-pdf-preview :focus-visible { outline: 2px solid var(--ih-accent); outline-offset: -2px; }
+.neo-pdf-viewport {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 8px;
+  background: var(--ih-field);
+}
+.neo-pdf-viewport canvas:not([hidden]) {
+  display: block;
+  margin-inline: auto;
+  max-width: none;
+  background: white;
+  box-shadow: 0 1px 5px #0003;
+}
+.neo-pdf-preview p { margin: 10px 6px; line-height: 1.6; overflow-wrap: anywhere; }
+.neo-pdf-preview [role="status"] { color: var(--ih-muted); }
+.neo-pdf-preview [role="alert"] { color: var(--ih-danger); }
+.neo-pdf-error { align-self: center; margin-block: auto; text-align: center; }
+
+.neo-pdf-reader {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.neo-pdf-reader .neo-file-find { margin: 4px 8px; }
+.neo-pdf-text-note { padding: 5px 8px; color: var(--ih-muted); }
+.neo-pdf-sheet {
+  position: relative;
+  width: max-content;
+  margin-inline: auto;
+  direction: ltr;
+}
+.neo-pdf-sheet canvas { user-select: none; }
+.neo-pdf-sheet [data-pdf-text] { position: absolute; inset: 0; overflow: hidden; }
+
+/* PDF.js 6 positions unrotated runs as percentages. Rotate their coordinate
+   system onto the page before applying the per-run width and font metrics. */
+.neo-pdf-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  text-size-adjust: none;
+  line-height: 1;
+  text-align: initial;
+  letter-spacing: normal;
+  word-spacing: normal;
+  forced-color-adjust: none;
+  user-select: text;
+}
+.neo-pdf-text[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.neo-pdf-text[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.neo-pdf-text[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.neo-pdf-text :is(span, br) {
+  position: absolute;
+  cursor: text;
+  white-space: pre;
+  user-select: text;
+  color: transparent;
+  transform-origin: 0 0;
+  font-size: calc(var(--font-height) * var(--neo-pdf-scale) * var(--min-font-size, 1));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1)));
+}
+.neo-pdf-text ::selection { background: #167cfa55; color: transparent; }
+.neo-pdf-text br::selection { background: transparent; }
+.neo-pdf-text ::highlight(neo-pdf-match) { background: #ffab0088; color: transparent; }
+.neo-pdf-selection {
+  position: absolute;
+  bottom: 12px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: calc(100% - 28px);
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--ih-divider);
+  border-radius: 8px;
+  background: var(--ih-panel);
+  box-shadow: var(--neo-shadow);
+}
+.neo-pdf-selection .neo-action { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; }

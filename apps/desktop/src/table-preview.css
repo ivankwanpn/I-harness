@@ -1,0 +1,40 @@
+.neo-reading-markdown table.neo-table-preview {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
+  border-spacing: 0;
+  border-collapse: separate;
+  border-inline-start: 1px solid var(--ih-divider);
+  border-top: 1px solid var(--ih-divider);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+.neo-table-preview tr > :is(th, td) {
+  max-width: 38ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+  vertical-align: top;
+  height: 2.2em;
+  border-top: 0;
+  border-inline-start: 0;
+}
+.neo-table-preview tr > th {
+  background: var(--ih-field);
+  font-weight: 600;
+}
+.neo-table-preview[data-sticky=true] th {
+  position: sticky;
+  top: 0;
+}
+.neo-table-preview tbody tr:hover { background: var(--ih-hover); }
+.neo-reading-markdown .neo-table-fallback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--ih-muted);
+}

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { CaseSensitive, Regex, Search, Square } from 'lucide-react'
+import { isMenuKey } from './RowMenu.jsx'
 
 const reasonText = {
   binary: '二進位檔',
@@ -9,7 +10,7 @@ const reasonText = {
   longLines: '過長的行',
 }
 
-export function FileContentSearch({ bridge, sessionId, choose, selected, originalName }) {
+export function FileContentSearch({ bridge, sessionId, choose, selected, originalName, rowMenu }) {
   const [pattern, setPattern] = useState(originalName?.name ?? ''),
     [glob, setGlob] = useState('')
   const [regex, setRegex] = useState(false),
@@ -224,6 +225,11 @@ export function FileContentSearch({ bridge, sessionId, choose, selected, origina
                 }
                 key={hit.path + '\0' + hit.line}
                 title={hit.path + ' · ' + hit.version}
+                aria-haspopup={rowMenu ? 'menu' : undefined}
+                onContextMenu={event => rowMenu?.(event, hit, page.revision, hit)}
+                onKeyDown={event => {
+                  if (rowMenu && isMenuKey(event)) rowMenu(event, hit, page.revision, hit)
+                }}
                 onClick={() => choose(hit.path, page.revision, false, hit)}
               >
                 <strong>

@@ -59,7 +59,7 @@ export function FileFocus({ text, range, version }) {
   </>
 }
 
-export function useFileFind(file) {
+export function useFileFind(file, reading = false, title = uiText('搜尋本檔')) {
   useLanguage()
   const [query, setQuery] = useState(null)
   const [index, setIndex] = useState(0)
@@ -73,7 +73,7 @@ export function useFileFind(file) {
     composing.current = false
     setIndex(0)
     setQuery(null)
-  }, [file?.path, file?.version, file?.revision])
+  }, [file?.path, file?.version, file?.revision, reading])
   useLayoutEffect(() => { if (open) field.current?.focus({ preventScroll: true }) }, [open])
   function find() {
     if (!open) setQuery('')
@@ -91,7 +91,7 @@ export function useFileFind(file) {
     if (count) setIndex(i => ((i < count ? i : 0) + delta + count) % count)
   }
   function keyDown(event) {
-    if (!file || event.defaultPrevented || composing.current || event.nativeEvent.isComposing ||
+    if (!file || event.defaultPrevented || composing.current || event.nativeEvent?.isComposing || event.isComposing ||
         event.keyCode === 229 || event.altKey || event.target.closest('[role="dialog"]')) return
     if (event.ctrlKey || event.metaKey) {
       if (event.key.toLowerCase() !== 'f' || event.shiftKey) return
@@ -103,7 +103,6 @@ export function useFileFind(file) {
     event.preventDefault()
     event.stopPropagation()
   }
-  const title = uiText('搜尋本檔')
   return {
     keyDown,
     querying: !!query,
