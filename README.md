@@ -4,7 +4,7 @@
 
 > **Windows x64 正式版 v0.2.1**　[更新內容與下載](docs/releases/v0.2.1.md)。Windows 執行檔未簽章，安裝前請核對 SHA-256。
 
-> [試用 v0.2.2-neo-rc.2 候選版](docs/releases/v0.2.2-neo-rc.2.md)　執行中可修改 Goal，在同一回合接收隊友報告，工具逾時後可接續工作。
+> [試用 v0.2.2-neo-rc.3 候選版](docs/releases/v0.2.2-neo-rc.3.md)　按 Ctrl+K 快速切換對話，從回答直接打開文件與網頁，並在工作過程查看 PTC 實際使用的工具。
 
 I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理查找程式碼、解釋行為或修改檔案，並在右側查看原文和工具結果。
 
