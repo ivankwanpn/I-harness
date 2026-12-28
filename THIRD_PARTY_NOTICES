@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-I-Harness v0.2.2-neo-rc.2.local.1 | Windows x64 installer and portable edition
+I-Harness v0.2.2-neo-rc.2.local.2 | Windows x64 installer and portable edition
 
 Paths below start at the directory containing `I-Harness.exe`.
 The application license is in `resources/app/LICENSE`. This notice is in
@@ -76,6 +76,11 @@ Project. See https://nsis.sourceforge.io/License.
 - `resources/app/licenses/renderer-packages/index.json` identifies bundled
   renderer dependencies including React, TanStack Virtual, Lucide, xterm.js,
   @xterm/addon-search and the Markdown packages.
+- Document preview uses Mozilla PDF.js (`pdfjs-dist` 6.5.438, Apache-2.0).
+  The reader, worker and decoder fallback modules are unmodified distribution
+  files. The build packages the selected CMaps, standard fonts and decoder
+  data in a local resource module. The PDF.js entry in the renderer index
+  lists the licenses for the library and these bundled resources.
 - `resources/app/licenses/worker-packages/index.json` identifies bundled
   worker and CLI dependencies including AWS SDK for JavaScript, Smithy,
   xterm.js, parse5, re2js and tar.

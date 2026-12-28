@@ -10,7 +10,7 @@ import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
 const publishedVersion = '0.2.2-neo-rc.2'
-const releaseVersion = publishedVersion + '.local.1'
+const releaseVersion = publishedVersion + '.local.2'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -52,6 +52,14 @@ function syntheticCandidate() {
 it('uses the candidate desktop version and preserves stable and prerelease parsing', async () => {
   const desktop = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   expect(desktop.version).toBe(releaseVersion)
+  const notices = await readFile(new URL('../../../THIRD_PARTY_NOTICES', import.meta.url), 'utf8')
+  expect(notices).toContain('I-Harness v' + releaseVersion + ' | Windows x64')
+  expect(notices).toContain('`pdfjs-dist` ' + desktop.dependencies['pdfjs-dist'])
+  expect(parseReleaseVersion(publishedVersion + '.local.1')).toEqual({
+    version: publishedVersion + '.local.1',
+    core: '0.2.2',
+    quad: '0.2.2.0',
+  })
   expect(parseReleaseVersion(desktop.version)).toEqual({
     version: releaseVersion,
     core: '0.2.2',
