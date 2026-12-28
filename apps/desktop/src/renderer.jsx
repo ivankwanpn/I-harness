@@ -363,6 +363,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
     },
     [toolTabs, id],
   )
+  // The same tab store can survive a parent refresh. Treat the layout at
+  // each conversation mount as restored, including a reread of the same ID.
+  const initialLayout = useMemo(() => toolTabs.snapshot(), [toolTabs, view?.sessionId])
   const toolLayout = useSyncExternalStore(toolTabs.subscribe, toolTabs.snapshot)
   const [fullReader, setFullReader] = useState(null)
   const reader = !embedded && toolLayout.visible && /^(file|picker|browser):|^files$/.test(toolLayout.current)
@@ -718,6 +721,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const recoveryKey = !embedded && info && id ? JSON.stringify([info.sessionScope, id]) : null
   const [missingAttachments, setMissingAttachments] = useState(false)
   const hasLocalContent = Boolean(attachments.length || recording || draft.references?.length)
+  // Hand focus from a selected side tab to its editor as the draft mounts.
+  // A click in the main conversation during the open takes precedence.
+  useLayoutEffect(() => {
+    if (!embedded || !view) return
+    const field = editor.current
+    const tab = field?.closest('[role=tabpanel]')?.getAttribute('aria-labelledby')
+    if (tab && document.activeElement?.id === tab) field.focus({ preventScroll: true })
+  }, [embedded, view?.sessionId])
   useLayoutEffect(() => {
     if (view && view.sessionId === id && (!embedded || view.birth))
       tree.drafts.put(info?.sessionScope, id, view.birth, {
@@ -974,9 +985,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
           draftRef.current = initial
           setDraft(initial)
         }
-        if (embedded) requestAnimationFrame(() => {
-          if (scope.current === current) editor.current?.focus({ preventScroll: true })
-        })
         tree.questions.sync(info.sessionScope, id, first.question ?? null)
         ready = true
         buffer = []
@@ -2818,6 +2826,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
             )}
             {view && toolLayout.visible && (
               <ToolSidebar
+                restoring={toolLayout === initialLayout}
                 commands={commands}
                 fileActions={documents.fileActions}
                 openLink={documents.openLink}

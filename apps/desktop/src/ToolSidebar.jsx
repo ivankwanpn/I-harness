@@ -618,6 +618,7 @@ function JobReceipt({ bridge, view, jobId, showReceipt, choose }) {
 
 export function ToolSidebar({
   commands = [],
+  restoring,
   chats,
   renderSide,
   refreshModels,
@@ -751,7 +752,11 @@ export function ToolSidebar({
     for (const child of rail.children) observer.observe(child)
     return () => observer.disconnect()
   }, [tabs, current])
-  useLayoutEffect(focusCurrent, [current])
+  useLayoutEffect(() => {
+    // Returning to a conversation restores its side draft passively. An
+    // explicit tab change still moves keyboard focus to the selected tab.
+    if (!restoring || !current.startsWith('aside:')) focusCurrent()
+  }, [current])
   async function closeTab(key) {
     let page
     try {

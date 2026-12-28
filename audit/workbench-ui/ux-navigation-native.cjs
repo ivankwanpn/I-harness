@@ -299,8 +299,27 @@ async function exercise(win) {
   const child = '.neo-linked-chat textarea.composer-input'
   const sideDraft = '只保留在側邊的草稿'
   await wait('side quote', () => document.querySelectorAll('.neo-linked-chat .neo-reference-open').length === 2)
+  await wait('explicit side chat takes focus', s => document.querySelector(s) === document.activeElement, child)
   await change(child, sideDraft)
   await capture('side', '.neo-linked-chat')
+  const refresh = '.desktop-titlebar button[aria-label="重新讀取對話"]'
+  await ui((s, action) => {
+    window.previousSideEditor = document.querySelector(s)
+    const button = document.querySelector(action)
+    button.focus()
+    button.click()
+  }, child, refresh)
+  await wait('same chat reload restores the side draft', (s, text) => {
+    const now = document.querySelector(s)
+    return now && now !== window.previousSideEditor && now.value === text &&
+      document.querySelectorAll('.neo-linked-chat .neo-reference-open').length === 2
+  }, child, sideDraft)
+  await frame()
+  assert.equal(await ui(s => {
+    delete window.previousSideEditor
+    return document.activeElement === document.querySelector(s)
+  }, refresh), true, 'reloading a restored side tab stole focus from the title bar')
+  assert.equal(await contents(), draft)
   await click('.neo-create-thread')
   await wait('second chat', () => {
     const id = document.querySelector('.neo-nav-sessions [aria-current=page]')?.dataset.sessionId
@@ -314,7 +333,17 @@ async function exercise(win) {
   await wait('restored unsent side chat', (s, text) => document.querySelector(s)?.value === text &&
     document.querySelectorAll('.neo-linked-chat .neo-reference-open').length === 2, child, sideDraft)
   assert.equal(await contents(), draft)
-  await ui(s => document.querySelector(s).focus(), main)
+  // A restored tab must not take the editor focus back on a later frame.
+  await ui(s => {
+    const input = document.querySelector(s)
+    input.focus()
+    input.setSelectionRange(2, 6)
+  }, main)
+  await frame()
+  assert.deepEqual(await ui(s => {
+    const input = document.querySelector(s)
+    return [document.activeElement === input, input.selectionStart, input.selectionEnd]
+  }, main), [true, 2, 6])
   await key('BracketLeft', true)
   await wait('history back', () => {
     const id = document.querySelector('.neo-nav-sessions [aria-current=page]')?.dataset.sessionId
@@ -325,6 +354,8 @@ async function exercise(win) {
   await key('BracketRight', true)
   await hasReply()
   await wait('history forward retained side draft', (s, text) => document.querySelector(s)?.value === text, child, sideDraft)
+  await frame()
+  assert.equal(await ui(() => Boolean(document.activeElement?.closest('.neo-linked-chat, .neo-side-tabs'))), false)
   assert.equal(await contents(), draft)
   await click('.neo-tool-sidebar [aria-label="收合右側欄"]')
   await ui(s => document.querySelector(s).focus(), main)
@@ -420,7 +451,8 @@ async function exercise(win) {
     }), draft)
   assert.equal(packets.length, 1, 'Reading results must not cause additional model requests')
   return { mode, phase, captures, keyboard, matchCount: 4, anchoredNavigation: true, composerRestored: true,
-    reference: 'README.md:2', sideDraftRestored: true, sourceDraftKept: true, quoteWithoutSend: true,
+    reference: 'README.md:2', sideDraftRestored: true, sideFocusOnOpen: true, mainFocusRestored: true,
+    passiveSideRestore: true, reloadFocusRetained: true, sourceDraftKept: true, quoteWithoutSend: true,
     leaveGuard: true, visitHistory: true, fileLocation: true, fileFind: true,
     modelRequests: packets.length, passiveRequests: packets.length - 1 }
 }
