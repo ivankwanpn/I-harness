@@ -72,16 +72,7 @@ type Request = { path: string } & (
   | { content: string }
   | { version: string; oldText: string; newText: string; reviewedFile?: ReviewedFile }
 )
-function request(create: boolean, args: Readonly<Record<string, unknown>>): Request {
-  const fields = create ? ['path', 'content'] : ['path', 'version', 'oldText', 'newText']
-  if (
-    !args ||
-    Object.keys(args).length !== fields.length ||
-    !fields.every((field) => Object.hasOwn(args, field)) ||
-    typeof args.path !== 'string'
-  )
-    throw invalid()
-  const name = args.path
+export function checkPhysicalName(name: string) {
   if (
     name.length > 4096 ||
     /[\\:<>"|?*\x00-\x1f\x7f\ud800-\udfff]/u.test(name) ||
@@ -93,6 +84,19 @@ function request(create: boolean, args: Readonly<Record<string, unknown>>): Requ
       )
   )
     throw denied()
+}
+
+function request(create: boolean, args: Readonly<Record<string, unknown>>): Request {
+  const fields = create ? ['path', 'content'] : ['path', 'version', 'oldText', 'newText']
+  if (
+    !args ||
+    Object.keys(args).length !== fields.length ||
+    !fields.every((field) => Object.hasOwn(args, field)) ||
+    typeof args.path !== 'string'
+  )
+    throw invalid()
+  const name = args.path
+  checkPhysicalName(name)
   if (create) return { path: name, content: text(args.content) }
   if (typeof args.version !== 'string' || !/^[a-f0-9]{64}$/.test(args.version)) throw invalid()
   const oldText = text(args.oldText),
@@ -275,7 +279,18 @@ function location(
       }
     }
   }
-  return { root, file, verify, ensureParents, cleanupParents, recheckParents, authorize: authorizeWrite && authorize }
+  return { root, file, verify, physical, ensureParents, cleanupParents, recheckParents, authorize: authorizeWrite && authorize }
+}
+
+/** Verify the existing parent chain and the folder itself without enumerating or creating entries. */
+export async function existingFolder(root: string, original: WorkspaceIdentity, relative: string, signal: AbortSignal) {
+  const target = location(root, original, relative)
+  await target.verify(false, signal)
+  const before = await target.physical(target.file)
+  await target.verify(false, signal)
+  const current = await target.physical(target.file, before)
+  signal.throwIfAborted()
+  return { path: target.file, version: version(current) }
 }
 
 async function singleFile(file: string, dev: bigint) {

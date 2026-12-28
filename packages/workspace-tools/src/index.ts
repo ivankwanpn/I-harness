@@ -5,7 +5,7 @@ import type { SessionTool, ToolContext } from '@ih-neo/contracts'
 import { runWithToolRetry } from '@ih-neo/tool-retry'
 import { workingFileNames } from './file-search.ts'
 import {
-  changeWorkspaceFile, excludedPath, identity, nativeCode, version,
+  changeWorkspaceFile, checkPhysicalName, excludedPath, existingFolder, identity, nativeCode, version,
   type WorkspaceIdentity, type WorkspaceWritePhase,
 } from './workspace-file.ts'
 import type { ContentSink } from './content-search.ts'
@@ -43,6 +43,17 @@ function inside(root: string, candidate: string): boolean {
   )
 }
 
+async function readInto(handle: FileHandle, offset: number, bytes: Uint8Array, signal: AbortSignal) {
+  let used = 0
+  while (used < bytes.length) {
+    signal.throwIfAborted()
+    const part = await handle.read(bytes, used, Math.min(MAX_PAGE, bytes.length - used), offset + used)
+    if (!part.bytesRead) throw changed()
+    used += part.bytesRead
+  }
+  return used
+}
+
 async function readPage(
   handle: FileHandle,
   offset: number,
@@ -51,13 +62,7 @@ async function readPage(
   signal: AbortSignal,
 ) {
   const bytes = Buffer.alloc(length)
-  let used = 0
-  while (used < length) {
-    signal.throwIfAborted()
-    const part = await handle.read(bytes, used, length - used, offset + used)
-    if (!part.bytesRead) throw changed()
-    used += part.bytesRead
-  }
+  await readInto(handle, offset, bytes, signal)
   // Each call owns its decoder; an incomplete UTF-8 character is read in full on the next page.
   let text: string
   try {
@@ -71,6 +76,41 @@ async function readPage(
   return text
 }
 
+const previewHeaders = new Map([
+  ['.png', /^\x89PNG\r\n\x1a\n/],
+  ['.jpg', /^\xff\xd8\xff/],
+  ['.jpeg', /^\xff\xd8\xff/],
+  ['.gif', /^GIF8[79]a/],
+  ['.webp', /^RIFF[\s\S]{4}WEBP/],
+  ['.pdf', /^%PDF-(?:1\.[0-7]|2\.0)(?:[\r\n]|$)/],
+])
+
+/** Shared by host-only workspace and Git readers. The caller owns file
+ * identity and authorization. The viewer still validates the complete format. */
+export async function readPreviewBytes(
+  file: string,
+  totalBytes: number,
+  signal: AbortSignal,
+  fill: (target: Uint8Array) => Promise<number>,
+): Promise<Uint8Array> {
+  signal.throwIfAborted()
+  const extension = path.extname(file).toLowerCase()
+  const signature = previewHeaders.get(extension)
+  if (!signature) throw new ReadRefusal('UNSUPPORTED_PREVIEW_FORMAT', 'Choose a PNG, JPEG, GIF, WebP or PDF file.')
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 0) throw changed()
+  const limit = extension === '.pdf' ? 20 : 10
+  if (totalBytes > limit * 1024 * 1024)
+    throw new ReadRefusal('FILE_TOO_LARGE', `Preview supports files up to ${limit} MiB for this format.`)
+  const content = new Uint8Array(totalBytes)
+  const count = await fill(content)
+  signal.throwIfAborted()
+  if (count !== totalBytes) throw changed()
+  const header = Buffer.from(content.buffer, 0, Math.min(totalBytes, 12)).toString('latin1')
+  if (!signature.test(header))
+    throw new ReadRefusal('INVALID_PREVIEW_FORMAT', 'The file header does not match its preview format.')
+  return content
+}
+
 async function workspaceAccess(workspace: string, original?: WorkspaceIdentity) {
   const root = await realpath(workspace),
     rootStat = await stat(root, { bigint: true })
@@ -82,7 +122,7 @@ async function workspaceAccess(workspace: string, original?: WorkspaceIdentity) 
     expected: string | undefined,
     physical: boolean,
     signal: AbortSignal,
-    visit: (handle: FileHandle, total: number, version: string, openAttempts: number) => Promise<T>,
+    visit: (handle: FileHandle, total: number, version: string, openAttempts: number, target: string) => Promise<T>,
   ) {
     if (path.isAbsolute(requested) || path.win32.isAbsolute(requested) || /^[a-z]:/i.test(requested))
       throw denied()
@@ -174,7 +214,7 @@ async function workspaceAccess(workspace: string, original?: WorkspaceIdentity) 
         signal.throwIfAborted()
       }
       await verify()
-      const result = await visit(handle, total, token, opened.attempts)
+      const result = await visit(handle, total, token, opened.attempts, target)
       await verify()
       return result
     } catch (cause) {
@@ -236,6 +276,56 @@ export async function workspaceFileReader(
       }
     })
   }
+}
+
+/** Bounded binary previews for the operator. Never mounted as a session tool. */
+export async function workspaceFileByteReader(workspace: string, original?: WorkspaceIdentity) {
+  const withFile = await workspaceAccess(workspace, original)
+  return async function read(args: Readonly<Record<string, unknown>>, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const { path: requested, version: expected } = args ?? {}
+    if (
+      typeof requested !== 'string' || !requested || requested.includes('\0') ||
+      Object.keys(args).some(k => k !== 'path' && k !== 'version') ||
+      (expected !== undefined && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)))
+    ) throw new ReadRefusal('INVALID_READ_ARGUMENTS', 'Expected a path and optional workspace file version.')
+    return withFile(requested, expected, false, signal, async (handle, totalBytes, version) => ({
+      path: requested,
+      version,
+      totalBytes,
+      content: await readPreviewBytes(requested, totalBytes, signal, target => readInto(handle, 0, target, signal)),
+    }))
+  }
+}
+
+/** Resolve an existing physical item for a host gesture without reading its contents. */
+export async function workspaceItem(
+  workspace: string,
+  original: WorkspaceIdentity,
+  args: Readonly<Record<string, unknown>>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  const { path: requested, kind, version: expected } = args ?? {}
+  if (
+    typeof requested !== 'string' || !requested || (kind !== 'file' && kind !== 'folder') ||
+    Object.keys(args).some(k => !['path', 'kind', 'version'].includes(k)) ||
+    (expected !== undefined && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)))
+  ) throw new ReadRefusal('INVALID_READ_ARGUMENTS', 'Expected a workspace file or folder and an optional version.')
+  const relative = kind === 'folder' ? requested.replace(/\/$/, '') : requested
+  checkPhysicalName(relative)
+  const root = await realpath(workspace)
+  if (kind === 'folder') {
+    const item = await existingFolder(root, original, relative, signal)
+    if (expected !== undefined && expected !== item.version) throw changed()
+    return { ...item, kind: 'folder' as const }
+  }
+  const withFile = await workspaceAccess(root, original)
+  return withFile(relative, expected, true, signal, async (handle, _total, version, _attempts, target) => {
+    const current = await handle.stat({ bigint: true })
+    if (current.nlink !== 1n || current.dev !== original.dev) throw denied()
+    return { path: target, kind: 'file' as const, version }
+  })
 }
 
 export async function workspaceSearchSource(

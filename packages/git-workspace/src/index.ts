@@ -6,6 +6,7 @@ import { access, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import path from 'node:path'
 import type { SessionTool, ToolContext, ToolOutput } from '@ih-neo/contracts'
+import { readPreviewBytes } from '@ih-neo/workspace-tools'
 import {
   MAX_FILE,
   oid,
@@ -926,15 +927,39 @@ function gitFileContents(command: Awaited<ReturnType<typeof repository>>['comman
     if (data.includes(0)) throw new Refusal('NOT_A_TEXT_FILE', 'Select a UTF-8 source file.')
     return data
   }
-  async function readFilePage(revision: string, args: Args, signal: AbortSignal, sourceLimit?: number) {
-    keys(args, ['path', 'offset', 'maxBytes', 'version', 'revision', 'inline'])
-    if (args.inline !== undefined && typeof args.inline !== 'boolean') return invalid()
+  async function selectedFile(revision: string, args: Args, signal: AbortSignal) {
     const file = gitPath(args.path)
     if (args.revision !== undefined && args.revision !== revision) return stale()
     const e = await entry(revision, file, signal)
     if (!e) throw new Refusal('FILE_NOT_FOUND', 'File not found in this proposal.')
     if (!regular(e)) throw new Refusal('NOT_A_FILE', 'Select a regular Git file.')
     if (args.version !== undefined && args.version !== e.id) return stale()
+    return { file, e }
+  }
+  async function readFileBytes(revision: string, args: Args, signal: AbortSignal) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return invalid()
+    keys(args, ['path', 'version', 'revision'])
+    const { file, e } = await selectedFile(revision, args, signal)
+    const totalBytes = Number(line(await command(['cat-file', '-s', e.id], { signal })))
+    const content = await readPreviewBytes(file, totalBytes, signal, async target => {
+      let offset = 0
+      await readBlobBatch(command, [{ name: file, id: e.id, size: totalBytes }], signal, {
+        done: () => false,
+        begin() {},
+        data(chunk) {
+          target.set(chunk, offset)
+          offset += chunk.length
+        },
+        end() {},
+      })
+      return offset
+    })
+    return { path: file, revision, version: e.id, totalBytes, content }
+  }
+  async function readFilePage(revision: string, args: Args, signal: AbortSignal, sourceLimit?: number) {
+    keys(args, ['path', 'offset', 'maxBytes', 'version', 'revision', 'inline'])
+    if (args.inline !== undefined && typeof args.inline !== 'boolean') return invalid()
+    const { file, e } = await selectedFile(revision, args, signal)
     const { offset = 0, maxBytes = 16384 } = args
     if (
       typeof offset !== 'number' ||
@@ -987,7 +1012,14 @@ function gitFileContents(command: Awaited<ReturnType<typeof repository>>['comman
       ...(next < total && { nextOffset: next }),
     }
   }
-  return { entry, blob, readFilePage }
+  return { entry, blob, readFilePage, readFileBytes }
+}
+
+/** Host preview of a regular blob at the initial proposal base, before a session exists. */
+export async function initialProposalFileBytes(workspace: string, args: Args, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const repo = await repository(workspace)
+  return gitFileContents(repo.command).readFileBytes(await baseCommit(repo, signal), args, signal)
 }
 
 export async function initialProposalFilePage(workspace: string, args: Args, signal: AbortSignal) {
@@ -1091,6 +1123,16 @@ export async function openGitProposal(workspace: string, raw: ProposalBinding) {
   async function readRecordedFilePage(args: Args, signal: AbortSignal) {
     if (!oid(args.revision) || !oid(args.version)) return invalid()
     return files.readFilePage(await observedRevision(args.revision, signal), args, signal)
+  }
+  async function readFileBytes(args: Args, signal: AbortSignal) {
+    signal.throwIfAborted()
+    // Only a recorded commit and its matching blob can select historical
+    // bytes. Without a complete pair the requested revision must be current.
+    if (args?.revision !== undefined && args.version !== undefined) {
+      if (!oid(args.revision) || !oid(args.version)) return invalid()
+      return files.readFileBytes(await observedRevision(args.revision, signal), args, signal)
+    }
+    return files.readFileBytes((await head(signal)).revision, args, signal)
   }
   async function fileSnapshot(signal: AbortSignal, expected?: string) {
     const revision = await observedRevision(expected, signal)
@@ -1400,6 +1442,7 @@ export async function openGitProposal(workspace: string, raw: ProposalBinding) {
     status,
     capture,
     readFilePage,
+    readFileBytes,
     fileSnapshot,
     readRecordedFilePage,
     observePatch: patches.observe,

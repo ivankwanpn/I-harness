@@ -1,5 +1,13 @@
 # @ih-neo/git-workspace
 
+## 操作者圖片與 PDF 預覽
+
+建立會話前，`await initialProposalFileBytes(workspace, { path }, signal)` 讀取初始 Git 基準。提案建立後，`await proposal.readFileBytes({ path, revision?, version? }, signal)` 只讀取提案樹的普通 blob。回傳 `{ path, revision, version, totalBytes, content }`，其中 `version` 是目標 blob ID，`content` 是獨立的 `Uint8Array`。
+
+未同時提供兩個版本欄位時，請求必須與目前提案相符。歷史檔案須同時提供該次提交的 `revision` 和該檔的 `version`。主機核對提交位於提案基準和目前版本之間，再核對路徑、物件 ID、大小與讀回的 blob。提案沒有這個檔案時不會改讀工作目錄。
+
+PNG、JPEG、GIF、WebP 上限 10 MiB，PDF 上限 20 MiB。檢查副檔名、大小和檔頭後，顯示端仍須驗證完整格式。此入口不加入模型工具。
+
 ## 可導覽的變更清單
 
 `await readDirectoryStatus(workspace, assertWorkspace, signal)` 給桌面檢閱使用。一次讀取以 NUL 分隔的 Git 狀態，包含未追蹤檔案。回傳的 `text` 用來顯示，`entries` 依相同順序包含 `display` 及可安全使用的 `path`。改名記錄只以新路徑作為跳轉目標。不支援的名稱只能顯示。不要把格式化過的狀態文字轉回檔案路徑。模型的 `read_git_changes` 維持原來的文字上限。

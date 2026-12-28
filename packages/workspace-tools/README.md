@@ -12,6 +12,14 @@ console.log(page.content)
 
 下一頁可帶回 `nextOffset` 與 `version` 核對同一份來源。搜尋使用套件宣告的 RE2JS。
 
+## 操作者預覽與檔案位置
+
+`await workspaceFileByteReader(workspace, original)` 回傳限定格式的唯讀函式。呼叫 `await read({ path, version? }, signal)` 取得 `{ path, version, totalBytes, content }`，其中 `content` 是整份檔案的獨立 `Uint8Array`。工作區身分、排除目錄與版本沿用文字讀取器。只接受 PNG、JPEG、GIF、WebP（每檔至多 10 MiB）或 PDF（至多 20 MiB）。副檔名不分大小寫。
+
+主機讀取器和 Git 提案共用 `readPreviewBytes(path, totalBytes, signal, fill)`。呼叫端先核對檔案身分。此函式檢查副檔名和大小，再將已配置的陣列交給 `fill` 填入。該回呼須回傳實際寫入的位元組數。長度和檔頭符合才交付內容。格式不支援、檔頭不符、過大分別回報 `UNSUPPORTED_PREVIEW_FORMAT`、`INVALID_PREVIEW_FORMAT`、`FILE_TOO_LARGE`。顯示端仍須完整解碼和驗證格式。
+
+`await workspaceItem(workspace, original, { path, kind, version? }, signal)` 核對既有實體位置，回傳 `{ path, kind, version }`。輸入為工作區相對路徑，回傳絕對路徑。`kind` 為 `file` 或 `folder`，資料夾可帶一個結尾斜線。只查中繼資料，拒絕連結、多重硬連結檔案、非一般項目、私有目錄與過期版本。主機須於使用者明確操作時重新核對，並自行決定允許的系統動作。這些函式不會開啟應用程式，也不加入模型工具。
+
 若工作區涵蓋主機私有目錄，主機可在 `WorkspaceIdentity` 的 `dev`、`ino` 以外傳入 `excludedRoots`，列出要排除的絕對路徑及其實體路徑。檔名搜尋不會進入這些目錄，檔案讀取及全文搜尋也會核對連結解析後的位置。為避免多重硬連結指向私有資料，有排除規則的工作區只列出和讀取單一連結的檔案。建立、編輯及單檔復原沿用同一組排除規則。
 
 ## 工作區文字寫入

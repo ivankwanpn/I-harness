@@ -180,6 +180,7 @@ import {
 import {
   newProposalBinding,
   initialProposalFileNames,
+  initialProposalFileBytes,
   initialProposalFilePage,
   stagedWorkspaceDiff,
   gitChangesTool,
@@ -194,7 +195,9 @@ import { effectiveInstructions, ihTextModel } from '@ih-neo/ih-text-model'
 import { foregroundPrompt, promptVersion } from './prompts.mjs'
 import {
   workspaceEditTools,
+  workspaceFileByteReader,
   workspaceFileReader,
+  workspaceItem as resolveWorkspaceItem,
   workspaceReadTool,
   workingFileNames,
   indexFileNames,
@@ -3404,6 +3407,31 @@ export async function localWorkspace(directory, options = {}) {
     async fileViewSourceKind(sessionId, propose, observed) {
       const { binding, initial } = await fileSource(sessionId, propose, observed)
       return binding || initial ? 'proposal' : 'workspace'
+    },
+    /** Resolve only an operator-selected physical workspace item.
+     * @param {{ path: string, kind: 'file'|'folder', version?: string }} args */
+    async workspaceItem(sessionId, propose, observed, args, signal) {
+      signal.throwIfAborted()
+      const { binding, initial } = await fileSource(sessionId, propose, observed)
+      if (binding || initial)
+        throw localFailure('WORKSPACE_PATH_DENIED', 'Git 提案不提供工作區實體路徑。')
+      return resolveWorkspaceItem(workspace, info, args, signal)
+    },
+    /** Operator-only image and PDF reads share the text viewer's exact
+     * session binding. A missing proposal file never selects a disk file.
+     * @param {{ path: string, version?: string, revision?: string }} args
+     * @returns {Promise<{ source: 'workspace'|'proposal', path: string, version: string, revision?: string, totalBytes: number, content: Uint8Array }>} */
+    async previewFileBytes(sessionId, propose, observed, args, signal) {
+      signal.throwIfAborted()
+      const { binding, initial } = await fileSource(sessionId, propose, observed)
+      signal.throwIfAborted()
+      if (initial) return { source: 'proposal', ...(await initialProposalFileBytes(workspace, args, signal)) }
+      if (binding) {
+        const proposal = await openGitProposal(workspace, binding)
+        return { source: 'proposal', ...(await proposal.readFileBytes(args, signal)) }
+      }
+      const read = await workspaceFileByteReader(workspace, info)
+      return { source: 'workspace', ...(await read(args, signal)) }
     },
     async previewFile(sessionId, propose, observed, args, signal) {
       signal.throwIfAborted()

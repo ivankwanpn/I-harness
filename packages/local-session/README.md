@@ -104,6 +104,14 @@ await withResource(await openLocalSettings({ home }), async ({ prices }) => {
 
 `localWorkspace(directory, { managedCommands: true })` 是另一個明確的主機開關，預設關閉。開啟後 `ws.workspaceCommandTools()` 回傳凍結快照，內含獨立的 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`）。命令不是 `workspaceChatTools()` 的寫入工具，主機必須只對實際獲授權的輸入提供；命令以 canonical workspace 為 cwd、使用 scrubbed environment、有限 tail 輸出及狀態目錄下的 private spill（原始輸出最多保留7日、32次執行，之後在下次執行前清理），逾時／取消會嘗試終止程序樹，未能確認時回報不確定。這不是 OS sandbox，核准只涵蓋該次呼叫。
 
+## 桌面唯讀檔案預覽與位置
+
+`ws.previewFileBytes(sessionId, propose, observed, { path, version?, revision? }, signal)` 沿用 `previewFile` 的工作區和會話來源選擇。主機提供已核對的 `observed` 會話標頭，或傳入 `undefined` 由工作區查詢。回傳 `{ source, path, version, totalBytes, content }`，Git 提案另帶 `revision`。內容為 `Uint8Array`，來源為 `workspace` 或 `proposal`。歷史提案必須同時核實提交與該路徑的 blob ID，任何失敗都不會改讀實體檔案。
+
+支援 PNG、JPEG、GIF、WebP（每檔至多 10 MiB）及 PDF（至多 20 MiB）。讀取端按副檔名、大小和檔頭檢查。主機負責完整解碼與顯示。預覽不建立訊息附件，也不更動模型工具。
+
+`ws.workspaceItem(sessionId, propose, observed, { path, kind, version? }, signal)` 只接受實體工作區的普通檔案或資料夾。路徑為相對路徑，`kind` 是 `file` 或 `folder`，資料夾可帶尾斜線。成功時回傳絕對實體 `path`、`kind` 和 `version`。此操作不讀取內容，也不會呼叫系統應用程式。主機在使用者明確選取動作時須核對當前會話與項目，並決定允許的開啟類型。
+
 ## 工具產生的圖片
 
 主機可在執行中的會話裡以 `await ws.publishToolImages(sessionId, payloads, signal)`（或匯出的 `publishToolImages(ws, sessionId, payloads, signal)`）保存可信工具產生的截圖或其他圖片。`payloads` 每項為 `{ mediaType, dataBase64, name? }` 或 `{ mediaType, bytes, name? }`（`bytes` 為 `Buffer`／`Uint8Array`）；驗證沿用使用者附件的 PNG／JPEG／WebP／GIF 解碼器、數量、大小、尺寸與名稱限制。它只接受目前持有原會話 writer 的 `execute` 執行期間，將位元組以 SHA-256 內容定址寫入該會話的 `.images` 目錄，回傳不可變的 `InputImage[]` 供工具的 `ToolOutput.images` 使用。模型無法指定檔案路徑；無效位元組、嵌入路徑或非使用中的會話分別以 `INVALID_IMAGE_ATTACHMENT`／`IMAGE_WRITER_REQUIRED` 拒絕。已提交工具結果的圖片會隨日誌重播，在模型步驟由同一圖片存放區載入；重開時的 `reconcile` 保留 `input/admitted` 與 `tool/result` 引用的檔案並清除未被引用的暫存圖片。分支歷史與唯讀搬移保留工具圖片的參照，不把模型輸入當成任意檔案存取。

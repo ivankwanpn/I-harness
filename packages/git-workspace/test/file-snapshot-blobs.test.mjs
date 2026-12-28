@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { newProposalBinding, openGitProposal } from '@ih-neo/git-workspace'
+import { initialProposalFileBytes, newProposalBinding, openGitProposal } from '@ih-neo/git-workspace'
 
 vi.mock('node:child_process', async (importOriginal) => {
   const real = await importOriginal()
@@ -54,6 +54,56 @@ async function repository(format = 'sha1') {
 
 const commands = () => vi.mocked(spawn).mock.calls.map(([, args]) => args)
 const blobsSignal = new AbortController().signal
+
+it.each(['sha1', 'sha256'])('previews only the selected regular blob and its verified proposal history (%s)', async format => {
+  const f = await repository(format)
+  const name = '報告 1.pdf', signal = blobsSignal
+  const original = Buffer.from('%PDF-1.4\nfirst\0binary\n%%EOF', 'latin1')
+  const latest = Buffer.from('%PDF-2.0\nnext\0bytes\n%%EOF', 'latin1')
+  const before = f.blob(original), after = f.blob(latest)
+  f.index([[name, before], ['wrong.png', before], ['alias.pdf', f.blob(name), '120000']])
+  const { base, binding, proposal } = await f.open()
+  const initial = await initialProposalFileBytes(f.root, { path: name }, signal)
+  expect(initial).toEqual({ path: name, version: before, revision: base, totalBytes: original.length,
+    content: new Uint8Array(original) })
+  f.index([[name, after]])
+  const tip = f.commit('Proposal', base)
+  const unrelated = f.commit('Outside the proposal')
+  f.git('update-ref', binding.ref.replace('/proposals/', '/bases/'), base)
+  f.git('update-ref', binding.ref, tip)
+  await writeFile(path.join(f.root, name), 'different checkout')
+  const read = extra => proposal.readFileBytes({ path: name, ...extra }, signal)
+  expect(await read()).toEqual({ path: name, version: after, revision: tip, totalBytes: latest.length,
+    content: new Uint8Array(latest) })
+  expect(await read({ revision: base, version: before })).toEqual(initial)
+  for (const args of [{ revision: base }, { version: before }, { revision: base, version: after }])
+    await expect(read(args)).rejects.toMatchObject({ code: 'STALE_PROPOSAL' })
+  await expect(read({ revision: unrelated, version: after })).rejects.toMatchObject({ code: 'SOURCE_REVISION_UNAVAILABLE' })
+  await expect(read({ path: 'alias.pdf' })).rejects.toMatchObject({ code: 'NOT_A_FILE' })
+  await expect(read({ path: 'wrong.png' })).rejects.toMatchObject({ code: 'INVALID_PREVIEW_FORMAT' })
+  await expect(read({ path: '../other.pdf' })).rejects.toMatchObject({ code: 'INVALID_GIT_ARGUMENTS' })
+  await expect(read({ offset: 0 })).rejects.toMatchObject({ code: 'INVALID_GIT_ARGUMENTS' })
+  await expect(proposal.readFilePage({ path: name }, signal)).rejects.toMatchObject({ code: 'NOT_A_TEXT_FILE' })
+  expect(f.git('rev-parse', binding.ref)).toBe(tip)
+  expect(await readFile(path.join(f.root, name), 'utf8')).toBe('different checkout')
+}, 30000)
+
+it('streams a bounded PDF and rejects an oversized image before requesting its blob', async () => {
+  const f = await repository()
+  const bytes = Buffer.alloc(5 * 1024 * 1024)
+  bytes.write('%PDF-1.7\n')
+  bytes.write('%%EOF', bytes.length - 5)
+  const large = f.blob(Buffer.alloc(10 * 1024 * 1024 + 1))
+  f.index([['report.pdf', f.blob(bytes)], ['large.png', large]])
+  const { proposal } = await f.open()
+  const page = await proposal.readFileBytes({ path: 'report.pdf' }, blobsSignal)
+  expect(Buffer.from(page.content).equals(bytes)).toBe(true)
+  const before = commands().length
+  await expect(proposal.readFileBytes({ path: 'large.png' }, blobsSignal)).rejects.toMatchObject({ code: 'FILE_TOO_LARGE' })
+  expect(commands().slice(before).some(args => args.includes('--batch'))).toBe(false)
+  const stop = AbortSignal.abort()
+  await expect(proposal.readFileBytes({ path: 'report.pdf' }, stop)).rejects.toBe(stop.reason)
+}, 30000)
 
 it('looks up regular object IDs from pinned revisions even as the proposal and checkout change', async () => {
   const f = await repository()
