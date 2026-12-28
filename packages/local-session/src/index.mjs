@@ -1853,6 +1853,7 @@ export async function localWorkspace(directory, options = {}) {
               programReads,
               memory: ptcMemory,
               webResults: web.fetch && savedOutputs.web,
+              onPresentation,
               recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),
               // Record what was mounted for this call. The registry may
               // contain a different implementation when a session reopens.

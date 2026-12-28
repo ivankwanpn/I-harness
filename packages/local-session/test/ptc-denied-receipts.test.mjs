@@ -23,7 +23,7 @@ const script = [
 
 // Real QuickJS, broker, core and evidence projection. Both journals and all
 // target operations stay in memory, so a fixture can count actual dispatches.
-async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult, attestTodo, authorizeEffect } = {}) {
+async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult, attestTodo, authorizeEffect, onPresentation } = {}) {
   const sessionId = 'test', birth = 'b'.repeat(64)
   const mutate = tool('mutate', 'write', mutation), observe = tool('observe', 'read')
   const independent = tool('independent', 'write')
@@ -55,7 +55,7 @@ async function run({ code = script, ask, effectRecovery, mutation, cancel, extra
       return ask ? ask() : 'allow'
     },
     toolEntry: bindings => createPtcRunCodeTool({
-      config, createRuntime, bindings, tools: [], hasDeferred: false,
+      config, createRuntime, bindings, tools: [], hasDeferred: false, onPresentation,
       recordCall(operation, result) {
         if (!operation.phase) snapshot.calls.add({ ...operation, version: 1, kind: PTC_CALL, birth,
           ...(attestTodo && { sessionLocalWrite: true }),
@@ -103,8 +103,10 @@ it.each([
   ['declined', () => 'deny', 'TOOL_APPROVAL_DENIED'],
   ['missing decision', () => undefined, 'TOOL_APPROVAL_UNAVAILABLE'],
 ])('preserves the exact %s approval refusal without trapping follow-up work', async (_name, ask, errorCode) => {
-  const result = await run({ ask })
+  const notices = []
+  const result = await run({ ask, onPresentation: n => notices.push([n.index, n.tool]) })
   expect(result.targets).toEqual([0, 1, 1])
+  expect(notices).toEqual([[1, 'observe'], [2, 'independent']])
   expect(result.fact.errorCode).toBeUndefined()
   expect(result.model.value).toEqual([[errorCode === 'TOOL_APPROVAL_DENIED' ? 'denied' : 'tool-error', errorCode]])
   expect(result.saved[0]).toMatchObject({ status: 'not-started', change: 'none', outcome: 'denied', errorCode })
@@ -117,14 +119,17 @@ it.each([
 
 it('keeps the first receipt when ownership is lost before the second target dispatch', async () => {
   const checked = []
+  const notices = []
   const result = await run({
     code: 'await tools.mutate({}); await tools.observe({})',
+    onPresentation: n => notices.push([n.index, n.tool]),
     authorizeEffect(_id, kind, name) {
       checked.push(name ?? kind)
       return name !== 'observe'
     },
   })
   expect(checked).toEqual(['model', 'run_code', 'mutate', 'observe'])
+  expect(notices).toEqual([[1, 'mutate']])
   expect(result.requests).toBe(1)
   expect(result.targets).toEqual([1, 0, 0])
   expect(result.status).toBe('stopped')

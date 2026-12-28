@@ -511,6 +511,7 @@ function baseRecord(code, fields) {
  *   programReads?: Map<string, (callId: string) => object | undefined>,
  *   memory?: { acquire(ctx: any): Promise<import('@ih-neo/ptc-quickjs').QuickJsPtcScope> },
  *   webResults?: ReturnType<typeof import('./ptc-web-results.mjs').programWebResults>,
+ *   onPresentation?: (notice: object) => unknown,
  *   recordRun?: (record: object, metadata: object) => Promise<unknown> | unknown,
  *   recordCall?: (operation: object, result?: object) => Promise<unknown>,
  * }} options
@@ -526,6 +527,7 @@ export function createPtcRunCodeTool({
   programReads,
   memory,
   webResults,
+  onPresentation,
   recordRun,
   recordCall,
 }) {
@@ -686,6 +688,7 @@ export function createPtcRunCodeTool({
       // never enters this handler. The outer durable record adds these truthful
       // per-call fields without changing the broker/protocol record shape.
       const attempts = new Map()
+      let dispatchIndex = 0
       const interruptedWaits = new Set()
       const images = []
       let imageBytes = 0, omittedImages = 0
@@ -763,6 +766,20 @@ export function createPtcRunCodeTool({
           const completing = programReads && request.tool === 'update_goal' && request.args.action === 'complete' && sentResult
           if (completing)
             programReads.set(nestedCallId, id => sentResult(id) ? attempts.get(id)?.readArgs : undefined)
+          // Count actual launches in either PTC mode. Never send arguments
+          // or wait for the presentation observer to acknowledge a dispatch.
+          const onDispatch = phase => {
+            if (attempt.phase === phase) return
+            attempt.phase = phase
+            if (phase !== 'started' || !onPresentation) return
+            try {
+              const sent = onPresentation({
+                type: 'ptc/dispatch', inputId: ctx.inputId, start: ctx.start, request: ctx.request,
+                callId: ctx.callId, tool: request.tool, index: ++dispatchIndex,
+              })
+              if (sent != null) void Promise.resolve(sent).catch(() => {})
+            } catch { /* Presentation failures are independent of execution. */ }
+          }
           let output
           try {
             attempt.phase = undefined
@@ -772,7 +789,7 @@ export function createPtcRunCodeTool({
                 name: request.tool,
                 argumentsJson: JSON.stringify(request.args),
               },
-              { signal, onDispatch: phase => { attempt.phase = phase } },
+              { signal, onDispatch },
             )
           } catch (error) {
             if (attempt.phase === 'pending') {

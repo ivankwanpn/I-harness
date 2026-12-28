@@ -239,6 +239,61 @@ it('exposes allowlisted get_tool_details and safe reads to the guest with real P
   expect(readRecordedPtcRun(messages[0].content)).toEqual(result)
 }, 20000)
 
+it.each([
+  ['registry', { mode: 'registry' }],
+  ['fixed allowlist', { tools: ['fixture_read'] }],
+])('presents %s dispatches as they start without awaiting the observer or exposing nested data', async (_mode, config) => {
+  const { folder, home } = await setup('dispatch')
+  const notices = [], atStart = [], requests = []
+  const both = Promise.withResolvers(), pending = Promise.withResolvers()
+  const fixture = fixturePackage({ async read({ id }) {
+    atStart.push(notices.length)
+    if (atStart.length === 2) both.resolve()
+    await both.promise
+    return { content: 'private result ' + id }
+  } })
+  const ws = await localWorkspace(folder, {
+    home, toolPackages: [fixture.pkg],
+    ptc: { ...config, execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 },
+  })
+  onTestFinished(() => ws.close())
+  const programs = [
+    'await Promise.all(["a","b"].map(id => tools.fixture_read({id}))); return "ok"',
+    'await tools.fixture_read({id:"c"}); return "ok"',
+  ]
+  const model = {
+    binding,
+    async generate(request, emit) {
+      const code = programs[requests.length]
+      requests.push(request)
+      if (code) return { type: 'tools', calls: [call('outer-' + requests.length, 'run_code', { code, description: 'private' })] }
+      emit('Done.')
+      return { type: 'end' }
+    },
+  }
+  function onPresentation(notice) {
+    if (notice.type !== 'ptc/dispatch') return
+    notices.push(notice)
+    if (notices.length === 1) throw Error('sync observer failure')
+    if (notices.length === 2) return Promise.reject(Error('async observer failure'))
+    return pending.promise
+  }
+  await withActive(ws, 'dispatch-turn', model, { onPresentation }, async run => {
+    await run.submit('input', 'Read three fixtures.', model, true)
+    expect((await run.session.settled('input')).status).toBe('completed')
+    pending.resolve()
+    const results = toolFacts(run).filter(f => f.type === 'tool/result')
+    expect(results.map(f => readRecordedPtcRun(f.content).calls.map(c => c.started))).toEqual([[true, true], [true]])
+    expect(fixture.readCalls.map(a => a.id).sort()).toEqual(['a', 'b', 'c'])
+    expect(atStart[0]).toBeGreaterThan(0)
+    expect(atStart.slice(1)).toEqual([2, 3])
+    expect(notices).toEqual(results.flatMap(({ inputId, start, request, callId }, i) =>
+      (i === 0 ? [1, 2] : [1]).map(index =>
+        ({ type: 'ptc/dispatch', inputId, start, request, callId, tool: 'fixture_read', index }))))
+    expect(JSON.stringify(requests)).not.toContain('ptc/dispatch')
+  })
+}, 30000)
+
 it('traverses normal core approval policy per nested call and never invokes a denied handler', async () => {
   const { folder, home } = await setup('deny')
   const fixture = fixturePackage()
@@ -269,7 +324,10 @@ it('traverses normal core approval policy per nested call and never invokes a de
     if (nestedCall.name === 'fixture_read' && JSON.parse(nestedCall.argumentsJson).id === 'denied') return 'deny'
     return 'allow'
   }
-  await withActive(ws, 'deny-turn', model, { requestApproval }, async (run) => {
+  const dispatches = []
+  await withActive(ws, 'deny-turn', model, { requestApproval, onPresentation(notice) {
+    if (notice.type === 'ptc/dispatch') dispatches.push(notice)
+  } }, async (run) => {
     await run.submit('deny-input', 'Try one approved and one denied read.', model, true, undefined, undefined, 'ask-all')
     expect((await run.session.settled('deny-input')).status).toBe('completed')
     const facts = toolFacts(run)
@@ -285,6 +343,10 @@ it('traverses normal core approval policy per nested call and never invokes a de
     expect(record.calls[1].outcome).toEqual({ kind: 'denied' })
     // Only the approved target handler ran; the denied nested call never reached it.
     expect(fixture.readCalls.map((args) => args.id)).toEqual(['allowed'])
+    expect(dispatches).toEqual([{
+      type: 'ptc/dispatch', inputId: 'deny-input', start: resultFact.start, request: resultFact.request,
+      callId: 'ptc-call-1', tool: 'fixture_read', index: 1,
+    }])
     // Nested calls are never persisted as top-level model tool calls or approvals.
     expect(facts.filter((fact) => fact.type === 'tool/request')).toHaveLength(1)
     expect(facts.filter((fact) => fact.type === 'tool/approval')).toHaveLength(1)
