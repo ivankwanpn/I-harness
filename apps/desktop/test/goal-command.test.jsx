@@ -3,7 +3,8 @@ import React, { act, useLayoutEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { goalCommand } from '../src/SlashMenu.jsx'
 
-let root, dom, openGoal, supported, recording, canCompose
+let root, dom, openGoal, supported, recording, canCompose, statusOpened, attachVideo
+let realDock
 vi.mock('react-dom/client', async load => {
   const { createRoot } = await load()
   return { createRoot(node) { return (root = createRoot(node)) } }
@@ -16,9 +17,10 @@ vi.mock('../build/retained.mjs', () => ({
   TitleBar: () => null,
   Timeline: () => null,
 }))
-vi.mock('../src/GoalV3Dock.jsx', async load => ({
-  ...(await load()),
-  GoalV3Dock({ entryRef, sessionId, controlRef }) {
+vi.mock('../src/GoalV3Dock.jsx', async load => {
+  const actual = await load()
+  function FakeDock({ entryRef, sessionId, controlRef, onStatusOpened }) {
+    useLayoutEffect(() => { statusOpened = onStatusOpened })
     useLayoutEffect(() => {
       if (!entryRef || !supported) return
       expect(entryRef).not.toBe(controlRef)
@@ -26,14 +28,19 @@ vi.mock('../src/GoalV3Dock.jsx', async load => ({
       return () => { entryRef.current = null }
     }, [sessionId, entryRef, controlRef])
     return <div data-goal-entry="" />
-  },
-}))
+  }
+  return { ...actual, GoalV3Dock: props => realDock ? <actual.GoalV3Dock {...props} /> : <FakeDock {...props} /> }
+})
 vi.mock('../src/ToolSidebar.jsx', () => ({
   ToolMenu: () => null,
   ToolSidebar: ({ layout }) => <aside data-tool={layout.current} />,
 }))
 vi.mock('../src/RecordingFrames.jsx', () => ({
-  useVideoLibrary: () => () => ({ draft: recording }),
+  useVideoLibrary: () => {
+    const [draft, setDraft] = React.useState(recording)
+    attachVideo = setDraft
+    return () => ({ draft })
+  },
   VideoAttachment: ({ item }) => item ? <span data-video={item.id} /> : null,
 }))
 
@@ -59,8 +66,9 @@ it('recognizes only a standalone goal command or a whitespace-delimited objectiv
     expect(goalCommand(plain)).toBeNull()
 })
 
-async function start({ legacy, proposal, hasModel = true, video = false, eligible = true, live } = {}) {
+async function start({ legacy, proposal, hasModel = true, video = false, eligible = true, live, reads } = {}) {
   vi.resetModules()
+  realDock = Boolean(reads)
   supported = eligible
   canCompose = true
   openGoal = vi.fn(async () => true)
@@ -89,6 +97,7 @@ async function start({ legacy, proposal, hasModel = true, video = false, eligibl
     'window/language': null,
     'projects/discard': null,
     'goal/read': legacy ? { ref: { sessionId: 'main', id: 'old' }, status: 'active', objective: 'Earlier' } : null,
+    ...reads,
     open: { sessionId: 'main', events: [], headRevision: 0, pending: [], sequence: 0, live,
       workspaceEdits: !proposal, ...(proposal && { proposal: 'refs/neo/snapshot', writable: true }) },
     models: hasModel ? { choices: [choice], preferred: choice } : { choices: [] },
@@ -178,11 +187,84 @@ it('uses Tab to complete, keeps IME input and only looks up status on bare Enter
   await enter('Enter', { isComposing: true })
   expect(openGoal).not.toHaveBeenCalled()
   await enter()
+  expect(editor().value).toBe('')
   await type('/goal')
   await enter()
-  expect(openGoal.mock.calls).toEqual([[], []])
+  expect(editor().value).toBe('')
+  expect(openGoal.mock.calls.map(([text]) => text)).toEqual(['', ''])
   expect(bridge.deliver).not.toHaveBeenCalled()
 }, 20000)
+
+it('clears a delayed status command only if it is still the very same submission', async () => {
+  const bridge = await start()
+  openGoal.mockResolvedValue(false)
+  await type(' /目標 ')
+  await enter()
+  const first = openGoal.mock.calls[0][1]
+  expect(editor().value).toBe(' /目標 ')
+  await type('接著處理其他檔案')
+  await act(async () => statusOpened(first))
+  expect(editor().value).toBe('接著處理其他檔案')
+  await type(' /目標 ')
+  await act(async () => statusOpened(first))
+  expect(editor().value).toBe(' /目標 ')
+  await enter()
+  await act(async () => statusOpened(openGoal.mock.calls[1][1]))
+  expect(editor().value).toBe('')
+  expect(bridge.deliver).not.toHaveBeenCalled()
+}, 20000)
+
+it('preserves media attached before or during a delayed status lookup', async () => {
+  const bridge = await start()
+  openGoal.mockResolvedValue(false)
+  await type('/goal')
+  await enter()
+  const first = openGoal.mock.calls[0][1]
+  await act(async () => attachVideo({ id: 'added-later', media: {} }))
+  expect(find('[data-video=added-later]')).toBeTruthy()
+  await act(async () => statusOpened(first))
+  expect(editor().value).toBe('/goal')
+  await enter()
+  expect(openGoal.mock.calls[1]).toEqual([])
+  expect(editor().value).toBe('/goal')
+  expect(bridge.deliver).not.toHaveBeenCalled()
+}, 20000)
+
+it.each(['v3 first', 'legacy first', 'edit', 'dismiss', 'objective', 'new goal engine'])(
+  'keeps a status lookup with its original draft when the workspace Goal controls resolve (%s)', async kind => {
+    const old = Promise.withResolvers(), modern = Promise.withResolvers()
+    const bridge = await start({ reads: { 'goal/read': old.promise, 'goal-v3/read': modern.promise } })
+    const text = kind === 'objective' ? '/goal Inspect' : '/goal'
+    const v3 = { sessionId: 'main', supported: true, preparable: true, birth: null, seq: 0, goal: null }
+    if (kind !== 'legacy first') await act(async () => modern.resolve(v3))
+    await type(text)
+    await act(async () => {
+      primary().focus()
+      primary().click()
+    })
+    expect(find('.neo-goal-details [role=status]')?.textContent).toContain('正在讀取目標')
+    expect(editor().value).toBe(text)
+    if (kind === 'edit') await type('Keep this draft')
+    if (kind === 'dismiss') await act(async () => find('.neo-goal-details button').click())
+    await act(async () => old.resolve(kind === 'new goal engine' ? null
+      : { ref: { sessionId: 'main', id: 'prior', revision: 3 }, status: 'paused', objective: 'Earlier' }))
+    if (kind === 'legacy first') await act(async () => modern.resolve(v3))
+    const details = find('.neo-goal-details')
+    if (['edit', 'dismiss', 'objective'].includes(kind)) {
+      expect(details).toBeNull()
+      expect(editor().value).toBe(kind === 'edit' ? 'Keep this draft' : text)
+    } else {
+      expect(details?.textContent).toContain(kind === 'new goal engine' ? '尚未設定目標' : 'Earlier')
+      expect(editor().value).toBe('')
+      expect(document.activeElement).toBe(details.querySelector('button'))
+      await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent(
+        'keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+      expect(find('.neo-goal-details')).toBeNull()
+      expect(document.activeElement).toBe(editor())
+    }
+    expect(bridge.deliver).not.toHaveBeenCalled()
+    expect(bridge.request.mock.calls.filter(([kind]) => /^(?:goal|goal-run|goal-v3)\/(?:control|start|edit)$/.test(kind))).toEqual([])
+  }, 20000)
 
 it('does not turn an explicitly queued message into a goal', async () => {
   const bridge = await start({ live: { start: 2, step: 2, inputId: 'active', phase: 'requesting' } })

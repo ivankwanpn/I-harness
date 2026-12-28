@@ -274,11 +274,15 @@ function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
 
 function ComposerGoalControls({ workspace, ...props }) {
   const { ready, active, goal, error, retry } = useGoal()
+  // The first read may select the earlier controls. Keep only the
+  // outstanding read-only lookup across that switch in this conversation.
+  const pendingStatus = useRef(null)
   // Preserve the original work target for a running task. Both engines
   // share the composer and only one can register its controls at a time.
   if (!workspace || active || (goal && goal.status !== 'complete'))
-    return <GoalBar {...props} />
-  return <GoalV3Dock {...props} legacyReady={ready} legacyError={error} retryLegacy={retry} />
+    return <GoalBar {...props} pendingStatus={pendingStatus} />
+  return <GoalV3Dock {...props} pendingStatus={pendingStatus}
+    legacyReady={ready} legacyError={error} retryLegacy={retry} />
 }
 
 function Workbench({ location, tree, videoFor, images, side }) {
@@ -1588,6 +1592,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
         input.setSelectionRange(text.length, text.length)
     })
   }
+  function clearGoalCommand({ owner, original }) {
+    if (scope.current !== owner || draftRef.current !== original || hasLocalContent ||
+        references.busy() || imageActivity.busy()) return
+    changeDraft({ ...original, text: '' }, { keepGoalStatus: true })
+  }
   async function openGoal(objective) {
     if (!canOpenGoal || scope.current?.id !== id || references.busy()) return
     const entry = goalEntry.current
@@ -1597,13 +1606,18 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setIssue('')
     setPanel(null)
     navDrawer.close()
-    if (objective && (attachments.length || recording || original.references?.length))
-      return setDraftIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
-    const accepted = await (objective ? entry.open(objective) : entry.open())
-    if (!accepted || scope.current !== owner || draftRef.current !== original) return
-    // A status lookup must leave an attached draft intact.
-    if (!attachments.length && !recording && !original.references?.length)
-      changeDraft({ ...original, text: '' }, { keepGoalStatus: true })
+    // After a status lookup the submit button can be disabled. Escape
+    // should return to the editor even when that button had focus.
+    if (!objective) editor.current?.focus({ preventScroll: true })
+    if (attachments.length || recording || original.references?.length) {
+      if (objective) return setDraftIssue(ui('目標只支援文字。請先移除附件和引用，或改用一般訊息。'))
+      return entry.open()
+    }
+    // A pending status read can still open later. Only that lookup can
+    // consume this exact draft. Menu actions have no submitted command.
+    const command = { owner, original }
+    const accepted = await (objective ? entry.open(objective) : entry.open('', command))
+    if (accepted) clearGoalCommand(command)
   }
   function runSlash(key) {
     if (sendingLock.current || attemptRef.current) return
@@ -2571,6 +2585,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     sessionBirth={view.birth}
                     onCreated={rememberTitle}
                     onComposeGoal={composeGoal}
+                    onStatusOpened={clearGoalCommand}
                     interruption={recoveryTarget(view)}
                     bridge={bridge}
                     sessionId={id}

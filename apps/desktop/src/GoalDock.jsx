@@ -249,7 +249,9 @@ function statusOf(goal, run, active, finished, exhausted) {
   return '待繼續的目標'
 }
 
-export function GoalBar({ entryRef, sessionId, onComposeGoal, onCreated, bridge, openSource, openJob }) {
+export function GoalBar({
+  entryRef, sessionId, onComposeGoal, onStatusOpened, pendingStatus, onCreated, bridge, openSource, openJob,
+}) {
   useLanguage()
   const {
     sessionId: owner, goal, run, active, finished, exhausted, label, choice, selection,
@@ -264,11 +266,24 @@ export function GoalBar({ entryRef, sessionId, onComposeGoal, onCreated, bridge,
   const editing = current === 'edit'
   const details = current === 'details' || current === 'conflict'
 
-  function show(kind) {
+  function show(kind, statusCommand) {
     if (!current) opener.current = document.activeElement
     if (ready) issue('')
-    setForm({ kind, sessionId: owner, expected: goal?.ref ?? null, initial: goal?.objective })
+    setForm({ kind, sessionId: owner, expected: goal?.ref ?? null, initial: goal?.objective, statusCommand })
   }
+
+  useLayoutEffect(() => {
+    const request = pendingStatus?.current
+    if (!request) return
+    pendingStatus.current = null
+    if (request.sessionId === owner && owner === sessionId) show('details', request.statusCommand)
+  }, [pendingStatus, owner, sessionId])
+
+  useLayoutEffect(() => {
+    if (!ready || current !== 'details' || !form.statusCommand) return
+    setForm({ ...form, statusCommand: null })
+    onStatusOpened?.(form.statusCommand)
+  }, [current, form, ready, onStatusOpened])
 
   function dismiss() {
     setForm(null)
@@ -304,12 +319,13 @@ export function GoalBar({ entryRef, sessionId, onComposeGoal, onCreated, bridge,
         setForm(null)
         if (ready && canCreate) issue('')
       },
-      async open(text = '') {
+      async open(text = '', statusCommand) {
         if (entryRef.current !== entry || pending.current || busy || offline || editing) return false
         const objective = text.trim()
         // Never retain an objective for automatic submission after a read.
         if (!ready) {
-          show(objective ? 'wait' : 'details')
+          if (objective) show('wait')
+          else show('details', statusCommand)
           return false
         }
         if (!objective) {

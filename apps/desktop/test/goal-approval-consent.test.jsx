@@ -143,6 +143,7 @@ function Harness({
   sourceRun = null,
   entryRef,
   onComposeGoal,
+  onStatusOpened,
   onCreated,
   openSource,
   openJob,
@@ -163,7 +164,7 @@ function Harness({
       ensureFullAccess={ensureFullAccess}
       offline={false}
     >
-      <GoalBar bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      <GoalBar bridge={bridge} sessionId={sessionId} entryRef={entryRef} onStatusOpened={onStatusOpened}
         onComposeGoal={onComposeGoal} onCreated={onCreated} openSource={openSource} openJob={openJob} />
     </GoalProvider>
   )
@@ -224,6 +225,27 @@ function expectTextOnly() {
   expect(document.querySelector('.neo-goal-panel,input,select')).toBeNull()
   expect(document.body.textContent).not.toMatch(/建立並開始|僅儲存目標|手動標為完成|標記受阻|儲存並開始|帶入輸入框|調整限制/)
 }
+
+it.each(['details', 'dismissed', 'menu', 'objective'])('preserves the original delayed status intent in proposals (%s)', async kind => {
+  const entryRef = { current: null }
+  const statusCommand = {}
+  const opened = vi.fn()
+  const first = Promise.withResolvers()
+  const bridge = bridgeFor({ 'goal/read': () => first.promise })
+  await render(<Harness bridge={bridge} entryRef={entryRef} onStatusOpened={opened} />)
+  await act(async () => {
+    if (kind === 'menu') await entryRef.current.open()
+    else expect(await entryRef.current.open(kind === 'objective' ? 'Verify' : '', statusCommand)).toBe(false)
+  })
+  expect(opened).not.toHaveBeenCalled()
+  if (kind === 'dismissed') await click('關閉')
+  await act(async () => first.resolve(null))
+  if (kind === 'details') {
+    expect(panel().textContent).toContain('尚未設定目標')
+    expect(opened).toHaveBeenCalledExactlyOnceWith(statusCommand)
+  } else expect(opened).not.toHaveBeenCalled()
+  expect(bridge.request).toHaveBeenCalledOnce()
+})
 
 it('uses the composer for a new read-only goal, even when the initial read is delayed', async () => {
   const entryRef = { current: null }

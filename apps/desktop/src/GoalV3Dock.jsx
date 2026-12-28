@@ -97,8 +97,8 @@ function GoalDetails({ goal, running, reason, conflict, onCreate, onClose, disab
 
 export function GoalV3Dock({
   bridge, sessionId, sessionBirth, entryRef, controlRef, interruption, choice, approval, onCreated,
-  fullAccessActive = false, ensureFullAccess, offline = false, onComposeGoal,
-  legacyReady = true, legacyError, retryLegacy,
+  fullAccessActive = false, ensureFullAccess, offline = false, onComposeGoal, onStatusOpened,
+  legacyReady = true, legacyError, retryLegacy, pendingStatus,
 }) {
   useLanguage()
   const [view, setView] = useState(null)
@@ -189,11 +189,11 @@ export function GoalV3Dock({
         }
         if (!goal || finished) setError('')
       },
-      async open(text = '') {
+      async open(text = '', statusCommand) {
         if (entryRef.current !== entry || pending.current || busy || offline || form === 'edit') return false
         const objective = text.trim()
         if (resolving) {
-          setRequested({ sessionId, hasText: Boolean(objective) })
+          setRequested({ sessionId, hasText: Boolean(objective), statusCommand: objective ? null : statusCommand })
           return false
         }
         setRequested(null)
@@ -218,10 +218,18 @@ export function GoalV3Dock({
     fullAccessActive, ensureFullAccess, onCreated, bridge])
 
   useLayoutEffect(() => {
+    if (pendingStatus)
+      pendingStatus.current = !legacyReady && showRead && !requested.hasText ? requested : null
+  }, [pendingStatus, legacyReady, showRead, requested])
+
+  useLayoutEffect(() => {
     if (!requested) return
     if (!showRead) setRequested(null)
-    else if (!disabled && !requested.hasText) openForm('details')
-  }, [requested, showRead, disabled])
+    else if (!disabled && !requested.hasText) {
+      openForm('details')
+      if (requested.statusCommand) onStatusOpened?.(requested.statusCommand)
+    }
+  }, [requested, showRead, disabled, onStatusOpened])
 
   useEffect(() => {
     setView(null)

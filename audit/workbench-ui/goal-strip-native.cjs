@@ -242,6 +242,7 @@ async function exercise(win) {
   assert.equal(completed.goal.completion.actor, 'model')
   await capture('complete')
   await write(composer, '/goal')
+  await ui(() => document.querySelector('[data-action="composer-primary"][type="submit"]').focus())
   await click('[data-action="composer-primary"][type="submit"]')
   await wait('completed Goal keyboard focus', () => ui(() =>
     document.activeElement?.closest('.neo-goal-details')?.querySelector('.neo-goal-v3-progress')?.textContent === '已啟動 1 個自動回合'))
@@ -251,6 +252,7 @@ async function exercise(win) {
   win.webContents.sendInputEvent({ type:'keyUp', keyCode:'Escape' })
   await wait('Escape returns to original composer', () => ui(s => !document.querySelector('.neo-goal-details') &&
     document.activeElement === document.querySelector(s), composer))
+  assert.equal(await ui(s => document.querySelector(s).value, composer), '', 'dismissed /goal left its command in the draft')
   assert.deepEqual(seen.map(r=>r.round), [1,2,2,2,2,1,1,1])
   // A real model-originated block with capacity left must keep the same
   // goal and use exactly one more round after the explicit Resume.
@@ -291,7 +293,7 @@ async function exercise(win) {
   assert.equal(ordinaryRequests,1)
   await capture('after-message')
   return { mode, dimensions, seen, lastVerification:blocked.lastVerification, passiveRequests:0, completeHidden:true,
-    preservedDraft:true, savedOnlyReturn:true, ordinaryRequests, afterMessage:true,
+    preservedDraft:true, savedOnlyReturn:true, statusCommandCleared:true, ordinaryRequests, afterMessage:true,
     textOnly:true, blockedActions:blockedStrip.actions, automatedCompletion:completed.goal.completion.actor,
     resumeRequests, extraAtLimit:0, preservedLimit:true, resumedSameGoal:true }
 }

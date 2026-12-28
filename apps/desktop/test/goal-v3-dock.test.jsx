@@ -546,6 +546,40 @@ describe('GoalV3Dock compact human controls', () => {
     expect(document.querySelector('[role=status]')).toBeNull()
   })
 
+  it.each(['success', 'retry', 'cancel', 'unsupported', 'edit', 'menu', 'objective', 'switch'])(
+    'acknowledges only the submitted bare /goal that actually opens after a delayed read (%s)', async kind => {
+      const entryRef = { current: null }
+      const statusCommand = {}
+      const opened = vi.fn()
+      const reading = Promise.withResolvers()
+      const done = viewOf({ goal: { status: 'complete', roundsClosed: 1, roundsStarted: 1 } })
+      const read = vi.fn().mockResolvedValue(done).mockReturnValueOnce(reading.promise)
+      const bridge = bridgeFor({ 'goal-v3/read': read })
+      const mount = (id = sessionId) => render(<GoalV3Dock bridge={bridge} sessionId={id}
+        onStatusOpened={opened} entryRef={entryRef} />)
+      await mount()
+      await act(async () => {
+        if (kind === 'menu') await entryRef.current.open()
+        else expect(await entryRef.current.open(kind === 'objective' ? 'Inspect' : '', statusCommand)).toBe(false)
+      })
+      expect(opened).not.toHaveBeenCalled()
+      if (kind === 'cancel') await click('關閉')
+      if (kind === 'edit') await act(async () => entryRef.current.onDraftChange())
+      if (kind === 'switch') await mount('another')
+      if (kind === 'retry') {
+        await act(async () => reading.reject(Error('late read failed')))
+        expect(opened).not.toHaveBeenCalled()
+        await click('重新讀取')
+      } else await act(async () => reading.resolve(kind === 'unsupported' ? { supported: false } : done))
+      if (kind === 'success' || kind === 'retry') {
+        expect(readOnlyDetails().textContent).toContain('目標已完成')
+        expect(opened).toHaveBeenCalledExactlyOnceWith(statusCommand)
+        await changed(bridge)
+        expect(opened).toHaveBeenCalledOnce()
+      } else expect(opened).not.toHaveBeenCalled()
+      expect(commands(bridge)).toEqual([])
+    })
+
   it('opens only read-only details after the plus action waits for an empty chat', async () => {
     const entryRef = { current: null }
     const compose = vi.fn()
