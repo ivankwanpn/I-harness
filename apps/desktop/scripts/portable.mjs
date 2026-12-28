@@ -619,6 +619,42 @@ async function stageTypeChecker(application) {
   })
 }
 
+async function assertPortableStage(stage, parent, ownership) {
+  const current = await lstat(stage, { bigint: true })
+  if (
+    path.dirname(stage) !== parent ||
+    !path.basename(stage).startsWith('.ih-neo-portable-') ||
+    !current.isDirectory() ||
+    current.isSymbolicLink() ||
+    current.ino !== ownership.ino ||
+    current.dev !== ownership.dev ||
+    path.relative(await realpath(stage), stage) !== ''
+  )
+    throw Error('Cannot establish ownership of the temporary portable directory.')
+}
+
+// A handle on a freshly built Windows runtime can briefly prevent a
+// directory rename. Retry only this last step, never the build or checks.
+export async function publishPortable(stage, target, ownership) {
+  const parent = path.dirname(target)
+  const deadline = performance.now() + 2500
+  let delay = 25
+  for (;;) {
+    await assertPortableStage(stage, parent, ownership)
+    if (await exists(target)) throw Error('Portable destination was created by another process.')
+    try {
+      await rename(stage, target)
+      return
+    } catch (error) {
+      const remaining = deadline - performance.now()
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error?.code) || remaining <= 0)
+        throw error
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay, remaining)))
+      delay = Math.min(delay * 2, 250)
+    }
+  }
+}
+
 export async function makePortable({ out, node = process.execPath, runtime: _legacyRuntime }) {
   if (process.platform !== 'win32' || process.arch !== 'x64')
     throw Error('This portable build targets Windows x64.')
@@ -815,8 +851,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
     await writeFile(path.join(stage, 'portable-receipt.json'), JSON.stringify(manifest, null, 2) + '\n', {
       flag: 'wx',
     })
-    if (await exists(target)) throw Error('Portable destination was created by another process.')
-    await rename(stage, target)
+    await publishPortable(stage, target, ownership)
     published = true
     return {
       destination: target,
@@ -834,17 +869,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
     }
   } finally {
     if (!published) {
-      const current = await lstat(stage, { bigint: true })
-      if (
-        path.dirname(stage) !== parent ||
-        !path.basename(stage).startsWith('.ih-neo-portable-') ||
-        !current.isDirectory() ||
-        current.isSymbolicLink() ||
-        current.ino !== ownership.ino ||
-        current.dev !== ownership.dev ||
-        path.relative(await realpath(stage), stage) !== ''
-      )
-        throw Error('Cannot establish ownership of the temporary portable directory.')
+      await assertPortableStage(stage, parent, ownership)
       await rm(stage, { recursive: true, force: false })
     }
   }
