@@ -21,6 +21,7 @@ const { readFileSync } = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { parseArgs } = require('node:util')
 const { manualBrowser } = require('./manual-browser.cjs')
+const { nativeEditMenu, documentAction } = require('./document-actions.cjs')
 const { desktopBackground, restoreWindow } = require('./desktop-background.cjs')
 const { showAccessDialog } = require('./access-dialog.cjs')
 const { accessConsent } = require('./access-consent.cjs')
@@ -288,6 +289,14 @@ function createWindow() {
     },
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('context-menu', (event, params) => {
+    if (win.isDestroyed() || win.webContents.getURL() !== trustedUrl ||
+        (params.frame && params.frame !== win.webContents.mainFrame)) return
+    const items = nativeEditMenu(params, key => nativeLabels[language]?.[key] ?? key)
+    if (!items.length) return
+    event.preventDefault()
+    Menu.buildFromTemplate(items).popup({ window: win })
+  })
   win.on('page-title-updated', (event) => {
     event.preventDefault()
     win.setTitle(productTitle)
@@ -687,7 +696,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
     if (!initial && !home) await ready
     function browser() {
       if (!browsers) {
-        browsers = manualBrowser(win, output)
+        browsers = manualBrowser(win, output, text)
         browsers.select(instance.selectedId)
       }
       return browsers
@@ -1098,6 +1107,34 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
             const message = await shell.openPath(folder)
             if (message) throw failure('WORKSPACE_OPEN_FAILED', message)
           }
+          return { ok: true }
+        }
+        if (kind === 'workspace/choose-document') {
+          const view = viewRevision
+          const current = () => !!params?.sessionId && params.sessionId === instance.selectedId && view === viewRevision &&
+            !closing && !selecting && !quitting && !win.isDestroyed() && router.isActive(instance)
+          if (!current()) return { ok: true, value: null }
+          const picked = await dialog.showOpenDialog(win, {
+            title: text('開啟工作區檔案'), properties: ['openFile'], defaultPath: folder,
+          })
+          if (!current() || picked.canceled || !picked.filePaths.length) return { ok: true, value: null }
+          const name = relativeReference(folder, picked.filePaths[0])
+          if (!name) throw failure('WORKSPACE_PATH_DENIED', text('請選擇目前工作區內的檔案。'))
+          await rpc('workspace/item', { sessionId: params.sessionId, kind: 'file', path: name })
+          return { ok: true, value: current() ? { path: name } : null }
+        }
+        if (['workspace/show-item', 'workspace/open-document', 'workspace/copy-item', 'window/open-url'].includes(kind)) {
+          const view = viewRevision
+          await documentAction(kind, params, {
+            shell, clipboard, text,
+            resolve: item => rpc('workspace/item', item),
+            relative: item => relativeReference(folder, item),
+            check() {
+              if (!params?.sessionId || params.sessionId !== instance.selectedId || view !== viewRevision ||
+                  closing || quitting || win.isDestroyed() || !router.isActive(instance))
+                throw failure('VIEW_REPLACED', text('檔案所在的會話已變更。'))
+            },
+          })
           return { ok: true }
         }
         if (typeof kind === 'string' && kind.startsWith('browser/'))

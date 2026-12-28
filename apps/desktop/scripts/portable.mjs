@@ -41,6 +41,7 @@ export const desktopRuntimeSourceFiles = Object.freeze([
   'desktop-background.cjs',
   'preload.cjs',
   'manual-browser.cjs',
+  'document-actions.cjs',
   'setup-language.cjs',
   'workspace-router.cjs',
   'access-dialog.cjs',
@@ -158,6 +159,16 @@ async function rendererLicenses(inputs, target) {
     await mkdir(to, { recursive: true })
     for (const f of notices) await copyFile(path.join(folder, f.name), path.join(to, f.name))
     const documents = notices.map((f) => f.name)
+    if (m.name === 'pdfjs-dist') {
+      for (const part of ['cmaps', 'standard_fonts', 'wasm']) {
+        const dir = path.join(folder, part)
+        for (const name of (await readdir(dir)).filter(item => item.startsWith('LICENSE')).sort()) {
+          const notice = part + '-' + name + '.txt'
+          await copyFile(path.join(dir, name), path.join(to, notice))
+          documents.push(notice)
+        }
+      }
+    }
     // Some distributions omit their monorepo's license file. Keep both
     // their original notice and the shared package license with the entry.
     let sharedFrom

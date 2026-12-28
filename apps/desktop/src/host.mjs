@@ -4487,21 +4487,32 @@ async function hostForWorkspace(
           current.fileReads.signal,
         )
       }
+      case 'workspace/item':
+      case 'previewFileBytes':
       case 'previewFile': {
         const current = pane.view
         if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟檔案所在的會話。')
         const { sessionId: _id, ...args } = p
-        if (Object.keys(args).some((k) => !['path', 'version', 'revision', 'offset'].includes(k)))
+        const fields = kind === 'workspace/item' ? ['path', 'kind', 'version']
+          : kind === 'previewFileBytes' ? ['path', 'version', 'revision'] : ['path', 'version', 'revision', 'offset']
+        if (Object.keys(args).some((k) => !fields.includes(k)))
           reject('INVALID_READ_ARGUMENTS', '檔案檢視只接受路徑、頁面位置與版本。')
         try {
-          return await ws.previewFile(
-            id,
-            proposalEditsEnabled(id),
-            actors.get(id)?.log.header() ?? current.fileSource,
-            args,
-            current.fileReads.signal,
-          )
+          const signal = current.fileReads.signal
+          const proposal = proposalEditsEnabled(id)
+          const source = actors.get(id)?.log.header() ?? current.fileSource
+          if (kind === 'workspace/item')
+            return await ws.workspaceItem(id, proposal, source, args, signal)
+          if (kind === 'previewFile') return await ws.previewFile(id, proposal, source, args, signal)
+          const { content, ...info } = await ws.previewFileBytes(id, proposal, source, args, signal)
+          signal.throwIfAborted()
+          const suffix = info.path.split('.').at(-1).toLowerCase()
+          const mediaType = suffix === 'pdf' ? 'application/pdf' : 'image/' + (suffix === 'jpg' ? 'jpeg' : suffix)
+          const dataBase64 = Buffer.from(content.buffer, content.byteOffset, content.byteLength).toString('base64')
+          if (suffix === 'pdf') return { ...info, mediaType, dataBase64 }
+          const [{ ref }] = await ws.inspectImages([{ mediaType, dataBase64 }], signal)
+          return { ...info, mediaType, dataBase64, width: ref.width, height: ref.height }
         } finally {
           if (pane.view !== current || current.version !== pane.version || closed)
             reject('VIEW_REPLACED', '選取的會話已變更。')

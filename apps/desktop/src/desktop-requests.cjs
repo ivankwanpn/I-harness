@@ -141,6 +141,7 @@ const desktopRequestKinds = Object.freeze([
   'suggestFiles',
   'closeFilePicker',
   'previewFile',
+  'previewFileBytes',
   'files/watch',
   'files/unwatch',
   'source/list',

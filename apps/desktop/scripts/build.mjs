@@ -1,6 +1,7 @@
 import path from 'node:path'
-import { mkdir, copyFile, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, copyFile, readFile, readdir, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { rendererLanguage } from './renderer-language.mjs'
@@ -12,7 +13,34 @@ const app = fileURLToPath(new URL('../', import.meta.url)),
 // default permission denial and the bridge never exposes clipboard reads.
 const copyBridge = { 'navigator.clipboard': 'window.neo.clipboard' }
 const retained = fileURLToPath(new URL('../../../baseline/packages/desktop/src/renderer/', import.meta.url))
+const pdf = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
+const pdfFiles = {
+  'pdf.mjs': 'build/pdf.min.mjs',
+  'pdf.worker.mjs': 'build/pdf.worker.min.mjs',
+  'jbig2_nowasm_fallback.js': 'wasm/jbig2_nowasm_fallback.js',
+  'openjpeg_nowasm_fallback.js': 'wasm/openjpeg_nowasm_fallback.js',
+}
+
+// A renderer with connect-src 'none' can still import its own modules.
+// Keep the reader, worker, CMaps and fonts out of the initial JS bundle.
+async function buildPdfViewer() {
+  for (const [name, original] of Object.entries(pdfFiles)) await copyFile(path.join(pdf, original), path.join(out, name))
+  const data = {}
+  for (const [key, dir, format] of [
+    ['cMapUrl', 'cmaps', /\.bcmap$/],
+    ['standardFontDataUrl', 'standard_fonts', /\.(?:pfb|ttf)$/],
+    ['wasmUrl', 'wasm', /^(?:openjpeg|jbig2|qcms_bg)\.wasm$/],
+  ]) {
+    const folder = path.join(pdf, dir)
+    const names = (await readdir(folder)).filter(file => format.test(file)).sort()
+    if (!names.length) throw Error('Missing PDF.js resources in ' + dir)
+    data[key] = Object.fromEntries(await Promise.all(names.map(async file =>
+      [file, await readFile(path.join(folder, file), 'base64')])))
+  }
+  await writeFile(path.join(out, 'pdf-assets.mjs'), 'export default ' + JSON.stringify(data) + '\n')
+}
 export const rendererAssets = Object.freeze([
+  ...Object.keys(pdfFiles), 'pdf-assets.mjs',
   'native-labels.json',
   'index.html',
   'workbench.js',
@@ -25,17 +53,23 @@ export async function buildDesktop() {
   const { version } = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'))
   if (typeof version !== 'string' || !version.trim()) throw Error('Missing desktop package version.')
   await mkdir(out, { recursive: true })
+  await buildPdfViewer()
   const accessMarkup = await readFile(path.join(app, 'src', 'access-dialog.html'), 'utf8')
   const dialogLabels = [
     ...Array.from(accessMarkup.matchAll(/ data-label>([^<]+)</g), (match) => match[1].trim()),
     '新增工作區',
     '新增資料夾',
+    '開啟工作區檔案', '請選擇目前工作區內的檔案。',
     '選擇設定資料夾',
     '取消',
     '啟用完整存取權？',
     '儲存會話診斷',
     '儲存',
     '剪貼簿不可用',
+    '上一個網頁', '下一個網頁', '重新載入網頁', '複製網址', '複製', '全選', '復原', '重做',
+    '剪下', '貼上', '刪除', '在新分頁開啟連結', '複製連結', '在網頁中尋找', '回到對話',
+    '這個檔案無法用預設程式開啟。', '無法開啟系統瀏覽器。', '這個連結無法開啟。',
+    '無法開啟這個檔案，請檢查預設程式。', '檔案所在的會話已變更。',
     '選擇工作區外的 Linux Node 執行檔',
     '選擇已安裝 Linux 測試依賴的專案根目錄',
     '另存套用前的原檔',
@@ -203,7 +237,7 @@ export async function buildDesktop() {
     out,
     missingLabels: [...missingLabels],
     assets: rendererAssets,
-    rendererInputs: Object.keys(renderer.metafile.inputs).map((p) => path.resolve(app, p)),
+    rendererInputs: [...Object.keys(renderer.metafile.inputs).map((p) => path.resolve(app, p)), path.join(pdf, 'package.json')],
     source,
   }
 }
