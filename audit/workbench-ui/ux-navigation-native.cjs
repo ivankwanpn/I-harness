@@ -360,6 +360,11 @@ async function exercise(win) {
   await wait('exact README result', () => document.querySelector('.neo-quick-item[aria-selected=true]')?.innerText.includes('README.md'))
   await capture('quick-file', '.neo-quick')
   await key('Enter')
+  await wait('Markdown reading view without stale location', () =>
+    document.querySelector('.neo-reading-markdown')?.textContent.includes('April closes') &&
+    !document.querySelector('.neo-file-focus'))
+  await capture('markdown', '.neo-file-preview')
+  await click('.neo-preview-mode')
   await wait('file preview without prior search target', () =>
     document.querySelector('.neo-file-preview pre code')?.textContent.includes('April closes') &&
     !document.querySelector('.neo-file-focus') && document.querySelectorAll('.neo-side-tab[title="README.md"]').length <= 1)

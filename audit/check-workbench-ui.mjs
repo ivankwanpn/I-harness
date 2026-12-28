@@ -56,6 +56,9 @@ const available = [
     'ux-queue-native.cjs',
     'ux-navigation-native.cjs',
     'ux-history-native.cjs',
+    'ux-browser-native.cjs',
+    'ux-menus-native.cjs',
+    'ux-documents-native.cjs',
     'ux-reading-native.cjs',
     'ux-review-native.cjs',
     'ux-terminal-native.cjs',
@@ -135,6 +138,9 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'ux-queue-native.cjs': 'ux-queue',
         'ux-navigation-native.cjs': 'navigation',
         'ux-history-native.cjs': 'ux-long',
+        'ux-browser-native.cjs': 'ux-browser',
+        'ux-menus-native.cjs': 'ux-menus',
+        'ux-documents-native.cjs': 'ux-documents',
         'ux-reading-native.cjs': 'ux-reading',
         'ux-review-native.cjs': 'ux-review',
         'ux-terminal-native.cjs': 'ux-terminal',
@@ -187,7 +193,8 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
     const review = file === 'ux-review-native.cjs'
     const history = file === 'ux-history-native.cjs'
       ? (await import('./workbench-ui/ux-history-fixture.mjs')).longHistory : null
-    const ownBooks = review || history || file === 'ux-terminal-native.cjs' || file === 'ux-visit-native.cjs'
+    const ownBooks = review || history || ['ux-terminal-native.cjs', 'ux-visit-native.cjs',
+      'ux-menus-native.cjs', 'ux-documents-native.cjs'].includes(file)
     const workspace = ownBooks ? path.join(folder, 'books') : project
     if (ownBooks) {
       await initializeBooks(workspace)
@@ -215,7 +222,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
     const side = file === 'side-native.cjs'
     const phases = continuity ? ['seed', 'restore', 'inspect'] :
       access ? ['verified', 'reopened', 'revoked'] :
-      (side || file === 'ux-navigation-native.cjs') ? ['verified', 'reopened'] : ['verified']
+      (side || file === 'ux-navigation-native.cjs' || file === 'ux-documents-native.cjs') ? ['verified', 'reopened'] : ['verified']
     const devEntry = path.join(folder, 'dev-probe.cjs')
     if (mode === 'dev')
       await fs.writeFile(devEntry, quietWindows + 'require(' + JSON.stringify(path.join(scripts, file)) + ')\n', { flag: 'wx' })
