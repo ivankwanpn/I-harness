@@ -218,9 +218,6 @@ async function exercise(win) {
   }
   const file = name => '.neo-file-row[data-path="' + name + '"]'
   const tab = name => '[data-tool-kind=file] [role=tab][title="' + name + '"]'
-  const currentFile = name => ready('active ' + name, (s, name) =>
-    document.querySelector(s)?.ariaSelected === 'true' && document.querySelector('.neo-file-path')?.textContent === name,
-  tab(name), name)
   const fileMenu = async (name, keyboard) => {
     await context(file(name), keyboard)
     await expectMenu('檔案操作', ['開啟檔案', '固定開啟', '加入目前草稿', '複製相對路徑', '複製完整路徑', '在檔案總管中顯示', '用預設程式開啟'])
@@ -231,6 +228,19 @@ async function exercise(win) {
     await ready('conversation', s => !!document.querySelector(s + ':not(:disabled)'), composer)
     const boot = await ui(() => window.neo.request('bootstrap'))
     assert.equal(path.relative(await fs.realpath(workspace), boot.workspace), '')
+    const currentFile = name => ready('loaded file ' + name, (selector, relative, full, expected) => {
+      const selected = document.querySelector(selector)
+      if (selected?.getAttribute('aria-selected') !== 'true' || selected.title !== relative) return false
+      const panel = document.getElementById(selected.getAttribute('aria-controls'))
+      const preview = panel?.querySelector('.neo-file-preview')
+      const header = preview?.querySelector('.neo-file-navigation .neo-file-path')
+      const markdown = relative === 'README.md'
+      if (header?.title !== full || header.textContent !== (markdown ? full : relative)) return false
+      const content = preview.querySelector(markdown ? '.neo-reading-markdown' : 'pre code')
+      if (!content?.getClientRects().length) return false
+      return markdown ? content.textContent.includes(expected) : content.textContent === expected
+    }, tab(name), name, path.join(boot.workspace, name),
+    name === 'README.md' ? 'April closes on day 30.' : files[name])
     await ui(() => {
       const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
       const writes = []
