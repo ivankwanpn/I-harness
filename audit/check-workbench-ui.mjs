@@ -79,6 +79,7 @@ const available = [
     'goal-native.cjs',
     'goal-strip-native.cjs',
     'ptc-native.cjs',
+    'ux-program-native.cjs',
     'usage-native.cjs',
     'usage-profiles-native.cjs',
     'retry-usage-native.cjs',
@@ -152,6 +153,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'goal-native.cjs': 'goal-ui',
         'goal-strip-native.cjs': 'strip-ui',
         'ptc-native.cjs': 'ptc-ui',
+        'ux-program-native.cjs': 'program-activity',
         'usage-native.cjs': 'usage-ui',
         'usage-profiles-native.cjs': 'routes-ui',
         'retry-usage-native.cjs': 'retry-ui',
@@ -187,14 +189,15 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
       IH_NEO_BASE_URL: '',
     }
     delete env.ELECTRON_RUN_AS_NODE
-    if (file === 'ptc-native.cjs') delete env.IH_NEO_DESKTOP_PTC_WRITE_TOOLS
+    if (file === 'ptc-native.cjs' || file === 'ux-program-native.cjs')
+      delete env.IH_NEO_DESKTOP_PTC_WRITE_TOOLS
     // Keep synthetic edits, the manual PTY and the workspace picker in
     // their own tiny fixture directories in both modes.
     const review = file === 'ux-review-native.cjs'
     const history = file === 'ux-history-native.cjs'
       ? (await import('./workbench-ui/ux-history-fixture.mjs')).longHistory : null
     const ownBooks = review || history || ['ux-terminal-native.cjs', 'ux-visit-native.cjs',
-      'ux-menus-native.cjs', 'ux-documents-native.cjs'].includes(file)
+      'ux-menus-native.cjs', 'ux-documents-native.cjs', 'ux-program-native.cjs'].includes(file)
     const workspace = ownBooks ? path.join(folder, 'books') : project
     if (ownBooks) {
       await initializeBooks(workspace)
@@ -261,7 +264,7 @@ if (portable) {
     const packaged = rows('portable')
     assert(dev.length > 0)
     assert.deepEqual(dev.map((x) => x.phase), packaged.map((x) => x.phase))
-    if (file === 'ptc-native.cjs' || file === 'images-native.cjs')
+    if (file === 'ptc-native.cjs' || file === 'ux-program-native.cjs' || file === 'images-native.cjs')
       assert.deepEqual(dev[0].proof, packaged[0].proof)
     if (file === 'ux-history-native.cjs') {
       for (const key of ['pages', 'steps', 'receipts', 'requests', 'changes', 'titles'])

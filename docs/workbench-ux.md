@@ -47,6 +47,24 @@
 - 排隊中的內容會留在佇列。輪到它時，提問和答案會一起顯示。撤回的原文收在「已取消排隊」中，仍可展開查閱。即使前一輪有許多工具紀錄，也能在重新開啟後辨認下一輪的提問。
 - 在同一視窗切換可保留尚未送出的側聊。關閉程式會清掉記憶體中的閱讀位置、其他對話的草稿和附件。重開主對話的文字草稿時，若原來有未保留的附件或引用，會提醒你重新加入。這項提醒只記錄有無遺漏。文字草稿的保留範圍見[工作台互動](workbench-interactions.md)。
 
+## 從工作過程查看實際操作
+
+開啟程式化工具（PTC）時，模型可在一段程式中依序或平行使用多個工具。點開「工作過程」就能看見操作摘要。再點一列看各項操作的先後、狀態與程式輸出。需要核對程式碼時，可再展開「原始資料」。
+
+| 看到的摘要 | 怎麼讀 |
+| --- | --- |
+| 讀取檔案 · README.md | 這次只讀一份檔案。檔名來自實際工具參數。 |
+| 讀取檔案 ×2 | 有兩次讀取。可能是同一檔案的不同段落。 |
+| 搜尋先前輸出 · 讀取會話目標 | 這一列含兩種操作。寬欄最多列三種，窄欄最多兩種。後面的 +N 是其餘呼叫次數。 |
+| 執行終端指令 · 執行月結日檢查 | 後半段是模型寫的用途。實際命令的首行留在展開明細，避免在收合列自動帶出參數。 |
+| 標記目標完成 · 讀取會話目標 | 同一段程式先提交完成操作，再讀回目標。是否成功要看右側狀態。 |
+
+等待核准時顯示待決操作。真正開始後，狀態列顯示最近派送的工具。平行執行時，先派出的工作可能還沒結束。沒有子工具紀錄時只用程式用途或中性標題，畫面不會根據程式文字猜測做過什麼。
+
+收到結果後，以保存的呼叫紀錄更新同一列。即使程式自行處理了工具錯誤，仍會看到該項失敗或「部分未完成」。右側時間包含排隊與等候核准。超過 40 次呼叫時，明細顯示首尾各 20 次，摘要的次數與狀態仍涵蓋全部。查看歷史不會再次執行工具。
+
+對照了 [DSH 的同類活動與次數](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/client/ui-tool/src/client/tool/components/ProgramCallRow.tsx#L73)、[ZCode 的命令摘要](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/ToolCallBlocks/renderers/execute.tsx#L269)和 [OpenCode 2 的程式子列](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/desktop/crates/session-view/src/turns/codemode.rs#L38)。Neo 保留一段程式一列，混合操作直接列出不同名稱，核准、檔案檢閱、計時和輸出都沿用原本的呼叫紀錄。
+
 ## 閱讀、查證與追問
 
 Ctrl+F 搜尋目前會話的已儲存原文。點選結果後，用 F3 或 Shift+F3 逐次移動，Esc 返回搜尋結果。不同位置的同一個字串可分別定位。當 Markdown 呈現後無法核對精確選區時，仍能看到原訊息的位置。查詢和選取位置留在視窗記憶體。
@@ -97,6 +115,7 @@ Ctrl+F 搜尋目前會話的已儲存原文。點選結果後，用 F3 或 Shift
 
 ```powershell
 node audit/check-workbench-ui.mjs "$QaDirectory" "$Runtime" "$PortableFolder" --only=ux
+node audit/check-workbench-ui.mjs "$QaDirectory" "$Runtime" "$PortableFolder" --only=ptc,ux-program
 ```
 
 | 情境 | 可觀察結果 |
@@ -108,3 +127,5 @@ node audit/check-workbench-ui.mjs "$QaDirectory" "$Runtime" "$PortableFolder" --
 | [閱讀與未讀](../audit/workbench-ui/ux-reading-native.cjs) | 往返後量度同一段落的偏移量。可用 `IH_NEO_QA_READING_WINDOW=cover` 讓第二個測試視窗遮住再離開。 |
 | [檢閱、搜尋與引用](../audit/workbench-ui/ux-review-native.cjs) | 驗證 1,100 列明細的兩次變更，對照歷史版本、行號和引用正文。 |
 | [終端機](../audit/workbench-ui/ux-terminal-native.cjs) | 執行測試命令後搜尋輸出並引用。搜尋動作不能把文字寫回終端機。 |
+| [程式內的操作](../audit/workbench-ui/ptc-native.cjs) | 驗證核准前後、重複與混合操作、失敗、純計算及停用後重載的顯示。 |
+| [執行中與目標續輪](../audit/workbench-ui/ux-program-native.cjs) | 用測試工作區的命令核對派送與收據。檢查三種介面語言，再核對一次自動續輪的搜尋、讀檔和結案回讀。 |
