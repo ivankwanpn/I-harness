@@ -48,13 +48,15 @@ pnpm neo acknowledge --workspace . --session review --input-id INPUT_ID --start 
 
 [`managed-command-host.test.mjs`](../apps/desktop/test/managed-command-host.test.mjs) 核對預設模式的逐次核准、拒絕不啟動和完整存取權的連續自動執行。[核准卡測試](../apps/desktop/test/managed-command-approval.test.jsx)核對指令原文、目錄、逾時、警告與單次決定。[工作區工具測試](../packages/local-session/test/managed-commands.test.mjs)核對預設關閉、選項驗證、輸出位置和工具清單。[執行器與輸出保留](../packages/managed-command/README.md) · [桌面說明](desktop.md#受管理的本機指令run_command) · [核准及沙箱次序](projects-and-approvals.md#沙箱與核準的執行次序)
 
-兩種命令皆以主機身分執行，並非沙箱。`run_command`（`environmentMode: managed-minimal`）使用受管理的精簡環境，Windows 不傳入 APPDATA，每個輸出流回傳末尾 32 KiB，逾時嘗試終止。`run_local_command`（`local-user`）在 Windows 保留可用的 APPDATA，回傳開頭 64 KiB；支援背景工作時，等待逾時可取得 jobId。兩者的 CLI 登入狀態可能不同；不要根據單一環境的結果斷言使用者需要重新登入，亦不要輸出憑證。
+兩種命令皆以主機身分執行，並非沙箱。`run_command`（`environmentMode: managed-minimal`）使用受管理的精簡環境，Windows 不傳入 APPDATA 或 LOCALAPPDATA，並在啟動 PowerShell 前設定 `PSModuleAnalysisCachePath=NUL`，避免背景模組快取落在工作區。每個輸出流回傳末尾 32 KiB，逾時嘗試終止。`run_local_command`（`local-user`）在 Windows 保留可用的 APPDATA，回傳開頭 64 KiB；支援背景工作時，等待逾時可取得 jobId。兩者的 CLI 登入狀態可能不同；不要根據單一環境的結果斷言使用者需要重新登入，亦不要輸出憑證。
 
 ## 減少單純讀取與測試的往返
 
-普通工作區可用 `read_files({paths:["src/a.ts","src/b.ts"]})` 依序取得 1–6 個檔案的第一頁，同批重複路徑只讀一次。逐項查看 `errorCode` 及 `nextOffset`；若尚未讀完，用 `read_file` 傳入該檔的 path、version 及 offset。單頁上限 2 KiB，整批結果 JSON 上限 7 KiB，請勿假定已讀完。提案與預設角色不因此獲得普通工作區讀權。
+普通工作區可用 `read_files({paths:["src/a.ts","src/b.ts"]})` 依序取得 1–6 個檔案的第一頁，同批重複路徑只讀一次。重複的成功項目只回傳 `{path, duplicateOf}`，請用 `files[item.duplicateOf]` 取得首次結果（索引由 0 起算）。例如 `[a, a, b, b]` 成功時，第二與第四項各指向 0、2。重複失敗仍逐項保留 `errorCode` 和 `guidance`，建議不會自動執行。逐項查看 `nextOffset`；若尚未讀完，用 `read_file` 傳入該檔的 path、version 及 offset。單頁上限 2 KiB，整批結果 JSON 上限 7 KiB，請勿假定已讀完。提案與預設角色不因此獲得普通工作區讀權。
 
 桌面主代理在有完整存取權、允許執行的一般工作區使用者回合，可直接呼叫 `run_workspace_check({path:"test/unit.test.js"})`，或改用已辨識的 `checkId`（二擇一）。僅限內建 Node 或 Vitest 項目。這是以本機帳戶執行的非沙箱測試，不接受模型指定命令、參數或工作目錄。先讀相關檔案以保留版號，核對實際回執、退出碼和輸出，不能由退出碼猜測通過數。唯讀、子代理、其他授權模式及自訂清單仍依既有流程。
+
+`run_workspace_check` 的原始收據將已讀且可核對的 `observedFileVersions`（舊欄位 `checkedFiles`）與 `testEntryPoints` 分開。後者只列可由命令確認的明確 Node 測試入口；沒有啟動時為空陣列，框架自行探索或無法核對時為 `null`。讀過的檔案不等於測試依賴。沒有量測覆蓋率時 `coverage` 為 `null`，並非零覆蓋率。
 
 遇到 `guidance` 時請依錯誤修正或停止，不要直接重試相同請求。詳見[設計取捨與離線工作負載](agent-efficiency.md)。
 

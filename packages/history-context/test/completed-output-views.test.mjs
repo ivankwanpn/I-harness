@@ -114,6 +114,47 @@ it('retains mixed batches, errors, unverified results and inherited views intact
   expect(await views.select(boundedHistory(budget), turns, owner(), budget)).toBeUndefined()
 })
 
+it('folds alternating large reads only against a newer complete copy in the selected window', async () => {
+  const make = (i, path, letter) => {
+    const page = { path, version: hash(letter), offset: 0, totalBytes: 4096, content: letter.repeat(4096) }
+    const row = exchange(i, JSON.stringify(page))
+    row.source.tool = row.turn.messages[1].toolCalls[0].name = 'read_file'
+    return row
+  }
+  const rows = [make(0, 'a', 'a'), make(1, 'b', 'b'), make(2, 'a', 'a'), make(3, 'b', 'b')]
+  const turns = rows.map(r => r.turn)
+  const views = createCompletedOutputViews(t => rows[turns.indexOf(t)].source, 'teammate')
+  const full = boundedHistory(budget)
+  const plan = await views.select(full, turns, owner(), budget)
+  expect(plan.window.outputExcerpts).toMatchObject({ count: 2, previousTurn: false })
+  expect(plan.window.selectedBytes).toBe(size(plan.messages))
+  for (const [i, path] of ['a', 'b'].entries()) {
+    const short = JSON.parse(plan.messages[i * 4 + 2].content)
+    expect(short.duplicateOf).toBe('later-selected-turn')
+    expect(short.files[0]).toMatchObject({ path, version: hash(path), bytesRead: 4096 })
+    expect(plan.messages[i * 4 + 10].content).toBe(rows[i].source.content)
+  }
+  // Changing the selection must not reuse a stale cached decision for a.
+  const retained = [turns[0], turns[3]].flatMap(t => t.messages)
+  const subset = { messages: retained, tools: [], window: { ...plan.window, selectedBytes: size(retained) } }
+  expect(await views.select(() => subset, turns, owner(), budget)).toBe(subset)
+  expect((await views.select(full, turns, owner(), budget)).messages).toEqual(plan.messages)
+  expect(turns[0].messages[2].content).toContain('a'.repeat(4096))
+})
+
+it('retains valid batch references but never hides malformed or chained references', async () => {
+  const page = { path: 'a', version: hash('a'), totalBytes: 1024, content: 'a'.repeat(1024) }
+  for (const [duplicateOf, valid] of [[0, true], [1, false], [-1, false], ['0', false]]) {
+    const row = exchange(0, JSON.stringify({ files: [page, { path: 'a', duplicateOf }] }))
+    row.source.tool = row.turn.messages[1].toolCalls[0].name = 'read_files'
+    const turns = [row.turn, fileExchange(1).turn, fileExchange(2).turn]
+    const views = createCompletedOutputViews(() => row.source, 'lead')
+    const plan = await views.select(boundedHistory(budget), turns, owner(), budget)
+    if (valid) expect(JSON.parse(plan.messages[2].content).files[1]).toEqual({path: 'a', duplicateOf: 0})
+    else expect(plan).toBeUndefined()
+  }
+})
+
 it('keeps a once-paged 64 KiB result bounded on a cold or warm next turn without adding history tools', async () => {
   const head = 'start output\n',
     tail = '\nend 🧾'

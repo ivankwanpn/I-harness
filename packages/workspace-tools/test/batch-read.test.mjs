@@ -10,6 +10,7 @@ vi.mock('node:fs/promises', async (load) => ({ ...await load(), open }))
 let root, original, tool
 const run = (args, signal = new AbortController().signal) => tool.execute(args, { signal })
 const write = (name, text) => fs.writeFile(path.join(root, name), text)
+const guidance = (nextAction) => ({ nextAction, retrySameRequest: false, message: expect.stringMatching(/\S/) })
 
 beforeEach(async () => {
   open.mockReset().mockImplementation(fs.open)
@@ -63,14 +64,35 @@ it('overlaps independent opens, keeps input order and shares both successes and 
   expect(files.map((file) => file.path)).toEqual(paths)
   expect(files[0]).toMatchObject({ content: '初', totalBytes: 3, version: expect.stringMatching(/^[a-f0-9]{64}$/) })
   expect(files[0]).not.toHaveProperty('nextOffset')
-  expect(files[1]).toEqual({ path: 'denied', errorCode: 'FILE_ACCESS_DENIED' })
-  expect(files[2].errorCode).toBe('FILE_NOT_FOUND')
+  expect(files[1]).toEqual({ path: 'denied', errorCode: 'FILE_ACCESS_DENIED', guidance: guidance('stop') })
+  expect(files[1].guidance.message).not.toContain(root)
+  expect(files[2]).toEqual({ path: 'missing', errorCode: 'FILE_NOT_FOUND', guidance: guidance('find_files') })
   expect(files[3]).toMatchObject({ content: '', totalBytes: 0 })
-  expect(files[4]).toEqual(files[0])
+  expect(files[4]).toEqual({ path: 'first', duplicateOf: 0 })
   expect(files[5]).toEqual(files[1])
   expect(open).toHaveBeenCalledTimes(3)
   await write('first', 'new')
   expect(JSON.parse((await run({ paths: ['first'] })).content).files[0].content).toBe('new')
+})
+
+it('budgets only first pages and references original request indices, not distinct paths or matching text', async () => {
+  const text = '😀漢é'.repeat(227) + '12345' // exactly 2 KiB
+  await write('one', text)
+  await write('two', text)
+  const paths = ['missing', 'one', 'one', 'two', 'one', 'two']
+  const result = await run({ paths })
+  expect(Buffer.byteLength(result.content)).toBeLessThanOrEqual(7 * 1024)
+  const { files } = JSON.parse(result.content)
+  expect(files.map((file) => file.path)).toEqual(paths)
+  expect(files[0].errorCode).toBe('FILE_NOT_FOUND')
+  for (const i of [1, 3]) {
+    expect(files[i]).toMatchObject({ content: text, totalBytes: 2048, version: expect.any(String) })
+    expect(files[i]).not.toHaveProperty('nextOffset')
+  }
+  expect(files[2]).toEqual({ path: 'one', duplicateOf: 1 })
+  expect(files[4]).toEqual({ path: 'one', duplicateOf: 1 })
+  expect(files[5]).toEqual({ path: 'two', duplicateOf: 3 })
+  expect(open).toHaveBeenCalledTimes(2)
 })
 
 it('denies traversal, links, private roots and Git metadata per path, and checks root identity on every read', async () => {
@@ -83,14 +105,14 @@ it('denies traversal, links, private roots and Git metadata per path, and checks
   await write('ok', 'safe')
   const denied = ['../other/data', path.join(other, 'data'), 'link/data', 'private/data', '.git/data']
   const { files } = JSON.parse((await run({ paths: [...denied, 'ok'] })).content)
-  expect(files.slice(0, -1)).toEqual(denied.map((path) => ({ path, errorCode: 'WORKSPACE_PATH_DENIED' })))
+  const refusal = { errorCode: 'WORKSPACE_PATH_DENIED', guidance: guidance('stop') }
+  expect(files.slice(0, -1)).toEqual(denied.map((path) => ({ path, ...refusal })))
+  for (const file of files.slice(0, -1)) expect(file.guidance.message).not.toContain(file.path)
   expect(files.at(-1).content).toBe('safe')
   await fs.rename(root, root + '-old')
   await fs.mkdir(root)
   await write('ok', 'substitute')
-  expect(JSON.parse((await run({ paths: ['ok'] })).content).files).toEqual([
-    { path: 'ok', errorCode: 'WORKSPACE_PATH_DENIED' },
-  ])
+  expect(JSON.parse((await run({ paths: ['ok'] })).content).files).toEqual([{ path: 'ok', ...refusal }])
 })
 
 it('isolates binary, invalid UTF-8 and non-file failures and continues on a pinned UTF-8 byte boundary', async () => {
@@ -100,7 +122,11 @@ it('isolates binary, invalid UTF-8 and non-file failures and continues on a pinn
   const text = 'a'.repeat(2047) + '😀tail'
   await write('large', text)
   const { files } = JSON.parse((await run({ paths: ['binary', 'invalid', 'dir', 'large'] })).content)
-  expect(files.slice(0, 3).map((f) => f.errorCode)).toEqual(['NOT_A_TEXT_FILE', 'INVALID_TEXT_RANGE', 'NOT_A_FILE'])
+  expect(files.slice(0, 3)).toEqual([
+    { path: 'binary', errorCode: 'NOT_A_TEXT_FILE', guidance: guidance('stop') },
+    { path: 'invalid', errorCode: 'INVALID_TEXT_RANGE', guidance: guidance('stop') },
+    { path: 'dir', errorCode: 'NOT_A_FILE', guidance: guidance('find_files') },
+  ])
   const page = files[3]
   expect(page.nextOffset).toBe(2047)
   expect(page.totalBytes).toBe(Buffer.byteLength(text))
@@ -112,26 +138,61 @@ it('isolates binary, invalid UTF-8 and non-file failures and continues on a pinn
   expect((await read.execute(args, ctx)).errorCode).toBe('FILE_CHANGED')
 })
 
-it('bounds serialized JSON including repeated, heavily escaped paths and content without losing the next byte', async () => {
+it('continues from the referenced multilingual page when escaped JSON, not the page limit, cuts it short', async () => {
   const name = '文'.repeat(32), denied = '\u0001'.repeat(200)
-  const text = '\ufeff' + '\u0001"\\😀漢\n'.repeat(120)
+  const text = '\ufeff' + '\u0001\u0001"\\😀漢é\n'.repeat(130)
+  expect(Buffer.byteLength(text)).toBeLessThan(2048)
   await write(name, text)
   const paths = [name, denied, name, denied, name, denied]
   const result = await run({ paths })
   expect(Buffer.byteLength(result.content)).toBeLessThanOrEqual(7 * 1024)
   const { files } = JSON.parse(result.content)
   expect(files.map((file) => file.path)).toEqual(paths)
-  for (const file of files) {
-    if (file.path === denied) expect(file.errorCode).toBe('WORKSPACE_PATH_DENIED')
-    else {
-      expect(file.nextOffset).toBeGreaterThan(0)
-      expect(file.nextOffset).toBeLessThan(file.totalBytes)
-      expect(file.nextOffset).toBe(Buffer.byteLength(file.content))
-      expect(file.content).toBe(Buffer.from(text).subarray(0, file.nextOffset).toString('utf8'))
-      expect(file).toEqual(files[0])
-    }
+  for (const i of [1, 3, 5]) {
+    expect(files[i]).toEqual({ path: denied, errorCode: 'WORKSPACE_PATH_DENIED', guidance: guidance('stop') })
   }
+  for (const i of [2, 4]) expect(files[i]).toEqual({ path: name, duplicateOf: 0 })
   expect(open).toHaveBeenCalledTimes(1)
+
+  const page = files[files[4].duplicateOf]
+  expect(page.totalBytes).toBe(Buffer.byteLength(text))
+  // Even after charging three errors and all paths, the two references take no page shares.
+  expect(page.nextOffset).toBeGreaterThan(1024)
+  expect(page.nextOffset).toBeLessThan(page.totalBytes)
+  expect(page.nextOffset).toBe(Buffer.byteLength(page.content))
+  const read = await workspaceReadTool(root, original)
+  const args = { path: page.path, offset: page.nextOffset, version: page.version }
+  const tail = await read.execute(args, { signal: new AbortController().signal })
+  expect(page.content + JSON.parse(tail.content).content).toBe(text)
+})
+
+it('fits all six errors and their guidance beside the full 4 KiB of escaped paths', async () => {
+  const paths = Array(6).fill('\u0001'.repeat(113))
+  paths[0] += 'x'.repeat(4096 - Buffer.byteLength(JSON.stringify(paths)))
+  expect(Buffer.byteLength(JSON.stringify(paths))).toBe(4096)
+  const result = await run({ paths })
+  expect(Buffer.byteLength(result.content)).toBeLessThanOrEqual(7 * 1024)
+  expect(JSON.parse(result.content).files).toEqual(paths.map((path) => ({
+    path, errorCode: 'WORKSPACE_PATH_DENIED', guidance: guidance('stop'),
+  })))
+  expect(open).not.toHaveBeenCalled()
+})
+
+it('uses only public error codes for guidance, never text from host failures', async () => {
+  await write('changing', 'before')
+  await write('broken', 'text')
+  open.mockImplementation(async (file, flags) => {
+    if (file === path.join(root, 'broken')) throw Error(`FILE_NOT_FOUND: ${file}`)
+    await fs.appendFile(file, '!')
+    return fs.open(file, flags)
+  })
+  const { files } = JSON.parse((await run({ paths: ['changing', 'broken', 'broken'] })).content)
+  expect(files[0]).toEqual({ path: 'changing', errorCode: 'FILE_CHANGED', guidance: guidance('read_file') })
+  expect(files[1]).toEqual({ path: 'broken', errorCode: 'FILE_READ_FAILED', guidance: guidance('stop') })
+  expect(files[1].guidance.message).not.toContain(root)
+  expect(files[1].guidance.message).not.toContain('FILE_NOT_FOUND')
+  expect(files[2]).toEqual(files[1])
+  expect(open).toHaveBeenCalledTimes(2)
 })
 
 it('propagates the original cancellation before and during a read even if it resembles a file failure', async () => {

@@ -145,6 +145,8 @@ Desktop can supply `captureLeadCheck(ctx)` to the teammates service. In an activ
 
 Discovery reads the root manifest and a bounded selection of test files. It examines up to 1,024 entries per directory, the first 64 matching file names and at most 16 supported Vitest scripts. The combined catalog contains at most 32 entries. It does not evaluate project code. The version checks cover the selected entry points rather than every imported dependency. Treat the entire project as executable when approving.
 
+The raw workspace-check receipt separates the observed versions (`observedFileVersions`, with the legacy `checkedFiles` alias when pinned) from `testEntryPoints`. An explicitly named Node test can be identified from the actual command. An unstarted check has an empty list; unknown or framework-discovered entries are `null`. These are not dependency lists or proof of line coverage. `coverage: null` means not measured.
+
 ## Operator workspace checks
 
 `createTeammateActorHost` accepts an optional `workspaceChecks: { runner, catalog?, roles?, approve? }` object. The runner comes from `@ih-neo/workspace-checks` for the same canonical ordinary workspace. A supplied catalog must exactly equal `runner.catalog()`. A declared empty catalog or role list disables ordinary checks.

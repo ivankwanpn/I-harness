@@ -836,13 +836,16 @@ it('pins successful batch items and runs only a fixed, full-access lead check th
   const first = await f.next('model')
   expect(first.offered).toEqual(['run_code'])
   first.reply({ tool:'run_code', id:'batch-check', args:{ code:[
-    "const {files} = await tools.read_files({paths:['unit.test.mjs','missing.txt']})",
+    "const {files} = await tools.read_files({paths:['unit.test.mjs','missing.txt','unit.test.mjs']})",
     "const run = await tools.run_workspace_check({path:'unit.test.mjs'})",
-    "inspect({status:run.status,missing:files[1].errorCode,pin:run.checkedFiles?.[0]?.version===files[0].version})",
+    "inspect({status:run.status,missing:files[1].errorCode,pin:run.checkedFiles?.[0]?.version===files[0].version,",
+    "duplicate:files[2].duplicateOf,action:files[1].guidance.nextAction,observed:run.observedFileVersions.length,",
+    "entry:run.testEntryPoints,coverage:run.coverage})",
   ].join('\n') } })
   const reply = await f.next('model')
   expect(JSON.parse(reply.result.content)).toMatchObject({status:'completed',
-    value:{status:'passed',missing:'FILE_NOT_FOUND',pin:true},
+    value:{status:'passed',missing:'FILE_NOT_FOUND',pin:true,duplicate:0,action:'find_files',observed:1,
+      entry:['unit.test.mjs'],coverage:null},
     calls:[{tool:'read_files'}, {tool:'run_workspace_check',check:{approvalSource:'lead',status:'passed',exitCode:0}}],
   })
   reply.reply({tool:'run_code',id:'repeat',args:{code:[

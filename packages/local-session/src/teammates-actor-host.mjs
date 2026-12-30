@@ -21,7 +21,7 @@ import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 import { completionUsage } from './teammate-usage.mjs'
 import { createTeammateProgressTool } from './teammate-progress.mjs'
-import { checkedWorkspaceFiles, turnVerification } from './teammate-verification.mjs'
+import { checkedWorkspaceFiles, turnVerification, workspaceCheckResult } from './teammate-verification.mjs'
 import { nativeWorkspaceChecks } from './discover-workspace-checks.mjs'
 import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
@@ -292,7 +292,7 @@ function createWorkspaceCheckTool(runner, checks, sessionId, log, workspace) {
     definition: {
       name: WORKSPACE_CHECK_TOOL_NAME,
       description:
-        'Request ONE listed ordinary-workspace check by checkId. Every invocation needs one approval (lead or human) and returns a structured process receipt. Read the relevant changed files in this turn before checking to bind their versions to the receipt. ' +
+        'Request ONE listed ordinary-workspace check by checkId. Every invocation needs one approval (lead or human) and returns a structured process receipt. Read changed files first. Observed versions are not coverage. ' +
         `${WORKSPACE_CHECK_UNCONFINED_WARNING} Available checks: ${listed}`,
       inputSchema: {
         type: 'object',
@@ -324,8 +324,7 @@ function createWorkspaceCheckTool(runner, checks, sessionId, log, workspace) {
           key => workspace.ptcRuns(sessionId, log.records()[0].digest).recover(log, key),
         ).catch(() => undefined)
         const receipt = await runner.run(checkId, { signal: ctx.signal })
-        const checkedFiles = await confirm?.().catch(() => undefined)
-        return { content: JSON.stringify({ ...receipt, ...(checkedFiles && { checkedFiles }) }) }
+        return workspaceCheckResult(receipt, await confirm?.().catch(() => undefined))
       } catch (error) {
         return { errorCode: 'WORKSPACE_CHECK_RUN_FAILED', content: errorText(error, 'Workspace check runner failed.') }
       }

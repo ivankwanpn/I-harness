@@ -78,6 +78,10 @@ function environmentFor(base, platform, privateDir) {
       if (typeof value === 'string' && !value.includes('\0') && WINDOWS_ENV.has(key.toUpperCase())) out[key] = value
     }
     if (!Object.keys(out).some((key) => key.toUpperCase() === 'PATH')) out.PATH = 'C:\\Windows\\System32'
+    // Without LOCALAPPDATA, Windows PowerShell 5.1 can write its delayed
+    // module cache relative to cwd. Set the documented no-cache device
+    // before spawning, including runs without a private output directory.
+    out.PSModuleAnalysisCachePath = 'NUL'
   } else {
     const pathKey = Object.keys(base).find((key) => key === 'PATH')
     out.PATH = typeof base[pathKey] === 'string' && !base[pathKey].includes('\0') ? base[pathKey] : '/usr/local/bin:/usr/bin:/bin'

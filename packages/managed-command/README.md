@@ -17,6 +17,7 @@ Neo 普通工作區使用的前景命令套件。套件只負責**啟動一次�
 
 - 平台 shell：Windows 系統內建 Windows PowerShell（`-NoLogo -NoProfile -NonInteractive -Command`，UTF-8 輸出）；其他平台 `/bin/sh -c <command>`。每次係 fresh child，標準輸入關閉，沒有背景工作、stdin、環境參數或持續 shell session。
 - `cwd` 固定為 canonical workspace；不接受模型傳 cwd。啟動前核對目錄 device/inode、realpath 和可選 `assertWorkspace`；工作區被替換即拒絕。
+- 受管 Windows PowerShell 啟動前固定設定 `PSModuleAnalysisCachePath=NUL`，避免在沒有 `LOCALAPPDATA` 時於工作區建立延遲的模組快取。不改變主機設定、POSIX 環境或本機使用者指令的行為。
 - 不會繼承完整環境。Windows 只保留系統必要 allowlist（SystemRoot、WINDIR、ComSpec、PATHEXT、PATH 等），POSIX 只保留 PATH、安全 locale。設定 `outputDir` 時 HOME/USERPROFILE（或 Windows TEMP/TMP）指向此次 private run dir；其他 API key/token 不會傳承。任意命令仍可讀本機檔案或憑證，環境清理唔係 sandbox。
 - timeout 預設 **120000 ms**，範圍 100–600000 ms；`AbortSignal` 會取消。未 spawn 前取消回 `cancelled-before-spawn`；啟動後 timeout／取消會嘗試殺 process tree。Windows 用 taskkill /PID /T /F；POSIX 用 detached process group 的 TERM→KILL。
 - 終止樹有平台限制：Windows taskkill 只追當時可見樹，root 已早退或子程序逃脫時可能未確認。不能確認時回 `cleanup-unconfirmed`，工具輸出另有 `outcomeUnknown:true`；唔會自動重試。成敗／不確定性以 receipt 為準。

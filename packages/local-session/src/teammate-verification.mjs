@@ -1,6 +1,26 @@
 import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { programReceipts } from './ptc-receipts.mjs'
 
+// Raw check receipts only. A successful read pins a version, not a test
+// dependency. A framework that discovers its own tests has no proven file list.
+export function workspaceCheckResult(receipt, observedFileVersions) {
+  const { argv, status } = receipt
+  const unrun = receipt.closeObserved === null || status === 'spawn-error'
+  let testEntryPoints = unrun ? [] : null
+  if (receipt.closeObserved === true && (status === 'passed' || status === 'failed') &&
+      Array.isArray(argv) && argv.length === 3 && typeof argv[0] === 'string' && /(?:^|[\\/])node(?:\.exe)?$/i.test(argv[0]) &&
+      argv[1] === '--test' && typeof argv[2] === 'string' &&
+      /^(?:\.\/)?(?:[\p{L}\p{N}_][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_][\p{L}\p{N}_.-]*\.[cm]?js$/u.test(argv[2]))
+    testEntryPoints = [argv[2].replace(/^\.\//, '')]
+  return { content: JSON.stringify({
+    ...receipt,
+    testEntryPoints, coverage: null,
+    observedFileVersions: observedFileVersions ?? [],
+    // Compatibility with older check evidence readers. Do not interpret as coverage.
+    ...(observedFileVersions && { checkedFiles: observedFileVersions }),
+  }) }
+}
+
 // The tool already had permission to read these files in this turn. Pin
 // only those versions, without enumerating the project or following paths
 // from a model answer. A missing pin must never turn into a newer version.
@@ -10,7 +30,7 @@ export async function checkedWorkspaceFiles(history, ctx, workspace, readProgram
     if (name !== 'read_file' && name !== 'read_files') return
     const value = JSON.parse(content)
     for (const file of name === 'read_files' ? value.files : [value]) {
-      if (!file.errorCode && typeof file.path === 'string' && /^[a-f0-9]{64}$/.test(file.version))
+      if (!file.errorCode && file.duplicateOf === undefined && typeof file.path === 'string' && /^[a-f0-9]{64}$/.test(file.version))
         files.set(file.path, file.version)
     }
   }

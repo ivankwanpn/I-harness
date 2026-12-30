@@ -1,13 +1,32 @@
 import { createPtcRunCodeTool, loadPtcQuickJsRuntime, normalizePtcConfig } from '../src/ptc-host.mjs'
 import { programResultText } from '../src/ptc-registry.mjs'
 import { it, expect } from 'vitest'
-import { checkEvidence, turnVerification } from '../src/teammate-verification.mjs'
+import { checkEvidence, turnVerification, workspaceCheckResult } from '../src/teammate-verification.mjs'
 import { summarizeTeammateTurn } from '../src/teammates-actor-host.mjs'
 
 const tool = 'run_workspace_check'
 const payload = { kind: 'workspace-check-receipt', checkId: 'unit', exitCode: 0, status: 'passed',
   closeObserved: true, truncated: false, stdout: 'private log', argv: ['private argument'] }
 const fact = changes => ({ content: JSON.stringify({ ...payload, ...changes }) })
+
+it('separates rechecked versions, a concrete test entry and unknown coverage without extending summaries', () => {
+  const observed = ['test/測試.test.mjs', 'docs/unused.md'].map(path => ({ path, version: 'a'.repeat(64) }))
+  const argv = ['C:/Node/node.exe', '--test', './test/測試.test.mjs']
+  const current = workspaceCheckResult({ ...payload, argv }, observed)
+  expect(JSON.parse(current.content)).toMatchObject({ observedFileVersions: observed, checkedFiles: observed,
+    testEntryPoints: ['test/測試.test.mjs'], coverage: null })
+  expect(checkEvidence(tool, current)).toEqual(checkEvidence(tool, fact()))
+  const result = overrides => JSON.parse(workspaceCheckResult({ ...payload, argv, ...overrides }).content)
+  expect(result({status:'failed',exitCode:1})).toMatchObject({ status:'failed', exitCode:1,
+    testEntryPoints:['test/測試.test.mjs'], observedFileVersions:[], coverage:null })
+  expect(result({})).not.toHaveProperty('checkedFiles')
+  for (const args of [['node','--test'], ['node','vitest.mjs','run'], ['other','--test','a.js'],
+    ['node','--test','../outside.test.js'], ['node','--test','*.test.mjs']])
+    expect(result({argv:args}).testEntryPoints).toBeNull()
+  expect(result({status:'timeout', closeObserved:false}).testEntryPoints).toBeNull()
+  expect(result({status:'denied', closeObserved:null, exitCode:null}).testEntryPoints).toEqual([])
+  expect(result({status:'spawn-error', closeObserved:false, exitCode:null}).testEntryPoints).toEqual([])
+})
 
 it('requires actual completion, a valid receipt and complete evidence before reporting a passed check', () => {
   expect(checkEvidence('read_file', fact())).toBeUndefined()

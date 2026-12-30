@@ -94,6 +94,7 @@ it('discovers instructions only for successful batch paths and keeps the origina
   await model.generate(req, () => {})
   const content = JSON.stringify({ files: [
     { path: 'src/a', version: 'a'.repeat(64), content: 'text' },
+    { path: 'src/a', duplicateOf: 0 },
     { path: 'absent/b', errorCode: 'FILE_NOT_FOUND' },
   ] })
   const tool = guides.afterTool({ definition: { name: 'read_files' }, execute: async () => ({ content }) })

@@ -313,9 +313,10 @@ it.each([false, true])('applies the lead approval only to the first matching bui
   expect(f.confirmations.map(c => c.checkId)).toEqual(prompted)
   expect(f.notices.filter(n => n.type === 'workspace-check/pending')).toHaveLength(prompted.length)
   expect(f.childPackets.slice(1).map(p => JSON.parse(p.result.content))).toMatchObject([
-    { checkId: otherId, status: 'denied', exitCode: null },
-    { checkId, schemaVersion: 2, approvalSource: revoked ? 'human' : 'lead', status: revoked ? 'denied' : 'passed', exitCode: revoked ? null : 0 },
-    { checkId, status: 'denied', exitCode: null },
+    { checkId: otherId, status: 'denied', exitCode: null, testEntryPoints: [] },
+    { checkId, schemaVersion: 2, approvalSource: revoked ? 'human' : 'lead', status: revoked ? 'denied' : 'passed',
+      exitCode: revoked ? null : 0, observedFileVersions: [], coverage: null, testEntryPoints: revoked ? [] : ['unit.test.mjs'] },
+    { checkId, status: 'denied', exitCode: null, testEntryPoints: [] },
   ])
   const runs = path.join(f.workspace, 'check-runs.txt')
   if (revoked) expect(existsSync(runs)).toBe(false)

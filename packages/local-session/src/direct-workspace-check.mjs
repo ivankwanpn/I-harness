@@ -2,7 +2,7 @@
 // consume(), which spends the per-call host decision even on malformed input.
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { nativeWorkspaceChecks } from './discover-workspace-checks.mjs'
-import { checkedWorkspaceFiles } from './teammate-verification.mjs'
+import { checkedWorkspaceFiles, workspaceCheckResult } from './teammate-verification.mjs'
 
 export function directWorkspaceCheck(workspace, sessionId, log, consume) {
   return {
@@ -10,7 +10,7 @@ export function directWorkspaceCheck(workspace, sessionId, log, consume) {
     requiredApprovalPolicy: 'full-access',
     definition: {
       name: 'run_workspace_check',
-      description: 'Run one built-in workspace test without a teammate (unconfined). Supply exactly one Node test path or listed checkId. No shell or custom arguments. Read relevant files first for version evidence. Inspect exitCode and output; do not infer test counts.',
+      description: 'Run one built-in workspace test without a teammate (unconfined). Supply exactly one Node test path or listed checkId. No shell or custom arguments. Read relevant files first. Observed versions are not coverage. Inspect exitCode and output; do not infer test counts.',
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: { path: { type: 'string', description: 'Exact relative Node test file, e.g. test/unit.test.js.' },
@@ -45,8 +45,7 @@ export function directWorkspaceCheck(workspace, sessionId, log, consume) {
       ).catch(() => undefined)
       if (!current()) return denied
       const receipt = await runner.run(checkId, { signal: ctx.signal })
-      const checkedFiles = await confirm?.().catch(() => undefined)
-      return { content: JSON.stringify({ ...receipt, ...(checkedFiles && { checkedFiles }) }) }
+      return workspaceCheckResult(receipt, await confirm?.().catch(() => undefined))
     },
   }
 }

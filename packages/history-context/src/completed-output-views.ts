@@ -59,14 +59,24 @@ function matchesAnchor(anchor: string | undefined, revision: number) {
 // Keep file identity, not a claim that it is still current. Mixed batches,
 // failed reads and additional instructions must never silently disappear.
 type ReadMode = 'lead' | 'teammate'
-function fileView(content: string, tool: string, mode: ReadMode, ref: string) {
+const largeReadBytes = 4 * 1024
+function fileView(content: string, tool: string, mode: ReadMode, ref: string, large: boolean) {
   let input
   try { input = JSON.parse(content) } catch { return }
   const pages = tool === 'read_files' ? input?.files : [input]
   if (!Array.isArray(pages) || !pages.length || pages.length > 6) return
   const files = []
-  for (const p of pages) {
-    if (!p || p.errorCode || typeof p.path !== 'string' || typeof p.content !== 'string' ||
+  for (const [index, p] of pages.entries()) {
+    if (tool === 'read_files' && p?.duplicateOf !== undefined) {
+      const first = p.duplicateOf
+      // A reference is valid only for the first complete row of the same path.
+      if (!Number.isInteger(first) || first < 0 || first >= index || pages[first]?.path !== p.path ||
+          pages.findIndex(row => row?.path === p.path) !== first ||
+          Object.keys(p).some(key => key !== 'path' && key !== 'duplicateOf')) return
+      files.push({ path: p.path, duplicateOf: first })
+      continue
+    }
+    if (!p || p.errorCode || p.duplicateOf !== undefined || typeof p.path !== 'string' || typeof p.content !== 'string' ||
         typeof p.version !== 'string' || !digestPattern.test(p.version) ||
         !Number.isSafeInteger(p.totalBytes) || p.totalBytes < 0 ||
         !Number.isSafeInteger(p.offset ?? 0) || (p.offset ?? 0) < 0) return
@@ -74,7 +84,7 @@ function fileView(content: string, tool: string, mode: ReadMode, ref: string) {
       offset: p.offset ?? 0, bytesRead: Buffer.byteLength(p.content) })
   }
   return JSON.stringify({ projection: 'historical-file-read', files,
-    ...(mode === 'lead' ? { reader: 'read_saved_output', outputRef: ref } : { duplicateOf: 'last-completed-turn' }),
+    ...(mode === 'lead' ? { reader: 'read_saved_output', outputRef: ref } : { duplicateOf: large ? 'later-selected-turn' : 'last-completed-turn' }),
     note: 'Historical version only. Read again before editing.' })
 }
 
@@ -113,7 +123,7 @@ function projectResult(
   const { content, ref, sourceBirth, requestAnchor, resultAnchor } = source
   if (readMode) {
     if (source.provenance !== 'native' || source.errorCode || message.isError || message.errorCode || message.images?.length) return
-    const text = fileView(content, tool, readMode, ref)
+    const text = fileView(content, tool, readMode, ref, Buffer.byteLength(message.content) >= largeReadBytes)
     if (!text) return
     const projected = Object.freeze({ ...message, content: renderToolContent(text, source.modelContext) })
     const savedBytes = Buffer.byteLength(JSON.stringify(message)) - Buffer.byteLength(JSON.stringify(projected))
@@ -270,22 +280,12 @@ export function createCompletedOutputViews(lookup: CompletedOutputLookup, readMo
       if (!originalTurns.length || base?.messages.length === 0) return base
       const selected = base && new Set(base.messages)
       const views = new Map<Message, { view: OutputView; turn: CompletedTurn } | null>()
-      // Preserve the most recent handoff, and two turns for a lead. A child
-      // never receives a reference to an unmounted saved-output reader.
-      const keep = readMode === 'teammate' ? 1 : 2
-      // Children have no saved-output reader. Replace only exact duplicates
-      // whose full text remains in this selection, not a pointer to a file
-      // that may have changed since the older read.
-      const copies = new Set<string>()
-      if (readMode === 'teammate') {
-        for (const [message, candidate] of candidatesOf(originalTurns.at(-1)!)) {
-          if (candidate && (!selected || selected.has(message)) && !message.isError &&
-              !message.errorCode && !message.images?.length)
-            copies.add(candidate.tool + '\0' + message.content)
-        }
-        if (!copies.size) return base
-      }
-      for (const [position, turn] of originalTurns.entries()) {
+      // A child has no saved-output reader. Walk backwards so a folded result
+      // always has a newer, selected, verbatim copy, never another marker.
+      // For small reads only consider the last handoff, as before.
+      const copies = new Map<string, number>()
+      for (let position = originalTurns.length - 1; position >= 0; position--) {
+        const turn = originalTurns[position]!
         for (const [message, candidate] of candidatesOf(turn)) {
           if (selected && !selected.has(message)) continue
           if (!candidate || views.has(message)) {
@@ -294,13 +294,24 @@ export function createCompletedOutputViews(lookup: CompletedOutputLookup, readMo
           }
           const { index, tool, request } = candidate
           const fileMode = (tool === 'read_file' || tool === 'read_files') ? readMode : undefined
-          if (fileMode && position >= originalTurns.length - keep) continue
-          if (fileMode === 'teammate' && !copies.has(tool + '\0' + message.content)) continue
+          if (fileMode === 'lead' && position >= originalTurns.length - 2) continue
+          if (fileMode === 'teammate') {
+            if (message.isError || message.errorCode || message.images?.length) continue
+            const key = tool + '\0' + message.content
+            const newer = copies.get(key)
+            if (newer === undefined) {
+              if (position === originalTurns.length - 1 || Buffer.byteLength(message.content) >= largeReadBytes)
+                copies.set(key, position)
+              continue
+            }
+            if (newer === position) continue
+          }
           if (candidate.view === undefined)
             candidate.view =
               projectResult(message, turn, index, tool, request, lookup(turn, index), current.sessionId, fileMode) ??
               null
-          if (candidate.view) views.set(message, { view: candidate.view, turn })
+          if (!candidate.view) continue
+          views.set(message, { view: candidate.view, turn })
         }
       }
       if (!views.size) return base

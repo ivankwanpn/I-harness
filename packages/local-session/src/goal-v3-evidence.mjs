@@ -680,15 +680,21 @@ function executableCheck(row, jobs, revision, root) {
   if (check.status !== 'passed') return { tool: name, id, status: check.status }
   if (id !== check.id) return { tool: name, id, status: 'unknown' }
   if (name === 'run_workspace_check') {
-    if (!Array.isArray(value.checkedFiles) || !value.checkedFiles.length)
-      return { tool: name, id, status: 'unversioned' }
+    // Observations attest to file versions, not dependencies or measured coverage.
+    // Keep accepting old receipts, but fail closed on contradictory dual fields.
+    const pins = value.checkedFiles
+    if (!Array.isArray(pins) || !pins.length) return { tool: name, id, status: 'unversioned' }
+    const observed = value.observedFileVersions
+    if (observed !== undefined && (!Array.isArray(observed) || observed.length !== pins.length ||
+        observed.some((pin, i) => !pin || pin.path !== pins[i]?.path || pin.version !== pins[i]?.version)))
+      return { tool: name, id, status: 'unknown' }
     const argv = value.argv
     const executable = Array.isArray(argv) && typeof argv[0] === 'string' &&
       argv[0].split(/[\\/]/).at(-1).replace(/\.(?:cmd|exe)$/i, '')
     const target = executable && !/\s/u.test(executable) &&
       argv.slice(1).every(arg => typeof arg === 'string' && arg && !/\s/u.test(arg))
       ? testRunner([executable, ...argv.slice(1)].join(' ')) : undefined
-    return { tool: name, id, status: 'passed', files: value.checkedFiles, ...target }
+    return { tool: name, id, status: 'passed', files: pins, ...target }
   }
   return { tool: name, id, revision: value.revision,
     status: version(revision) && value.revision === revision ? 'passed' : 'stale' }
@@ -942,10 +948,10 @@ async function inspect(source, goal, ctx, events) {
     required.ids.delete((tool === 'run_confined_snapshot_command' ? 'commandId=' : 'checkId=') + id)
     const versions = []
     if (pins) {
-      const coverage = new Map(pins.map(pin => [pin.path, pin.version]))
+      const pinnedVersions = new Map(pins.map(pin => [pin.path, pin.version]))
       for (const [path, write] of files) {
-        if (coverage.get(path) !== write.value.version || !precedes(write, row))
-          return missing('A workspace check does not cover every final change. Verify the delivered versions.')
+        if (pinnedVersions.get(path) !== write.value.version || !precedes(write, row))
+          return missing('The workspace check did not verify every final file version. Read the changed files and verify again.')
       }
     }
     for (const { path, version } of pins ?? []) {

@@ -96,12 +96,16 @@ it('labels the managed environment without forwarding Windows APPDATA or reporti
   })
   const tool = managedCommandTool({
     ...options, platform: 'win32', spawnImpl,
-    env: { APPDATA: 'fixture-profile', AppData: 'fixture-profile', FAKE_API_TOKEN: 'must-not-leak' },
+    env: { APPDATA: 'fixture-profile', AppData: 'fixture-profile', LOCALAPPDATA: 'fixture-profile',
+      psmoduleanalysiscachepath: 'fixture-cache', FAKE_API_TOKEN: 'must-not-leak' },
   })
   const result = await tool.execute({ command: 'fixture' }, { signal: new AbortController().signal })
   expect(JSON.parse(result.content)).toMatchObject({ status: 'completed', environmentMode: 'managed-minimal', sandbox: false })
   const keys = Object.keys(spawnImpl.mock.calls[0][2].env).map(key => key.toUpperCase())
   expect(keys).not.toContain('APPDATA')
+  expect(keys).not.toContain('LOCALAPPDATA')
+  expect(keys.filter(key => key === 'PSMODULEANALYSISCACHEPATH')).toHaveLength(1)
+  expect(spawnImpl.mock.calls[0][2].env.PSModuleAnalysisCachePath).toBe('NUL')
   expect(keys).not.toContain('FAKE_API_TOKEN')
   expect(result.content).not.toMatch(/fixture-profile|must-not-leak/)
   const refused = await tool.execute({ command: 'fixture', environmentMode: 'local-user' }, {})
@@ -136,6 +140,20 @@ it('preserves a nonzero exit as a normal completed receipt without retrying', as
   expect(receipt.exitCode).toBe(7)
   expect(receipt.errorCode).toBeUndefined()
 })
+
+it.skipIf(process.platform !== 'win32')('keeps delayed PowerShell module analysis out of the workspace', async () => {
+  // Cache writes can occur well after startup. Test the real shell, not only the spawn options.
+  await Promise.all([undefined, outputDir].map(async outputDir => {
+    const root = await mkdtemp(path.join(base, 'shell-cache-'))
+    const identity = await stat(root, { bigint: true })
+    const result = await runManagedCommand({
+      command: '$env:PSModuleAnalysisCachePath; Start-Sleep -Seconds 18', timeoutMs: 32000,
+    }, { workspace: root, identity, outputDir })
+    expect(result).toMatchObject({ status: 'completed', exitCode: 0 })
+    expect(result.stdout.trim()).toBe('NUL')
+    expect(await readdir(root)).toEqual([])
+  }))
+}, 40000)
 
 it.skipIf(process.platform !== 'win32')('uses the final PowerShell status even after a handled native failure', async () => {
   for (const [command, expected] of [

@@ -601,6 +601,19 @@ it.each([{ exitCode: 1 }, { status: 'running' }, { cancelled: true }, { signal: 
   },
 )
 
+it.each([true, false])('requires matching file-version evidence independently of entry metadata (%s)', async matches => {
+  const f = await filePair('Run `node --test labels.test.mjs`.', ['labels.test.mjs'])
+  const page = await f.recordRead(0)
+  const pin = { path: page.path, version: page.version }
+  f.record('run_workspace_check', { checkId: 'labels' }, {
+    kind: 'workspace-check-receipt', checkId: 'labels', status: 'passed', exitCode: 0,
+    closeObserved: true, truncated: false, argv: ['node', '--test', './labels.test.mjs'],
+    checkedFiles: [pin], observedFileVersions: [matches ? pin : { ...pin, path: 'other.js' }],
+    testEntryPoints: ['labels.test.mjs'], coverage: null,
+  })
+  expect((await f.complete()).errorCode).toBe(matches ? undefined : pending)
+})
+
 it.each([
   [['/usr/local/bin/node', '--test', 'labels.test.mjs'], true],
   [['node', '--test labels.test.mjs'], false],

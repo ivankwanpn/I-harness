@@ -192,14 +192,20 @@ it(
     step = await submit('automatic', 'full-access')
     expect(step.offered).toContain('run_workspace_check')
     expect(step.offered).toContain('read_files')
-    step.reply({ tool: 'read_files', id: 'pin', args: { paths: ['unit.test.mjs', 'missing.txt'] } })
+    step.reply({ tool: 'read_files', id: 'pin', args: { paths: ['unit.test.mjs', 'missing.txt', 'marker.txt', 'unit.test.mjs'] } })
     step = await next('model')
     const { files } = JSON.parse(step.result.content)
-    expect(files[1].errorCode).toBe('FILE_NOT_FOUND')
+    expect(files[1]).toMatchObject({ errorCode: 'FILE_NOT_FOUND', guidance: { nextAction: 'find_files', retrySameRequest: false } })
+    expect(files[3]).toEqual({ path: 'unit.test.mjs', duplicateOf: 0 })
     step.reply({ tool: 'run_workspace_check', id: 'fixed', args: { path: 'unit.test.mjs' } })
     step = await next('model')
-    expect(JSON.parse(step.result.content)).toMatchObject({ kind: 'workspace-check-receipt', status: 'passed',
-      approvalSource: 'lead', exitCode: 0, checkedFiles: [{ path: 'unit.test.mjs', version: files[0].version }] })
+    const receipt = JSON.parse(step.result.content)
+    expect(receipt).toMatchObject({ kind: 'workspace-check-receipt', status: 'passed',
+      approvalSource: 'lead', exitCode: 0, testEntryPoints: ['unit.test.mjs'], coverage: null })
+    expect(receipt.observedFileVersions).toEqual([
+      { path: 'unit.test.mjs', version: files[0].version }, { path: 'marker.txt', version: files[2].version },
+    ])
+    expect(receipt.checkedFiles).toEqual(receipt.observedFileVersions)
     step.reply({ tool: 'run_workspace_check', id: 'unlisted', args: { path: 'marker.txt' } })
     step = await next('model')
     expect(step.result.content).toContain('INVALID_WORKSPACE_CHECK_ARGUMENT')

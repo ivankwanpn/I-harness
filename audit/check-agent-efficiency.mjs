@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { createTeamBoardService, createTeammatesService, localWorkspace, withResource } from '@ih-neo/local-session'
 
 const role = 'test_engineer', roundCount = 8, bytesPerFile = 1024
-const files = new Map(['a', 'b', 'c'].map(letter => [letter + '.txt', letter.repeat(bytesPerFile)]))
-const paths = [...files.keys()]
-const prompt = `Read ${paths.join(', ')} in full.`
+const fixture = (letters, size) => letters.map(letter => [letter + '.txt', letter.repeat(size)])
+const files = fixture(['a', 'b', 'c'], bytesPerFile)
+const paths = files.map(([path]) => path)
 const answer = 'Review finished.'
 const root = { sessionId: 'teammates-local-session', birth: 'b'.repeat(64) }
 const config = {
@@ -20,7 +20,7 @@ const config = {
   },
 }
 
-function script(mode, round) {
+function script(mode, round, paths) {
   if (mode === 'batch') return [[{ id: `read-${round}-0`, name: 'read_files', argumentsJson: JSON.stringify({ paths }) }]]
   const reads = paths.map((path, i) => ({
     id: `read-${round}-${i}`, name: 'read_file', argumentsJson: JSON.stringify({ path }),
@@ -31,7 +31,7 @@ function script(mode, round) {
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value))
 const counters = () => ({ generateCalls: 0, toolsBytes: 0, instructionsBytes: 0, messagesBytes: 0, historyBytes: 0, inputBytes: 0 })
 
-function checkRound(frames, plan, receipt) {
+function checkRound(frames, plan, receipt, prompt, expected) {
   assert.equal(receipt?.status, 'completed', receipt?.summary)
   assert.equal(JSON.parse(receipt.summary).answer, answer)
   assert.equal(frames.length, plan.length + 1)
@@ -62,12 +62,12 @@ function checkRound(frames, plan, receipt) {
       }
     }
   }
-  assert.deepEqual(received, [...files])
+  assert.deepEqual(received, expected)
   row.inputBytes = row.toolsBytes + row.instructionsBytes + row.messagesBytes
   return row
 }
 
-async function measure(workspace, directory, { mode = 'serial', fresh = false, board = false }) {
+async function measure(workspace, directory, { mode = 'serial', fresh = false, board = false, alternatingFiles }) {
   const taskBoard = board ? createTeamBoardService(workspace.storage, join(directory, 'board'), {
     ...root, config: { rootId: root.sessionId, rootName: 'lead', maxTasks: 2 }, authorize: workspace.assertWorkspace,
   }) : undefined
@@ -91,11 +91,14 @@ async function measure(workspace, directory, { mode = 'serial', fresh = false, b
     }),
   })
   return withResource(service, async team => {
-    const rounds = [], totals = counters(), sessions = new Set()
+    const rounds = [], totals = counters(), sessions = new Set(), turns = new Set()
     let toolNames
     for (let round = 1; round <= roundCount; round++) {
+      const expected = alternatingFiles ? [alternatingFiles[(round - 1) % alternatingFiles.length]] : files
+      const roundPaths = expected.map(([path]) => path)
+      const prompt = `Read ${roundPaths.join(', ')} in full.`
       frames = []
-      plan = script(mode, round)
+      plan = script(mode, round, roundPaths)
       const name = `tester-${fresh ? round : 1}`
       if (fresh || round === 1)
         await team.spawn({ role, name, description: 'Review files', prompt, operationId: `spawn-${round}` })
@@ -104,7 +107,10 @@ async function measure(workspace, directory, { mode = 'serial', fresh = false, b
       assert.equal(reply.timedOut, false)
       assert.equal(reply.agents[0].name, name)
       assert.equal(reply.agents[0].role, role)
-      const row = checkRound(frames, plan, reply.agents[0].lastReceipt)
+      const receipt = reply.agents[0].lastReceipt
+      const row = checkRound(frames, plan, receipt, prompt, expected)
+      turns.add(receipt.turnId)
+      assert.equal(turns.size, round)
       sessions.add(frames[0].sessionId)
       assert.equal(sessions.size, fresh ? round : 1)
       assert.equal(frames[0].tools.some(tool => tool.name === 'team_task_get'), board)
@@ -121,7 +127,7 @@ async function run(options) {
   try {
     const work = join(directory, 'workspace')
     await mkdir(work)
-    for (const [path, content] of files) await writeFile(join(work, path), content)
+    for (const [path, content] of options.alternatingFiles ?? files) await writeFile(join(work, path), content)
     const workspace = await localWorkspace(work, { home: join(directory, 'home') })
     return await withResource(workspace, ws => measure(ws, directory, options))
   } finally {
@@ -136,6 +142,8 @@ const cases = {
   reuseThreeCalls: await run({ mode: 'grouped' }),
   reuseBatch: reuseSerial.toolNames.includes('read_files') ? await run({ mode: 'batch' }) : { status: 'unavailable' },
   reuseThreeCallsWithBoard: await run({ mode: 'grouped', board: true }),
+  // A/B/A/B puts the last identical read two turns back. Measure history without assuming it shrinks.
+  reuseAlternatingLarge: await run({ alternatingFiles: fixture(['a', 'b'], 4096) }),
 }
 console.log(JSON.stringify({
   role, roundCount, paths, bytesPerFile,

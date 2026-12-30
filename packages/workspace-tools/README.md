@@ -24,7 +24,15 @@ console.log(page.content)
 
 ## 批次讀取
 
-`await workspaceBatchReadTool(workspace, original)` 建立 `read_files`，僅接受 `{ paths: string[] }`。1–6 個相對路徑的 JSON 最多 4 KiB；逐檔套用實體工作區讀取檢查。同批重複路徑共用讀取，`files` 保留順序與個別錯誤。第一頁最多 2 KiB，總 JSON 最多 7 KiB。依每份回傳的 `nextOffset` 和 `version` 配合 `read_file` 續讀；取消會停止整批。
+`await workspaceBatchReadTool(workspace, original)` 建立唯讀的 `read_files`，僅接受 `{ paths: string[] }`。以 `/` 分隔的工作區相對路徑限 1–6 個，每個最多 2048 個 UTF-16 單位，`paths` 陣列的 JSON 最多 4 KiB。逐檔核對實體路徑、工作區身分與排除規則，取消會停止整批。
+
+解析 `content` 得到 `{ files }`，每個位置對應原請求的同一個位置。同批內只有字串完全相同的路徑共用一次讀取，不會因為內容相同而合併不同路徑。
+
+- 首次成功的項目含 `path`、`content`、`version`、`totalBytes`。若有 `nextOffset`，用 `read_file({ path, offset: nextOffset, version })` 續讀。位移以原檔 UTF-8 位元組計算。
+- 同一路徑後續的成功項目只有 `{ path, duplicateOf }`。`duplicateOf` 是該路徑在原請求中首次出現的索引（從 0 起算）。例如 `["a", "a", "b", "b"]` 都成功時，第二項指向 `files[0]`，第四項指向 `files[2]`。從被指向的項目取得內容、版本及續讀位置。
+- 失敗項目即使重複也各自保留 `path`、`errorCode` 和 `guidance: { nextAction, retrySameRequest: false, message }`。缺檔時用 `find_files` 定位，檔案已變動時用 `read_file` 重讀，拒絕存取或越界時 `stop`。建議不含主機錯誤原文，也不會自動重試。
+
+每檔第一頁最多 2 KiB。整批 JSON 最多 7 KiB，先計入路徑、引用、錯誤建議及其他欄位，再由各個不同的成功路徑分享剩餘空間。若跳脫後超出預算，會在完整字元處截斷並回傳 `nextOffset`。
 
 ## 工作區文字寫入
 
@@ -92,4 +100,4 @@ source.range({ line: 1, column: 3, endLine: 1, endColumn: 5 }, 4)
 
 ## PTC 唯讀可信標記
 
-經實作審核，只有 `read_file`、`find_files`、`search_text` 三個唯讀工具在 trusted registration 明確標記 `concurrencySafe: true`（並公開其 frozen `*Definition` 供 local-session 預先驗證）。`create_workspace_file`/`edit_workspace_file` 維持 write、confirmEachCall 且不標記；local-session 的 proposal 分支會把帶共享 cursor cache 的 readers 覆寫為非並行。PTC 的 `ptc.tools` 只接受實際掛載且具備 read + concurrencySafe:true 中繼資料的工具；F2 的 `ptc.writeTools` 是另一個明確的 host opt-in，只接受這兩個真實內建 write＋confirmEachCall workspace 工具（加上 requiresLiveAdmission 與封閉 schema），且排程上為排他屏障、逐次經 core 審批；Desktop 預設仍只設唯讀 `ptc.tools`；operator startup env `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` 可明選 F2 builtins，仍逐次經 normal approval card，並無 PTC 專用 UI。
+本套件的 `read_file`、`read_files`、`find_files`、`search_text` 四個唯讀工具明確標記 `concurrencySafe: true`，並公開其 frozen `*Definition` 供主機驗證。`create_workspace_file`/`edit_workspace_file` 維持 write、confirmEachCall 且不標記；local-session 的 proposal 分支會把帶共享 cursor cache 的 readers 覆寫為非並行。PTC 的 `ptc.tools` 只接受實際掛載且具備 read + concurrencySafe:true 中繼資料的工具；F2 的 `ptc.writeTools` 是另一個明確的 host opt-in，只接受這兩個真實內建 write＋confirmEachCall workspace 工具（加上 requiresLiveAdmission 與封閉 schema），且排程上為排他屏障、逐次經 core 審批；Desktop 預設仍只設唯讀 `ptc.tools`；operator startup env `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` 可明選 F2 builtins，仍逐次經 normal approval card，並無 PTC 專用 UI。
