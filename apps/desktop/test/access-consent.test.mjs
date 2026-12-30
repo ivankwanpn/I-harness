@@ -22,9 +22,9 @@ function fixture() {
   return { open, storage, directory: path.join(home, 'conversation-consent') }
 }
 const owner = ['scope', 'main', 'f'.repeat(64)]
-it('does not reuse the old per-command consent for automatic commands or computer control', () => {
+it.each(['full-access-v1', 'full-access-v2'])('does not extend %s consent to delegated tests', version => {
   const { open, directory, storage } = fixture()
-  const old = JSON.stringify(['full-access-v1', path.dirname(directory), 'project', ...owner])
+  const old = JSON.stringify([version, path.dirname(directory), 'project', ...owner])
   fs.mkdirSync(directory)
   writeFileSync(path.join(directory, createHash('sha256').update(old).digest('hex')), storage.encryptString(old))
   expect(open().confirmed(...owner)).toBe(false)

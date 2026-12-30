@@ -477,7 +477,7 @@ async function hostForWorkspace(
       )
     }
   }
-  // A discovered test can only request a one-time native confirmation.
+  // Discovered tests require a one-time decision from the lead or the native dialog.
   // This does not grant testExecute or change an existing team's policy.
   const nativeWorkspaceChecks = config.workspaceChecks === undefined && !confinedSnapshotChecksFile &&
     !ws.managedCommandIssue
@@ -601,6 +601,28 @@ async function hostForWorkspace(
    * Bind a fresh human decision to the currently selected view of this actor. Only main can fetch
    * the exact pending details and answer; the runner awaits this promise and never spawns on deny.
    */
+  // A live lead can delegate one built-in check, not its shell authority.
+  // Keep the original grant and pane: switching away and back cannot renew it.
+  function captureLeadCheck(id, birth, { inputId, start, sessionId, liveAdmission }) {
+    const actor = actors.get(id)
+    const owner = actor?.operatorInputs.get(inputId)
+    const grant = policies.current(id, birth)
+    const view = primaryPane.view
+    const version = primaryPane.version
+    const team = teamServices.get(id)
+    if (sessionId !== id || !liveAdmission || !owner?.workspaceEdits || owner.readOnlyAssignment ||
+        grant?.policy !== 'full-access' || view?.id !== id || view.birth !== birth || view.restrictedTools ||
+        team?.birth !== birth || actor.log.records()[0]?.digest !== birth) return
+    const current = () => {
+      const state = actor.session.approvalState()
+      return !closed && !hostLifetime.signal.aborted && primaryPane.view === view && primaryPane.version === version &&
+        !team.disabled && !team.closed && teamServices.get(id) === team && actors.get(id) === actor && actor.log.open &&
+        policies.current(id, birth) === grant && actor.operatorInputs.get(inputId) === owner &&
+        state?.policy === 'full-access' && state.inputId === inputId && state.start === start
+    }
+    if (current()) return current
+  }
+
   function confirmWorkspaceCheck(sessionId, birth, request, signal) {
     if (
       (!workspaceCheckRuntime && !nativeWorkspaceChecks) ||
@@ -1314,6 +1336,7 @@ async function hostForWorkspace(
       ...(workspaceChecks ? { workspaceChecks } : {}),
       ...(nativeWorkspaceChecks && {
         confirmNativeWorkspaceCheck: (request, { signal }) => confirmWorkspaceCheck(id, birth, request, signal),
+        captureLeadCheck: context => captureLeadCheck(id, birth, context),
       }),
       ...(confinedSnapshotChecks ? { confinedSnapshotChecks } : {}),
       ...(workspaceChecks || confinedSnapshotChecks ? { approveTool: desktopTeammateApprove } : {}),

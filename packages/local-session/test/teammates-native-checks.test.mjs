@@ -113,6 +113,86 @@ it('preserves a pre-existing team and only offers new native requests to testers
   expect(approve).toHaveBeenCalledTimes(1)
 }, 30000)
 
+it('keeps a lead approval on its one follow-up and never follows a changed test entry', async () => {
+  const f = await setup()
+  const file = path.join(f.directory, 'unit.test.mjs')
+  await writeFile(file, testFile)
+  const confirm = vi.fn(() => false)
+  const caps = ['read', 'search']
+  const service = await createTeammatesService({
+    workspace: f.ws, root: { sessionId: SESSION, birth: BIRTH }, ledgerRoot: f.ledgerRoot,
+    config: { ...CONFIG, rootAuthorizedCapabilities: caps, availableCapabilities: caps,
+      limits: { ...CONFIG.limits, maxMessageChars: 2048, maxSummaryChars: 2048 } },
+    confirmNativeWorkspaceCheck: confirm,
+    captureLeadCheck: () => () => true,
+    rootSink: {
+      async deliverMessage(effect) { return { inputId: effect.messageId, reportOnly: true } },
+      async startTurn() { throw Error('Unexpected root turn') },
+    },
+    modelFactory: () => ({
+      binding: { version: 1, model: 'fixture', profile: null, fingerprint: 'a'.repeat(64) },
+      async generate(request, emit) {
+        const tool = request.tools.find(t => t.name === 'run_workspace_check')
+        if (tool && request.messages.at(-1)?.role !== 'tool') {
+          const [checkId] = tool.inputSchema.properties.checkId.enum
+          return { type: 'tools', calls: [{ id: 'check', name: tool.name, argumentsJson: JSON.stringify({ checkId }) }] }
+        }
+        emit('Done.')
+        return { type: 'end' }
+      },
+    }),
+  })
+  onTestFinished(() => service.close())
+  const tools = createTeammatesTools(service)
+  const ctx = { sessionId: SESSION, inputId: 'lead', start: 1, request: 2, signal: new AbortController().signal }
+  const call = (name, args, callId) => tools.find(t => t.definition.name === name).execute(args, { ...ctx, callId })
+  const wait = async () => {
+    const r = await service.waitAgent({ targets: ['tester'], timeoutMs: 12000 })
+    expect(r.timedOut).toBe(false)
+    return JSON.parse(r.agents[0].lastReceipt.summary).verification.checks[0].status
+  }
+  await service.spawn({ role: 'test_engineer', name: 'tester', description: 'Check', prompt: 'Test.', operationId: 'first' })
+  expect(await wait()).toBe('unrun')
+  const grant = { target: 'tester', message: 'Run again', approveWorkspaceCheck: service.workspaceCheckDetails()[0].id }
+  const failedList = createTeammatesTools({ ...service, listAgents: async () => { throw Error('list failed') } })
+    .find(t => t.definition.name === 'list_agents')
+  await expect(failedList.execute({ includeCapabilities: true }, ctx)).rejects.toThrow('list failed')
+  expect((await call('send_message', grant, 'no-list')).errorCode).toBe('TEAMMATE_REQUEST_INVALID')
+  const info = await call('list_agents', { includeCapabilities: true }, 'list')
+  const [{ id }] = JSON.parse(info.content).workspaceChecks
+  const args = { target: 'tester', message: 'Run again', approveWorkspaceCheck: id }
+  expect((await call('send_message', { ...args, approveWorkspaceCheck: 'unknown' }, 'bad')).errorCode).toBe('TEAMMATE_REQUEST_INVALID')
+  await call('send_message', args, 'allowed')
+  expect(await wait()).toBe('passed')
+  expect(confirm).toHaveBeenCalledTimes(1)
+  await call('send_message', { target: 'tester', message: 'No approval.' }, 'again')
+  expect(await wait()).toBe('unrun')
+  await writeFile(file, testFile + '\n// updated')
+  await call('send_message', args, 'changed')
+  expect(await wait()).toBe('unrun')
+  expect(confirm).toHaveBeenCalledTimes(3)
+  expect(await readFile(f.marker, 'utf8')).toBe('ran\n')
+}, 30000)
+
+it('spends the lead decision even if verification fails transiently before the first matching run', async () => {
+  const f = await setup()
+  await writeFile(path.join(f.directory, 'unit.test.mjs'), testFile)
+  const confirm = vi.fn(() => false)
+  const assertWorkspace = vi.fn(f.ws.assertWorkspace)
+  const checks = nativeWorkspaceChecks({ ...f.ws, assertWorkspace }, confirm)
+  await checks.refresh()
+  const [{ id }] = checks.catalog()
+  const runner = await checks.open(undefined, { id, entry: checks.snapshot().get(id), current: () => true })
+  // Keep the same physical file/version: replacing it would itself reject both runs.
+  assertWorkspace.mockRejectedValueOnce(Error('temporary failure'))
+  const run = () => runner.run(id, { signal: new AbortController().signal })
+  expect(await run()).toMatchObject({ status: 'denied', reason: 'approval-error', error: 'temporary failure' })
+  expect(confirm).not.toHaveBeenCalled()
+  expect(await run()).toMatchObject({ status: 'denied', reason: 'approval-denied' })
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(existsSync(f.marker)).toBe(false)
+})
+
 it('rejects changes to the approved entry before and during confirmation and never grants a later run', async () => {
   const f = await setup()
   const test = path.join(f.directory, 'unit.test.mjs')

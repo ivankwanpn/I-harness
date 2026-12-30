@@ -37,7 +37,7 @@ const fixtureScript = [
 
 const notRun = 'NOT_RUN. No approved check is available. Configure one or reassign verification to the lead.'
 
-async function fixture({ workspaceChecks, decision = () => true, secondCall = false, corruptResponse = false, tester }) {
+async function fixture({ workspaceChecks, decision = () => true, secondCall = false, corruptResponse = false, tester, delegateListed }) {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-workspace-check-desktop-'))
   const workspace = path.join(root, 'workspace')
   await mkdir(workspace)
@@ -57,10 +57,12 @@ async function fixture({ workspaceChecks, decision = () => true, secondCall = fa
       packets.push({ offered, result, user, model: body?.model, delegation })
       if (names.has('subagent')) {
         if (!result && rootSpawned) return { text: 'Unexpected extra lead turn.' }
-        if (!result) return {
-          tool: 'subagent',
-          args: { role: 'test_engineer', name: 'checker', description: 'Run the fixed workspace check', prompt: 'Run the fixed fixture check and report.' },
-          id: 'root-spawn',
+        if (!result && delegateListed)
+          return { tool: 'list_agents', args: { includeCapabilities: true }, id: 'root-list' }
+        if (!result || result.id === 'root-list') {
+          const args = { role: 'test_engineer', name: 'checker', description: 'Run the fixed workspace check', prompt: 'Run the fixed fixture check and report.' }
+          if (result) args.approveWorkspaceCheck = delegateListed(JSON.parse(result.content).workspaceChecks)
+          return { tool: 'subagent', args, id: 'root-spawn' }
         }
         if (result.id === 'root-spawn') {
           rootSpawned = true
@@ -184,7 +186,7 @@ async function runTeam(f, inputId = 'human-check-1') {
   const { sessionId } = await f.host.request('create', { mode: 'workspace' })
   const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
   const opened = await rpc('open')
-  // Full-access is deliberately active: it must never bypass the fresh main-process confirmation.
+  // Full access alone must not bypass the fresh main-process confirmation.
   const full = await rpc('approval/native-full', {
     birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
   })
@@ -265,6 +267,59 @@ it('offers an actual Node test without configuration, with no shell and fresh co
     { tool: 'run_workspace_check', id: checkId, status: 'passed', exitCode: 0 },
     { tool: 'run_workspace_check', id: checkId, status: 'unrun', exitCode: null },
   ])
+}, 30000)
+
+it.each([false, true])('applies the lead approval only to the first matching built-in check (full access revoked: %s)', async (revoked) => {
+  const gate = Promise.withResolvers()
+  let checkId, otherId
+  const f = await fixture({
+    decision: () => false,
+    delegateListed(listed) {
+      checkId = listed.find(c => c.path === 'unit.test.mjs').id
+      otherId = listed.find(c => c.path === 'other.test.mjs').id
+      return checkId
+    },
+    async tester({ result }) {
+      if (!result) {
+        await gate.promise
+        return { tool: 'run_workspace_check', id: 'other', args: { checkId: otherId } }
+      }
+      if (result.id === 'other') return { tool: 'run_workspace_check', id: 'first', args: { checkId } }
+      if (result.id === 'first') return { tool: 'run_workspace_check', id: 'repeat', args: { checkId } }
+      return { text: 'Check requests finished.' }
+    },
+  })
+  for (const name of ['unit', 'other']) await writeFile(path.join(f.workspace, `${name}.test.mjs`), [
+    "import { test } from 'node:test'",
+    "import { appendFileSync } from 'node:fs'",
+    `test('${name}', () => appendFileSync('check-runs.txt', '${name}\\n'))`,
+  ].join('\n'))
+  try {
+    const { rpc, opened } = await runTeam(f)
+    await vi.waitFor(() => expect(f.childPackets).toHaveLength(1), { timeout: 12000 })
+    if (revoked) {
+      const { revision: start, fact } = f.notices.find(n => n.record?.fact.type === 'turn/start').record
+      expect(await rpc('approval/change', {
+        birth: opened.birth, inputId: fact.inputId, start, expectedRevision: start, policy: 'ask-changes',
+      })).toMatchObject({ policy: 'ask-changes' })
+    }
+  } finally {
+    gate.resolve()
+  }
+  await vi.waitFor(() => expect(f.packets.some(p => p.result?.id === 'root-wait')).toBe(true), { timeout: 15000 })
+  expect(f.hostErrors).toEqual([])
+  expect(f.packets[0].delegation.parameters.properties.approveWorkspaceCheck).toMatchObject({ type: 'string' })
+  const prompted = revoked ? [otherId, checkId, checkId] : [otherId, checkId]
+  expect(f.confirmations.map(c => c.checkId)).toEqual(prompted)
+  expect(f.notices.filter(n => n.type === 'workspace-check/pending')).toHaveLength(prompted.length)
+  expect(f.childPackets.slice(1).map(p => JSON.parse(p.result.content))).toMatchObject([
+    { checkId: otherId, status: 'denied', exitCode: null },
+    { checkId, status: revoked ? 'denied' : 'passed', exitCode: revoked ? null : 0 },
+    { checkId, status: 'denied', exitCode: null },
+  ])
+  const runs = path.join(f.workspace, 'check-runs.txt')
+  if (revoked) expect(existsSync(runs)).toBe(false)
+  else expect(await readFile(runs, 'utf8')).toBe('unit\n')
 }, 30000)
 
 it('respects operator-disabled roles even when a native test is present', async () => {

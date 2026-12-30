@@ -89,17 +89,17 @@ export async function discoverWorkspaceChecks(workspace, signal = new AbortContr
   }))
 }
 
-// This is a request for a one-time human decision, never a durable execution
-// grant. A child cannot supply an executable, a script, arguments or a cwd.
+// Each run needs a fresh decision. The child can only name a check; it cannot
+// supply the lead's approval or alter the executable, arguments or cwd.
 export function nativeWorkspaceChecks(workspace, confirm) {
   let catalog = []
   async function refresh(signal) {
     const entries = await discoverWorkspaceChecks(workspace, signal).catch(() => [])
     signal?.throwIfAborted()
-    catalog = entries.map(entry => entry.check)
+    catalog = entries
     return entries
   }
-  async function open(signal) {
+  async function open(signal, leadCheck) {
     const entries = await refresh(signal)
     if (!entries.length) return
     const read = await workspaceFileReader(workspace.workspace, undefined, { physical: true })
@@ -109,6 +109,9 @@ export function nativeWorkspaceChecks(workspace, confirm) {
       async approve(request, context) {
         const selected = entries.find(entry => entry.check.id === request.checkId)
         if (!selected) return false
+        // Consume the first matching attempt before any await, even on a stale pin.
+        const approval = leadCheck?.id === request.checkId ? leadCheck : undefined
+        if (approval) leadCheck = undefined
         const verify = async () => {
           await workspace.assertWorkspace()
           if (selected.vitestDirectory &&
@@ -119,6 +122,11 @@ export function nativeWorkspaceChecks(workspace, confirm) {
             await read({ ...pin, maxBytes: 4 }, signal)
         }
         await verify()
+        // Compare argv, entry versions and Vitest location, not just the path-derived ID.
+        if (approval?.entry === JSON.stringify(selected) && approval.current() === true) {
+          await verify()
+          return approval.current() === true
+        }
         const decision = await confirm(request, context)
         if (decision !== true && decision !== 'allow') return false
         await verify()
@@ -126,5 +134,10 @@ export function nativeWorkspaceChecks(workspace, confirm) {
       },
     })
   }
-  return { async refresh(signal) { await refresh(signal) }, open, catalog: () => catalog }
+  return {
+    async refresh(signal) { await refresh(signal) },
+    open,
+    catalog: () => catalog.map(entry => entry.check),
+    snapshot: () => new Map(catalog.map(entry => [entry.check.id, JSON.stringify(entry)])),
+  }
 }

@@ -18,9 +18,9 @@ function accessConsent(home, workspaceKey, storage) {
   function receipt(scope, id, birth) {
     if (!scope || !workspaceKey || typeof id !== 'string' || !id ||
         typeof birth !== 'string' || !/^[a-f0-9]{64}$/.test(birth)) return
-    // V1 promised a prompt for every managed command and computer control.
+    // V2 did not include lead approval of delegated workspace tests.
     // A broader grant needs a new confirmation, once per conversation.
-    const value = JSON.stringify(['full-access-v2', home, workspaceKey, scope, id, birth])
+    const value = JSON.stringify(['full-access-v3', home, workspaceKey, scope, id, birth])
     const file = path.join(directory, createHash('sha256').update(value).digest('hex'))
     return { file, value }
   }

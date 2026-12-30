@@ -77,6 +77,16 @@ export function createTeammatesTools(service, options = {}) {
     CHILD_TEAMMATE_ROLES.map(role => [role, service.roleCapabilities(role)]),
   )
   const hasRoles = typeof service.roleCapabilities === 'function'
+  const approvalProperty = service.recordLeadListing ? {
+    approveWorkspaceCheck: {
+      type: 'string',
+      description: 'As full-access lead, approve ONE unconfined run for this assignment. Use the exact built-in ID from list_agents({includeCapabilities:true}) this turn. Omit to ask the user.',
+    },
+  } : {}
+  const approvalKeys = Object.keys(approvalProperty)
+  const validApproval = args => !Object.hasOwn(args, 'approveWorkspaceCheck') || isNonEmpty(args.approveWorkspaceCheck)
+  const approvalArg = args => args.approveWorkspaceCheck === undefined ? {} : { approveWorkspaceCheck: args.approveWorkspaceCheck }
+
   // Keep ordinary tool frames small even for a host with a large check catalog.
   // Only the caller asking for capabilities gets every ID. Never include argv.
   function preflight() {
@@ -86,6 +96,7 @@ export function createTeammatesTools(service, options = {}) {
     if (service.refreshWorkspaceChecks) return limits +
       'Before assigning a check, call list_agents({includeCapabilities:true}) for current roles and workspaceChecks IDs, names and paths. ' +
       'Assign a listed ID only to an eligible test_engineer or diagnostician. Each run requires approval. ' +
+      (service.recordLeadListing ? 'With full access, set approveWorkspaceCheck to that ID on subagent or send_message to approve one run as lead. ' : '') +
       'If no child offers the needed check, as lead run it within your own permissions and approvals. Mark remaining checks unrun. '
     const offered = Object.entries(roleViews()).filter(([, caps]) => Object.keys(caps.checks).length)
     if (!offered.length) return limits + 'No child checks are available. Even test_engineer can only assess the evidence. As lead, run needed verification yourself within your own permissions and approvals. Identify what you ran and mark remaining checks unrun. '
@@ -120,6 +131,7 @@ export function createTeammatesTools(service, options = {}) {
           description: { type: 'string', description: 'Short description of the teammate task.' },
           prompt: { type: 'string', description: 'Initial task prompt delivered to the fresh teammate.' },
           name: { type: 'string', description: 'Optional unique lowercase child name.' },
+          ...approvalProperty,
         },
         required: ['role', 'description', 'prompt'],
         additionalProperties: false,
@@ -128,7 +140,8 @@ export function createTeammatesTools(service, options = {}) {
     execute(args, ctx) {
       return guarded(ctx, async () => {
         if (
-          !exactly(args, ['role', 'description', 'prompt'], ['name']) ||
+          !exactly(args, ['role', 'description', 'prompt'], ['name', ...approvalKeys]) ||
+          !validApproval(args) ||
           typeof args.role !== 'string' ||
           !CHILD_TEAMMATE_ROLES.includes(args.role) ||
           typeof args.description !== 'string' ||
@@ -147,7 +160,8 @@ export function createTeammatesTools(service, options = {}) {
           prompt: args.prompt,
           ...(args.name !== undefined ? { name: args.name } : {}),
           operationId: callId('subagent', ctx),
-        })
+          ...approvalArg(args),
+        }, ctx)
         return {
           content: JSON.stringify({
             accepted: true,
@@ -186,10 +200,13 @@ export function createTeammatesTools(service, options = {}) {
           return fail('INVALID_TEAMMATE_ARGUMENT', 'Use only the offered boolean options for list_agents.')
         if (args.includeCapabilities) await service.refreshWorkspaceChecks?.(ctx.signal)
         const result = await service.listAgents({ includeUsage: !!args.includeUsage, signal: ctx.signal, compact: true })
-        return { content: JSON.stringify({ root: result.root, agents: result.agents, revision: result.revision,
+        const content = JSON.stringify({ root: result.root, agents: result.agents, revision: result.revision,
           capacity: result.capacity,
           ...(args.includeUsage && { usage: result.usage ?? null }),
-          ...(args.includeCapabilities && { roles: roleViews(), workspaceChecks: service.workspaceCheckDetails?.() }) }) }
+          ...(args.includeCapabilities && { roles: roleViews(), workspaceChecks: service.workspaceCheckDetails?.() }) })
+        // Capture exactly the catalog serialized above, without yielding to another refresh.
+        if (args.includeCapabilities && !ctx.signal?.aborted) service.recordLeadListing?.(ctx)
+        return { content }
       })
     },
   }
@@ -207,6 +224,7 @@ export function createTeammatesTools(service, options = {}) {
         properties: {
           target: { type: 'string', description: 'Current teammate name or member id.' },
           message: { type: 'string', description: 'Message body to deliver to the teammate.' },
+          ...approvalProperty,
         },
         required: ['target', 'message'],
         additionalProperties: false,
@@ -215,7 +233,8 @@ export function createTeammatesTools(service, options = {}) {
     execute(args, ctx) {
       return guarded(ctx, async () => {
         if (
-          !exactly(args, ['target', 'message']) ||
+          !exactly(args, ['target', 'message'], approvalKeys) ||
+          !validApproval(args) ||
           typeof args.target !== 'string' ||
           !isNonEmpty(args.target) ||
           typeof args.message !== 'string' ||
@@ -223,7 +242,7 @@ export function createTeammatesTools(service, options = {}) {
         )
           return fail('INVALID_TEAMMATE_ARGUMENT', 'send_message requires nonblank target and message strings.')
         const messageId = callId('message', ctx)
-        const result = await service.send({ target: args.target, message: args.message, messageId })
+        const result = await service.send({ target: args.target, message: args.message, messageId, ...approvalArg(args) }, ctx)
         return {
           content: JSON.stringify({
             accepted: true,

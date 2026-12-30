@@ -532,6 +532,7 @@ export async function createTeammatesService(options) {
         resolveAssignee,
       })
     : Object.freeze([])
+  const pendingLeadChecks = new Map()
   actorHost = createTeammateActorHost({
     workspace,
     root: { sessionId: root.sessionId, birth: root.birth },
@@ -546,6 +547,13 @@ export async function createTeammatesService(options) {
     ...(workspaceChecks !== undefined ? { workspaceChecks } : {}),
     ...(confinedSnapshotChecks !== undefined ? { confinedSnapshotChecks } : {}),
     confirmNativeWorkspaceCheck: options.confirmNativeWorkspaceCheck,
+    takeLeadCheck(effect, spawnOperationId) {
+      if (effect.fromMemberId !== rootId || !['initial', 'message'].includes(effect.kind)) return
+      const key = effect.kind === 'initial' ? spawnOperationId : effect.messageId
+      const check = pendingLeadChecks.get(key)
+      pendingLeadChecks.delete(key)
+      return check
+    },
     ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
 
@@ -764,8 +772,35 @@ export async function createTeammatesService(options) {
     })
   }
 
-  function spawn(input) {
-    assertKeys(input, ['role', 'description', 'prompt', 'operationId'], ['name'])
+  // Only the live root tool adapter can ask for a single listed check. Keep
+  // that intent out of durable commands, messages, replay and child arguments.
+  const leadChecks = typeof options.captureLeadCheck === 'function' && !!actorHost.workspaceCheckSnapshot
+  let listing
+  function recordLeadListing(ctx) {
+    const current = options.captureLeadCheck(ctx)
+    listing = { inputId: ctx.inputId, start: ctx.start, entries: actorHost.workspaceCheckSnapshot(), current }
+  }
+
+  async function commitAssignment(input, ctx, build) {
+    const id = input.approveWorkspaceCheck
+    if (id === undefined) return commitRoot(build)
+    if (!leadChecks || !ctx || ctx.sessionId !== root.sessionId || !listing ||
+        listing.inputId !== ctx.inputId || listing.start !== ctx.start || !listing.entries.has(id))
+      throw localFailure('TEAMMATE_REQUEST_INVALID', 'Select a workspace check from list_agents({includeCapabilities:true}) in this turn.')
+    // Ordinary modes, expired grants and stale views still use the native dialog.
+    const { current, entries } = listing
+    if (!current || current() !== true) return commitRoot(build)
+    const key = input.operationId ?? input.messageId
+    pendingLeadChecks.set(key, { id, entry: entries.get(id), current })
+    try {
+      return await commitRoot(build)
+    } finally {
+      pendingLeadChecks.delete(key)
+    }
+  }
+
+  function spawn(input, ctx) {
+    assertKeys(input, ['role', 'description', 'prompt', 'operationId'], leadChecks ? ['name', 'approveWorkspaceCheck'] : ['name'])
     if (
       !isNonEmpty(input.role) ||
       !isNonEmpty(input.description) ||
@@ -776,7 +811,7 @@ export async function createTeammatesService(options) {
       throw localFailure('TEAMMATE_REQUEST_INVALID', 'subagent 需要有效的 role、description、prompt。')
     return locked(async () => {
       if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
-      const result = await commitRoot((state) => {
+      const result = await commitAssignment(input, ctx, (state) => {
         let name = input.name
         if (name === undefined) {
           const used = new Set(state.members.map((member) => member.name))
@@ -813,14 +848,14 @@ export async function createTeammatesService(options) {
     return { command: { kind: 'name', name: target }, member: byName }
   }
 
-  function send(input) {
-    assertKeys(input, ['target', 'message', 'messageId'])
+  function send(input, ctx) {
+    assertKeys(input, ['target', 'message', 'messageId'], leadChecks ? ['approveWorkspaceCheck'] : [])
     if (!isNonEmpty(input.target) || !isNonEmpty(input.message) || !isNonEmpty(input.messageId))
       throw localFailure('TEAMMATE_REQUEST_INVALID', 'send_message 需要有效的 target 與 message。')
     return locked(async () => {
       if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       let resolved
-      const result = await commitRoot((state) => {
+      const result = await commitAssignment(input, ctx, (state) => {
         resolved = resolveTarget(state, input.target)
         return {
           type: 'send',
@@ -1059,6 +1094,7 @@ export async function createTeammatesService(options) {
     roleCapabilities: actorHost.roleCapabilities,
     ...(actorHost.refreshWorkspaceChecks && {
       refreshWorkspaceChecks: actorHost.refreshWorkspaceChecks,
+      ...(leadChecks && { recordLeadListing }),
       workspaceCheckDetails: actorHost.workspaceCheckDetails,
     }),
     spawn,

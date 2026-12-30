@@ -292,7 +292,7 @@ function createWorkspaceCheckTool(runner, checks, sessionId, log, workspace) {
     definition: {
       name: WORKSPACE_CHECK_TOOL_NAME,
       description:
-        'Request ONE listed ordinary-workspace check by checkId. Every invocation requires fresh human approval and returns a structured process receipt. Read the relevant changed files in this turn before checking to bind their versions to the receipt. ' +
+        'Request ONE listed ordinary-workspace check by checkId. Every invocation needs one approval (lead or human) and returns a structured process receipt. Read the relevant changed files in this turn before checking to bind their versions to the receipt. ' +
         `${WORKSPACE_CHECK_UNCONFINED_WARNING} Available checks: ${listed}`,
       inputSchema: {
         type: 'object',
@@ -742,8 +742,8 @@ export function createTeammateActorHost(options) {
     }
   }
 
-  async function prepareCheckRequests(requests, inputIds, sessionId, log, signal, restored = false) {
-    const runner = await nativeChecks.open(signal)
+  async function prepareCheckRequests(requests, inputIds, sessionId, log, signal, { restored, leadCheck } = {}) {
+    const runner = await nativeChecks.open(signal, leadCheck)
     if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!runner) return
     const tool = createWorkspaceCheckTool(runner, runner.catalog(), sessionId, log, workspace)
@@ -818,7 +818,7 @@ export function createTeammateActorHost(options) {
           input.inputId !== verifiedQueue[index].id || input.text !== verifiedQueue[index].body))
           throw localFailure('TEAMMATE_RECOVERY_CONFLICT', '隊友的待執行工作已變更，無法安全恢復。')
         const ids = queued.filter(input => input.approval === 'ask-all').map(input => input.inputId)
-        if (ids.length) await prepareCheckRequests(checkRequests, ids, childSessionId, log, queueController.signal, true)
+        if (ids.length) await prepareCheckRequests(checkRequests, ids, childSessionId, log, queueController.signal, { restored: true })
       }
       const rawModel = await childModel({
         ...(prior && { previousBinding: prior.binding ?? null }),
@@ -929,8 +929,8 @@ export function createTeammateActorHost(options) {
               const request = toolEffect === 'execute' && checkId &&
                 checkRequests.get(context.inputId)?.runner.approvalRequestFor(checkId)
               if (!request) return Promise.resolve('deny')
-              // This only admits the request to the bound runner. Its fresh
-              // native confirmation is mandatory even when a host policy allows.
+              // This only admits a request. The bound runner still needs a
+              // one-shot lead decision or independent native confirmation.
               return approveTool
                 ? approveTool(call, context, toolEffect, { ...info, workspaceCheck: request }, ...rest)
                 : Promise.resolve('allow')
@@ -954,6 +954,7 @@ export function createTeammateActorHost(options) {
     }
     const actor = {
       memberId: effect.memberId,
+      spawnOperationId: effect.operationId,
       name: effect.name,
       role: effect.role,
       capabilities,
@@ -982,8 +983,10 @@ export function createTeammateActorHost(options) {
       throw localFailure('TEAMMATE_ACTOR_UNKNOWN', '沒有符合此會話綁定的活躍隊友 actor。')
     const inputId = effect.messageId
     if (!actor.run.session.input(inputId)) {
-      if (actor.checkRequests)
-        await prepareCheckRequests(actor.checkRequests, [inputId], actor.sessionId, actor.log, actor.queueController.signal)
+      if (actor.checkRequests) {
+        const leadCheck = options.takeLeadCheck?.(effect, actor.spawnOperationId)
+        await prepareCheckRequests(actor.checkRequests, [inputId], actor.sessionId, actor.log, actor.queueController.signal, { leadCheck })
+      }
       await actor.run.submit(
         inputId,
         effect.body,
@@ -1256,6 +1259,7 @@ export function createTeammateActorHost(options) {
     roleCapabilities: describeRole,
     ...(nativeChecks && {
       refreshWorkspaceChecks: nativeChecks.refresh,
+      workspaceCheckSnapshot: nativeChecks.snapshot,
       workspaceCheckDetails: () => nativeChecks.catalog().map(({ id, title, description }) => ({
         id, name: title, path: description,
       })),

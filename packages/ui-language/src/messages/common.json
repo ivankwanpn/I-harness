@@ -12,7 +12,7 @@
   "指令以你的系統帳戶執行，可讀寫工作區外的檔案及使用網路。": ["命令以你的系统账户运行，可读写工作区外的文件及使用网络。","Commands run as your system user and can access files outside the workspace and use the network."],
   "切換核准模式即可撤回完整存取權，已啟動的指令可能繼續執行。": ["切换批准模式即可撤回完全访问权限，已启动的命令可能继续执行。","Switch modes to revoke full access. Commands already started may keep running."],
   "I-Harness 可用你的系統帳戶權限直接連網、讀寫工作區外的檔案。改檔、執行指令和控制電腦不再逐次詢問。": ["I-Harness 可以用你的系统账户直接联网、读写工作区外的文件。修改文件、执行命令和控制电脑不再逐次询问。","I-Harness can use your system account to access the network and files outside the workspace. Edits, commands and computer control no longer require approval for each action."],
-  "指令沒有沙箱隔離，可安裝軟體或變更系統設定": ["命令没有沙箱隔离，可安装软件或更改系统设置","Commands run outside a sandbox and can install software or change system settings"],
+  "指令沒有沙箱隔離，可安裝軟體或變更系統設定。主代理可逐次核准委派的內建測試。": ["命令没有沙箱隔离，可安装软件或更改系统设置。主代理可逐次批准委派的内置测试。","Commands run outside a sandbox and can install software or change system settings. The lead can approve delegated built-in tests one run at a time."],
   "電腦控制": ["电脑控制","Computer control"],
   "一般指令（run_command）與本機指令（run_local_command）都能自動執行，電腦控制（cua_control）也不會逐次詢問。": ["普通命令（run_command）和本机命令（run_local_command）都能自动执行，电脑控制（cua_control）也不会逐次询问。","Both run_command and run_local_command can run automatically. Computer control (cua_control) also skips per-action approval."],
   "不受信任的內容可能誘使模型刪除或外傳資料。此授權只限本會話，重開後仍可能生效。切換核准模式即可撤回。": ["不受信任的内容可能诱使模型删除或外传数据。此授权仅限本会话，重新打开后仍可能生效。切换批准模式即可撤回。","Untrusted content could trick the model into deleting or sharing data. Access is limited to this chat and may persist after reopening. Switch modes to revoke it."],
