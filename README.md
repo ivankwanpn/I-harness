@@ -4,7 +4,7 @@
 
 > **Windows x64 正式版 v0.2.1**　[更新內容與下載](docs/releases/v0.2.1.md)。Windows 執行檔未簽章，安裝前請核對 SHA-256。
 
-> [試用 v0.2.2-neo-rc.4 候選版](docs/releases/v0.2.2-neo-rc.4.md)　Team 主代理可用完整存取權核准隊友執行一次指定的內建測試，不必再為這次執行手動確認。
+> [試用 v0.2.2-neo-rc.5 候選版](docs/releases/v0.2.2-neo-rc.5.md)　搜尋巢狀 Git 倉庫、保留 Windows 換行，並查看 Team 核准來源與執行結果。
 
 I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理查找程式碼、解釋行為或修改檔案，並在右側查看原文和工具結果。
 
