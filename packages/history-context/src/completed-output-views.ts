@@ -55,6 +55,29 @@ function matchesAnchor(anchor: string | undefined, revision: number) {
   )
 }
 
+// Only ordinary native workspace reads can use this shorter second tier.
+// Keep file identity, not a claim that it is still current. Mixed batches,
+// failed reads and additional instructions must never silently disappear.
+type ReadMode = 'lead' | 'teammate'
+function fileView(content: string, tool: string, mode: ReadMode, ref: string) {
+  let input
+  try { input = JSON.parse(content) } catch { return }
+  const pages = tool === 'read_files' ? input?.files : [input]
+  if (!Array.isArray(pages) || !pages.length || pages.length > 6) return
+  const files = []
+  for (const p of pages) {
+    if (!p || p.errorCode || typeof p.path !== 'string' || typeof p.content !== 'string' ||
+        typeof p.version !== 'string' || !digestPattern.test(p.version) ||
+        !Number.isSafeInteger(p.totalBytes) || p.totalBytes < 0 ||
+        !Number.isSafeInteger(p.offset ?? 0) || (p.offset ?? 0) < 0) return
+    files.push({ path: p.path, version: p.version, totalBytes: p.totalBytes,
+      offset: p.offset ?? 0, bytesRead: Buffer.byteLength(p.content) })
+  }
+  return JSON.stringify({ projection: 'historical-file-read', files,
+    ...(mode === 'lead' ? { reader: 'read_saved_output', outputRef: ref } : { duplicateOf: 'last-completed-turn' }),
+    note: 'Historical version only. Read again before editing.' })
+}
+
 function projectResult(
   message: ToolMessage,
   turn: CompletedTurn,
@@ -63,6 +86,7 @@ function projectResult(
   request: number,
   source: CompletedOutputSource | undefined,
   sessionId: string,
+  readMode?: ReadMode,
 ): OutputView | undefined {
   const revision = turn.revisions[index]!
   if (
@@ -71,7 +95,7 @@ function projectResult(
     !outputId(source.ref) ||
     source.tool !== tool ||
     typeof source.content !== 'string' ||
-    !isPageableToolOutput(source.content) ||
+    (!readMode && !isPageableToolOutput(source.content)) ||
     (source.sourceSessionId !== undefined &&
       turn.sourceSessionId !== undefined &&
       source.sourceSessionId !== turn.sourceSessionId) ||
@@ -87,6 +111,15 @@ function projectResult(
 
   const sourceSessionId = source.sourceSessionId ?? turn.sourceSessionId ?? sessionId
   const { content, ref, sourceBirth, requestAnchor, resultAnchor } = source
+  if (readMode) {
+    if (source.provenance !== 'native' || source.errorCode || message.isError || message.errorCode || message.images?.length) return
+    const text = fileView(content, tool, readMode, ref)
+    if (!text) return
+    const projected = Object.freeze({ ...message, content: renderToolContent(text, source.modelContext) })
+    const savedBytes = Buffer.byteLength(JSON.stringify(message)) - Buffer.byteLength(JSON.stringify(projected))
+    if (savedBytes > 0) return { message: projected, savedBytes }
+    return
+  }
   const head = textPage(content, 0, excerptUnits)
   let tailOffset = content.length - excerptUnits
   if (splits(content, tailOffset)) tailOffset++
@@ -127,7 +160,7 @@ function projectResult(
  * for an immutable turn throughout that scope. Selected tool messages retain the
  * original objects, as in boundedHistory. An unidentified result is left intact.
  */
-export function createCompletedOutputViews(lookup: CompletedOutputLookup) {
+export function createCompletedOutputViews(lookup: CompletedOutputLookup, readMode?: ReadMode) {
   const cached = new WeakMap<CompletedTurn, ReadonlyMap<ToolMessage, Candidate | null>>()
   const fullPrices = new WeakMap<CompletedTurn, number>()
 
@@ -169,7 +202,9 @@ export function createCompletedOutputViews(lookup: CompletedOutputLookup) {
       )
         return invalid()
       if (++next === calls!.length) calls = undefined
-      if (call.name === 'read_tool_result' || !isPageableToolOutput(message.content)) continue
+      const fileRead = readMode && (call.name === 'read_file' || call.name === 'read_files') &&
+        !message.isError && !message.errorCode && !turn.sourceSessionId && message.content.length >= 512
+      if (!fileRead && (readMode === 'teammate' || call.name === 'read_tool_result' || !isPageableToolOutput(message.content))) continue
 
       views.set(message, views.has(message) ? null : { index, tool: call.name, request })
     }
@@ -235,7 +270,22 @@ export function createCompletedOutputViews(lookup: CompletedOutputLookup) {
       if (!originalTurns.length || base?.messages.length === 0) return base
       const selected = base && new Set(base.messages)
       const views = new Map<Message, { view: OutputView; turn: CompletedTurn } | null>()
-      for (const turn of originalTurns) {
+      // Preserve the most recent handoff, and two turns for a lead. A child
+      // never receives a reference to an unmounted saved-output reader.
+      const keep = readMode === 'teammate' ? 1 : 2
+      // Children have no saved-output reader. Replace only exact duplicates
+      // whose full text remains in this selection, not a pointer to a file
+      // that may have changed since the older read.
+      const copies = new Set<string>()
+      if (readMode === 'teammate') {
+        for (const [message, candidate] of candidatesOf(originalTurns.at(-1)!)) {
+          if (candidate && (!selected || selected.has(message)) && !message.isError &&
+              !message.errorCode && !message.images?.length)
+            copies.add(candidate.tool + '\0' + message.content)
+        }
+        if (!copies.size) return base
+      }
+      for (const [position, turn] of originalTurns.entries()) {
         for (const [message, candidate] of candidatesOf(turn)) {
           if (selected && !selected.has(message)) continue
           if (!candidate || views.has(message)) {
@@ -243,9 +293,12 @@ export function createCompletedOutputViews(lookup: CompletedOutputLookup) {
             continue
           }
           const { index, tool, request } = candidate
+          const fileMode = (tool === 'read_file' || tool === 'read_files') ? readMode : undefined
+          if (fileMode && position >= originalTurns.length - keep) continue
+          if (fileMode === 'teammate' && !copies.has(tool + '\0' + message.content)) continue
           if (candidate.view === undefined)
             candidate.view =
-              projectResult(message, turn, index, tool, request, lookup(turn, index), current.sessionId) ??
+              projectResult(message, turn, index, tool, request, lookup(turn, index), current.sessionId, fileMode) ??
               null
           if (candidate.view) views.set(message, { view: candidate.view, turn })
         }

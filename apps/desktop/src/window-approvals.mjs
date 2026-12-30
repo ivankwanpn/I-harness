@@ -8,6 +8,7 @@ import { localCommandJournal } from './local-command-journal.mjs'
 // model destinations, MCP calls and plug-in grants are separate decisions.
 const reads = new Set([
   'read_file',
+  'read_files',
   'read_session',
   'read_attachment',
   'read_git_changes',
@@ -54,6 +55,10 @@ export function permitted(tool, effect, args, source, original) {
       typeof args.code === 'string' && !source.confirmEachCall && !source.proposalRef && !source.projectSource
   // Only the admitting host can attest to the mounted tools. This decision
   // covers a single call, leaving CUA application and input consent to its runtime.
+  if (tool === 'run_workspace_check')
+    return effect === 'execute' && source.confirmEachCall === true && source.directCheck === true &&
+      !source.proposalRef && !source.projectSource && Object.keys(args).length === 1 &&
+      ['path', 'checkId'].some(key => Object.hasOwn(args, key) && typeof args[key] === 'string' && args[key].length > 0)
   if (tool === 'run_command')
     return effect === 'execute' && source.confirmEachCall === true && source.workspaceCommands === true &&
       !source.proposalRef && !source.projectSource && typeof args.command === 'string' && !!args.command.trim()
@@ -310,7 +315,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stat
     await audit({ kind: 'host-attested-decision', binding, decision, ...parent })
     ctx.signal.throwIfAborted()
     if (!authorized(ctx.sessionId, source.birth, grant) || Date.now() >= request.expiresAt) return 'deny'
-    if (decision === 'allow' && (call.name === 'run_local_command' || call.name === 'stop_local_command'))
+    if (decision === 'allow' && ['run_local_command', 'stop_local_command', 'run_workspace_check'].includes(call.name))
       issued.set(original, { grant, name: call.name, args, expiresAt: request.expiresAt })
     return decision
   }
@@ -732,6 +737,13 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stat
     },
     localTool,
     localTools,
+    consumeDirectCheck(ctx, args, id, birth) {
+      const receipt = issued.get(ctx)
+      issued.delete(ctx)
+      if (receipt?.name !== 'run_workspace_check' || ctx.sessionId !== id ||
+          JSON.stringify(receipt.args) !== JSON.stringify(args)) return
+      return () => !ctx.signal.aborted && Date.now() < receipt.expiresAt && authorized(id, birth, receipt.grant)
+    },
     localActivity(sessionId, birth) {
       const owner = { sessionId, birth }
       const current = background.activity(owner)

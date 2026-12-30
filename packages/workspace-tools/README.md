@@ -22,6 +22,10 @@ console.log(page.content)
 
 若工作區涵蓋主機私有目錄，主機可在 `WorkspaceIdentity` 的 `dev`、`ino` 以外傳入 `excludedRoots`，列出要排除的絕對路徑及其實體路徑。檔名搜尋不會進入這些目錄，檔案讀取及全文搜尋也會核對連結解析後的位置。為避免多重硬連結指向私有資料，有排除規則的工作區只列出和讀取單一連結的檔案。建立、編輯及單檔復原沿用同一組排除規則。
 
+## 批次讀取
+
+`await workspaceBatchReadTool(workspace, original)` 建立 `read_files`，僅接受 `{ paths: string[] }`。1–6 個相對路徑的 JSON 最多 4 KiB；逐檔套用實體工作區讀取檢查。同批重複路徑共用讀取，`files` 保留順序與個別錯誤。第一頁最多 2 KiB，總 JSON 最多 7 KiB。依每份回傳的 `nextOffset` 和 `version` 配合 `read_file` 續讀；取消會停止整批。
+
 ## 工作區文字寫入
 
 `workspaceEditTools(workspace, original)` 回傳兩個 `SessionTool`。主機傳入工作區的實體絕對路徑，以及**綁定時**由 `stat(workspace, { bigint: true })` 取得的 `{ dev, ino }`。兩個工具都宣告 `effect: 'write'`、`requiresLiveAdmission: true` 和 `confirmEachCall: true`，由主機與核心處理掛載及核准。工具直接操作工作區檔案，無需 Git。

@@ -3,12 +3,14 @@ import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { SessionTool, ToolContext } from '@ih-neo/contracts'
 import { runWithToolRetry } from '@ih-neo/tool-retry'
+import { batchReadTool } from './batch-read.ts'
 import { workingFileNames } from './file-search.ts'
 import {
   changeWorkspaceFile, checkPhysicalName, excludedPath, existingFolder, identity, nativeCode, version,
   type WorkspaceIdentity, type WorkspaceWritePhase,
 } from './workspace-file.ts'
 import type { ContentSink } from './content-search.ts'
+export { workspaceBatchReadDefinition } from './batch-read.ts'
 export { searchContent, searchTextTool, searchTextDefinition } from './content-search.ts'
 export { workingFileNames, indexFileNames, searchFileIndex, findFilesTool, findFilesDefinition } from './file-search.ts'
 export { indexSourceText } from './source-text.ts'
@@ -425,23 +427,36 @@ export async function workspaceReadTool(
           ...(args.inline === true && { inline: true }),
         }
       } catch (cause) {
-        if (cause instanceof ReadRefusal) return { errorCode: cause.code, content: cause.message }
-        switch (nativeCode(cause)) {
-          case 'ENOENT':
-          case 'ENOTDIR':
-            return { errorCode: 'FILE_NOT_FOUND', content: 'File not found in this workspace.' }
-          case 'EACCES':
-          case 'EPERM':
-            return {
-              errorCode: 'FILE_ACCESS_DENIED',
-              content: 'Permission to read the requested file was denied.',
-            }
-          default:
-            throw cause
-        }
+        const failure = readFailure(cause)
+        if (failure) return failure
+        throw cause
       }
     },
   }
+}
+
+function readFailure(cause: unknown) {
+  if (cause instanceof ReadRefusal) return { errorCode: cause.code, content: cause.message }
+  switch (nativeCode(cause)) {
+    case 'ENOENT':
+    case 'ENOTDIR':
+      return { errorCode: 'FILE_NOT_FOUND', content: 'File not found in this workspace.' }
+    case 'EACCES':
+    case 'EPERM':
+      return {
+        errorCode: 'FILE_ACCESS_DENIED',
+        content: 'Permission to read the requested file was denied.',
+      }
+  }
+}
+
+export async function workspaceBatchReadTool(
+  workspace: string,
+  original?: WorkspaceIdentity,
+): Promise<SessionTool> {
+  const bound = original && { dev: original.dev, ino: original.ino, excludedRoots: original.excludedRoots?.slice() }
+  const read = await workspaceFileReader(workspace, bound, { physical: true })
+  return batchReadTool(read, readFailure)
 }
 
 export function workspaceEditTools(

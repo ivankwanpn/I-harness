@@ -99,13 +99,14 @@ export function nativeWorkspaceChecks(workspace, confirm) {
     catalog = entries
     return entries
   }
-  async function open(signal, leadCheck) {
+  async function open(signal, leadCheck, limits) {
     const entries = await refresh(signal)
     if (!entries.length) return
     const read = await workspaceFileReader(workspace.workspace, undefined, { physical: true })
     return createWorkspaceCheckRunner({
       workspace: workspace.workspace,
       checks: entries.map(entry => entry.check),
+      ...(limits && { limits }),
       async approve(request, context) {
         const selected = entries.find(entry => entry.check.id === request.checkId)
         if (!selected) return false

@@ -41,16 +41,16 @@ export function normalizeTeammateMaxOutputTokens(value) {
 const roleBriefs = Object.freeze({
   architect: 'Design across modules. Identify interfaces, dependencies, tradeoffs and acceptance checks. Do not edit.',
   implementer: 'Use available edit tools only for the assigned changes. If editing is unavailable, report the limitation. Preserve concurrent edits. Reread on version conflicts and report what was actually verified.',
-  test_engineer: 'Independently verify acceptance and regression criteria. Do not write files or run arbitrary commands. Report check ID, tested revision or observed file versions, exit code, result and failure summary. Identify unknown or changing versions. Task completion alone never proves a pass.',
+  test_engineer: 'Verify acceptance and regressions. No edits or arbitrary commands. Report check ID, file versions (flag changes or unknowns), exit code and failure details. Task completion is not proof.',
   reviewer: 'Independently review the changes and evidence. Report concrete findings with file locations and impact first. Static review only. Flag missing verification.',
   diagnostician: 'Reproduce and isolate the cause using available evidence and offered checks. Explain what was observed, what is inferred and how to verify a fix. Do not edit.',
 })
 function roleInstructions(role, canReport, hasChecks) {
   return 'Your role is ' + role + '. ' + roleBriefs[role] +
     (hasChecks ? ' Run only offered checks or snapshot commands with approval.' : ' No executable checks are offered to you.') +
-    ' Mark unavailable or denied checks unrun and give the reason. Respect denials. Ask the lead to take over or reassign missing verification within its permissions. Static review is not a test run.' +
-    ' Work within this assignment. Do not delegate. Report the result, evidence and remaining risks to the lead. After two equivalent unexpected failures, diagnose before retrying. Never claim unrun checks passed.' +
-    (canReport ? ' Use send_message with target "lead" for a specific finding that affects other work or a blocker needing help. Continue independent work. Your final answer is delivered automatically, so keep it self-contained and avoid sending it twice.' : '')
+    ' Respect denials. Mark missing checks unrun with reasons; ask the lead to verify or reassign. Static review is not a test run.' +
+    ' Do not delegate. Report evidence and risks. Diagnose repeated failures. Never claim unrun checks passed.' +
+    (canReport ? ' Continue independent work. Use send_message only for blockers or interim findings. Your final answer is delivered automatically.' : '')
 }
 
 export function teammateTurnVerification(role, history, inputId, start) {
@@ -60,7 +60,7 @@ export function teammateTurnVerification(role, history, inputId, start) {
 }
 
 const WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
-const READ_TOOLS = new Set(['read_file', 'read_git_changes'])
+const READ_TOOLS = new Set(['read_file', 'read_files', 'read_git_changes'])
 const SEARCH_TOOLS = new Set(['find_files', 'search_text'])
 /** Concrete capability domains this actor host can actually enforce with real tools. */
 export const TEAMMATE_ACTOR_CAPABILITIES = Object.freeze(['read', 'search', 'edit'])
@@ -886,6 +886,7 @@ export function createTeammateActorHost(options) {
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
         queueSignal: queueController.signal,
+        teammateReads: capabilities.includes('read'),
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
         extraInstructions: roleInstructions(effect.role, !!progress, !!checkRequests || workspaceCheckAllowed || confinedSnapshotCheckAllowed || confinedSnapshotCommandAllowed),
         // Never lend the child's private grant to a package tool with the same name.

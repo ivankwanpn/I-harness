@@ -94,6 +94,7 @@ export {
   teammatesLedgerIds,
 } from './teammates-ledger.mjs'
 export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
+import { directWorkspaceCheck } from './direct-workspace-check.mjs'
 import { teammateChildSessionId } from './teammates-actor-host.mjs'
 export {
   TEAMMATE_ACTOR_CAPABILITIES,
@@ -199,6 +200,7 @@ import {
   workspaceFileReader,
   workspaceItem as resolveWorkspaceItem,
   workspaceReadTool,
+  workspaceBatchReadTool,
   workingFileNames,
   indexFileNames,
   findFilesTool,
@@ -1184,7 +1186,7 @@ export async function localWorkspace(directory, options = {}) {
     /**
      * @param {Parameters<typeof commitLogJournal>[0]} log
      * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
-     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],authorizeEffect?:import('@ih-neo/core').SessionOptions['authorizeEffect'],effectRecovery?:import('@ih-neo/core').SessionOptions['effectRecovery'],deferRestoredQueue?:boolean,allowGoalSuggestion?:(inputId:string)=>boolean,canCreateGoal?:(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean,canResumeGoal?:(inputId:string,ref:object)=>boolean,hasCurrentGoalRef?:(inputId:string,ref:object)=>boolean,localReceipt?:(key:object)=>Promise<object|undefined>,recoveryContext?:(inputId:string)=>string|undefined,teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     * @param {{maxToolCalls?:number,historyBytes?:number,teammateReads?:boolean,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],authorizeEffect?:import('@ih-neo/core').SessionOptions['authorizeEffect'],effectRecovery?:import('@ih-neo/core').SessionOptions['effectRecovery'],deferRestoredQueue?:boolean,allowGoalSuggestion?:(inputId:string)=>boolean,canCreateGoal?:(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean,canResumeGoal?:(inputId:string,ref:object)=>boolean,hasCurrentGoalRef?:(inputId:string,ref:object)=>boolean,localReceipt?:(key:object)=>Promise<object|undefined>,recoveryContext?:(inputId:string)=>string|undefined,teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
      */
     async function execute(
       log,
@@ -1193,6 +1195,7 @@ export async function localWorkspace(directory, options = {}) {
         maxToolCalls,
         onVerificationStage,
         historyBytes,
+        teammateReads = false,
         maxRequestBytes,
         offerProposalTools = propose,
         backgroundJobs,
@@ -1375,6 +1378,8 @@ export async function localWorkspace(directory, options = {}) {
               ? proposal.tools(offerProposalTools)
               : [await workspaceReadTool(workspace, info)]
             planPorts.push(...files)
+            // A plan or a proposal must never gain the ordinary workspace reader.
+            if (!proposal && !preset) files.push(await workspaceBatchReadTool(workspace, info))
             return files.map(guides.afterTool)
           },
         },
@@ -1889,18 +1894,21 @@ export async function localWorkspace(directory, options = {}) {
             () => session.approvalState(),
             (ctx) => checkGoalStep(goalRuns, sessionId, goalBirth, goalDomain, ctx),
           )
+        const visibleTools = typeof toolFilter === 'function' ? tools.filter(toolFilter) : tools
         const savedOutputMounted =
-          mounted.includes(savedOutputs.tool) &&
+          visibleTools.includes(savedOutputs.tool) &&
           (!preset || preset.tools.includes(savedOutputs.tool.definition.name))
         const canReadSavedOutputs = savedOutputMounted && (maxToolCalls === undefined || maxToolCalls >= 2)
         const selectSavedOutputs = (selector) => {
-          const choose = canReadSavedOutputs ? withRecordedOutputViews(log, historyBytes, selector) : selector
+          const readMode = !proposal && !preset && visibleTools.some(t => t.definition.name === 'read_file')
+            ? (teammateReads ? 'teammate' : canReadSavedOutputs ? 'lead' : undefined) : undefined
+          const choose = canReadSavedOutputs || readMode
+            ? withRecordedOutputViews(log, historyBytes, selector, readMode) : selector
           return async (turns, current) => {
             await argumentHistory.prepare(turns, current)
             return choose(turns, current)
           }
         }
-        const visibleTools = typeof toolFilter === 'function' ? tools.filter(toolFilter) : tools
         const builtInGoals = goalV3Mounted.filter(tool => visibleTools.includes(tool))
         const serviceReads = new Set(serviceTools.filter(tool =>
           visibleTools.includes(tool) && tool.effect === 'read' && !tool.confirmEachCall &&
@@ -2802,6 +2810,7 @@ export async function localWorkspace(directory, options = {}) {
     /** Separate command authority, enabled only by the explicit managedCommands host opt-in. */
     ...(managedCommandIssue && { managedCommandIssue }),
     workspaceCommandTools: () => Object.freeze(managedCommandsSnapshot ? [...managedCommandsSnapshot] : []),
+    ...(managedCommandsSnapshot?.length && !managedCommandIssue && { directWorkspaceCheck }),
     webSearch: webSearch.settings,
     titles,
     forks,

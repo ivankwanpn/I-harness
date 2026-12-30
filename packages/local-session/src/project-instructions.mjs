@@ -70,7 +70,7 @@ function code(e) {
     ? e.code
     : 'INSTRUCTION_SOURCE_UNAVAILABLE'
 }
-const fileTools = new Set(['read_file', 'list_directory', 'create_file', 'edit_file', 'apply_patch', 'run_code'])
+const fileTools = new Set(['read_file', 'read_files', 'list_directory', 'create_file', 'edit_file', 'apply_patch', 'run_code'])
 // A stopped read plan can still report successfully completed reads.
 const canCarryGuidance = (tool, failed) => tool === 'code_mode' || (!failed && fileTools.has(tool))
 const signature = (f) =>
@@ -460,7 +460,9 @@ export function projectGuidance({
           const paths =
             name === 'apply_patch'
               ? value.changes.flatMap((c) => (c.to ? [c.path, c.to] : [c.path]))
-              : [value.path]
+              : name === 'read_files'
+                ? value.files.filter(file => !file.errorCode && typeof file.version === 'string').map(file => file.path)
+                : [value.path]
           const reads =
             name === 'code_mode'
               ? planReads(value)

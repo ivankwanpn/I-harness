@@ -138,12 +138,14 @@ it(
     let step = await next('model')
     expect(step.offered).toContain('read_file')
     expect(step.offered).not.toContain('run_command')
+    expect(step.offered).not.toContain('run_workspace_check')
     step.reply({ text: 'Read only done.' })
     await next('turn/end')
 
     const folder = await request('open')
     await request('approval/reset', { birth: folder.birth, policy: 'ask-changes' })
     step = await submit('deny-command')
+    expect(step.offered).not.toContain('run_workspace_check')
     const denied = await ask(step, { tool: 'run_command', id: 'cmd-denied', args })
     expect(await log()).toBe(0)
     step = await decide(denied, 'deny')
@@ -182,7 +184,26 @@ it(
     await request('approval/native-full', {
       birth: last.birth, selectionVersion: last.selectionVersion, policy: 'full-access',
     })
+    await writeFile(path.join(workspace, 'unit.test.mjs'), [
+      "import { test } from 'node:test'",
+      "import { appendFileSync } from 'node:fs'",
+      "test('one', () => appendFileSync('test.log', '1'))",
+    ].join('\n'))
     step = await submit('automatic', 'full-access')
+    expect(step.offered).toContain('run_workspace_check')
+    expect(step.offered).toContain('read_files')
+    step.reply({ tool: 'read_files', id: 'pin', args: { paths: ['unit.test.mjs', 'missing.txt'] } })
+    step = await next('model')
+    const { files } = JSON.parse(step.result.content)
+    expect(files[1].errorCode).toBe('FILE_NOT_FOUND')
+    step.reply({ tool: 'run_workspace_check', id: 'fixed', args: { path: 'unit.test.mjs' } })
+    step = await next('model')
+    expect(JSON.parse(step.result.content)).toMatchObject({ kind: 'workspace-check-receipt', status: 'passed',
+      approvalSource: 'lead', exitCode: 0, checkedFiles: [{ path: 'unit.test.mjs', version: files[0].version }] })
+    step.reply({ tool: 'run_workspace_check', id: 'unlisted', args: { path: 'marker.txt' } })
+    step = await next('model')
+    expect(step.result.content).toContain('INVALID_WORKSPACE_CHECK_ARGUMENT')
+    expect(await readFile(path.join(workspace, 'test.log'), 'utf8')).toBe('1')
     for (const id of ['auto-1', 'auto-2']) {
       step.reply({ tool: 'run_command', id, args })
       step = await next('model')
@@ -190,6 +211,18 @@ it(
       expect(await log(), step.result.content).toBe(id === 'auto-1' ? 2 : 3)
     }
     step.reply({ text: 'Completed.' })
+    await next('turn/end')
+
+    // A later human restriction must override an earlier full-access admission.
+    step = await submit('steered', 'full-access')
+    await request('steer', { steerId: 'read-only-now', text: 'Do not edit files. Review the result only.' })
+    step.reply({ text: 'Reviewing.' })
+    step = await next('model')
+    step.reply({ tool: 'run_workspace_check', id: 'read-only-test', args: { path: 'unit.test.mjs' } })
+    step = await next('model')
+    expect(step.result.content).toMatch(/TOOL_APPROVAL_DENIED|TOOL_EFFECT_UNRESOLVED|TOOL_UNAVAILABLE/)
+    expect(await readFile(path.join(workspace, 'test.log'), 'utf8')).toBe('1')
+    step.reply({ text: 'No run.' })
     await next('turn/end')
     release = undefined
   },

@@ -557,7 +557,7 @@ describe('C4 real child actor host', () => {
       expect(turn.errors).toEqual([])
     }
     const boardNames = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
-    const readOnly = [...boardNames, 'find_files', 'read_file', 'read_git_changes', 'search_text'].sort()
+    const readOnly = [...boardNames, 'find_files', 'read_file', 'read_files', 'read_git_changes', 'search_text'].sort()
     for (const name of ['te', 'diag', 'arch']) {
       const frame = frames.get(name)[0]
       expect(frame.capabilities).toEqual(['read', 'search'])

@@ -1,4 +1,5 @@
 import { completedTextTurns } from '@ih-neo/core'
+import { directResultText } from './tool-guidance.mjs'
 import { programResultText } from './ptc-registry.mjs'
 
 // Host notices are addressed to a single turn. Use the admitted identity,
@@ -15,7 +16,8 @@ export function completedInputText(source) {
 }
 export const completedContext = Object.freeze({
   inputText: completedInputText,
-  toolResultText: programResultText,
+  toolResultText: (call, fact, previous) => call.name === 'run_code'
+    ? programResultText(call, fact, previous) : directResultText(call, fact, previous),
   omitToolBatch: (calls, afterNotice) =>
     calls.some(
       ({ name }) =>

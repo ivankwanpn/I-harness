@@ -10,7 +10,19 @@ export const TEAM_BOARD_TOOL_NAMES = Object.freeze([
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isNonEmpty = (value) => typeof value === 'string' && value.length > 0
+const isPositiveInteger = (value) => Number.isSafeInteger(value) && value > 0
 const fail = (errorCode, content) => ({ errorCode, content })
+
+// Keep only recent id/revision pairs, even for large boards or deleted tasks.
+const MAX_OBSERVED_TASKS = 256
+function remember(revisions, tasks) {
+  for (const { id, revision } of tasks) {
+    if (!isNonEmpty(id) || !isPositiveInteger(revision)) continue
+    revisions.delete(id)
+    revisions.set(id, revision)
+    if (revisions.size > MAX_OBSERVED_TASKS) revisions.delete(revisions.keys().next().value)
+  }
+}
 
 function exactly(value, required, optional = []) {
   if (!isRecord(value)) return false
@@ -82,11 +94,28 @@ export function createTeamBoardTools(service, options = {}) {
     return undefined
   }
 
+  // Private to this service/actor/session binding. Capture the map before any
+  // await so a late read from a previous input cannot seed the current one.
+  let currentInput
+  function revisionsFor({ inputId, start }) {
+    if (!isNonEmpty(sessionId) || !isNonEmpty(actor.id) || !isNonEmpty(inputId) || !isPositiveInteger(start))
+      return undefined
+    if (currentInput?.inputId !== inputId || currentInput.start !== start || currentInput.actorId !== actor.id)
+      currentInput = { inputId, start, actorId: actor.id, revisions: new Map() }
+    return currentInput.revisions
+  }
+
   async function guarded(ctx, run) {
     const invalid = contextError(ctx)
     if (invalid) return invalid
     try {
-      return await run()
+      const revisions = revisionsFor(ctx)
+      const value = await run(revisions)
+      if (value.errorCode) return value
+      const content = JSON.stringify(value)
+      // Only tasks in the successful response count, never the full state or board revision.
+      if (revisions && !ctx.signal?.aborted) remember(revisions, value.tasks ?? [value.task])
+      return { content }
     } catch (error) {
       if (typeof error?.code === 'string' && error.code.startsWith('TEAM_BOARD_'))
         return fail(error.code, typeof error.publicMessage === 'string' ? error.publicMessage : String(error.message ?? error))
@@ -94,22 +123,22 @@ export function createTeamBoardTools(service, options = {}) {
     }
   }
 
-  function applied(result) {
-    return {
-      content: JSON.stringify({
+  function transitionResult(result, revisions, taskId) {
+    if (result.kind === 'applied')
+      return {
         kind: 'applied',
         task: result.task,
         revision: result.state.revision,
         eventRevision: result.event.revision,
-      }),
+      }
+    let { reason } = result
+    if (taskId && (result.code === 'stale-task-revision' || result.code === 'stale-revision')) {
+      revisions?.delete(taskId)
+      reason += '. Call team_task_get and review the task before retrying.'
     }
-  }
-
-  function transitionResult(result) {
-    if (result.kind === 'applied') return applied(result)
     return fail(
       'TEAM_BOARD_REJECTED',
-      JSON.stringify({ kind: 'rejected', code: result.code, reason: result.reason }),
+      JSON.stringify({ kind: 'rejected', code: result.code, reason }),
     )
   }
 
@@ -200,7 +229,7 @@ export function createTeamBoardTools(service, options = {}) {
         const tasks = (await service.list()).filter(
           (task) => args.status === undefined || task.status === args.status,
         )
-        return { content: JSON.stringify({ tasks, revision: state.revision }) }
+        return { tasks, revision: state.revision }
       })
     },
   }
@@ -211,7 +240,7 @@ export function createTeamBoardTools(service, options = {}) {
     definition: {
       name: 'team_task_get',
       description:
-        'Read the latest value of one shared task by id, including a deleted tombstone. Use its revision for updates.',
+        'Read one shared task by id, including a deleted tombstone. Updates can reuse its task.revision this turn.',
       inputSchema: {
         type: 'object',
         properties: { taskId: { type: 'string', description: 'Shared task id such as task-1.' } },
@@ -230,7 +259,7 @@ export function createTeamBoardTools(service, options = {}) {
             'TEAM_BOARD_TASK_NOT_FOUND',
             JSON.stringify({ kind: 'rejected', code: 'task-not-found', reason: `team task "${args.taskId}" not found` }),
           )
-        return { content: JSON.stringify({ task, revision: state.revision }) }
+        return { task, revision: state.revision }
       })
     },
   }
@@ -243,7 +272,7 @@ export function createTeamBoardTools(service, options = {}) {
     definition: {
       name: 'team_task_update',
       description:
-        'Compare-and-set one shared task using its current revision. Actions: claim (self only), release, edit, set_dependencies, complete, reopen, delete; reassign is Lead-only. For claim, release, complete, reopen or delete send only taskId, expectedRevision and action. Unauthorized or stale updates are rejected.',
+        'Compare-and-set one shared task. For claim (self only), release, complete, reopen or delete, send just taskId and action after seeing the task this turn. Also supports edit, set_dependencies and Lead-only reassign. If unseen or stale, call team_task_get first.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -251,7 +280,7 @@ export function createTeamBoardTools(service, options = {}) {
           expectedRevision: {
             type: 'integer',
             minimum: 1,
-            description: 'Current task revision from team_task_get or team_task_list.',
+            description: 'Optional task.revision, not the outer board revision. Omit to reuse the last one returned for this task by list, get, create or update this turn.',
           },
           action: { type: 'string', enum: Object.keys(ACTIONS) },
           title: { type: 'string', description: 'Replacement title for edit.' },
@@ -274,26 +303,23 @@ export function createTeamBoardTools(service, options = {}) {
             description: 'Lead-only reassignment target: live member name or id resolved by the host.',
           },
         },
-        required: ['taskId', 'expectedRevision', 'action'],
+        required: ['taskId', 'action'],
         additionalProperties: false,
       },
     },
     execute(args, ctx) {
-      return guarded(ctx, async () => {
+      return guarded(ctx, async (revisions) => {
         if (
           !isRecord(args) ||
-          typeof args.taskId !== 'string' ||
           !isNonEmpty(args.taskId) ||
-          !Number.isSafeInteger(args.expectedRevision) ||
-          args.expectedRevision < 1 ||
           typeof args.action !== 'string' ||
           !Object.hasOwn(ACTIONS, args.action)
         )
-          return fail(
-            'INVALID_TEAM_TASK_ARGUMENT',
-            'team_task_update requires taskId, positive integer expectedRevision and a supported action.',
-          )
-        const action = args.action
+          return fail('INVALID_TEAM_TASK_ARGUMENT', 'team_task_update requires taskId and a supported action.')
+        const hasRevision = Object.hasOwn(args, 'expectedRevision')
+        if (hasRevision && !isPositiveInteger(args.expectedRevision))
+          return fail('INVALID_TEAM_TASK_ARGUMENT', 'expectedRevision must be a positive integer when supplied.')
+        const { taskId, action } = args
         // Some structured-output adapters fill the optional nullable slot
         // even for claim/complete. Only edit can use null to clear details.
         if (action !== 'edit' && args.details === null) {
@@ -308,7 +334,7 @@ export function createTeamBoardTools(service, options = {}) {
               : action === 'reassign'
                 ? ['assignee']
                 : []
-        if (!exactly(args, ['taskId', 'expectedRevision', 'action'], extras))
+        if (!exactly(args, ['taskId', 'action'], ['expectedRevision', ...extras]))
           return fail('INVALID_TEAM_TASK_ARGUMENT', `team_task_update action ${action} received unsupported fields. Allowed: ${['taskId', 'expectedRevision', 'action', ...extras].join(', ')}.`)
         if (action === 'edit') {
           if (args.title === undefined && args.details === undefined && args.writeScopes === undefined)
@@ -333,6 +359,12 @@ export function createTeamBoardTools(service, options = {}) {
           if (typeof resolveAssignee !== 'function')
             return fail('TEAM_BOARD_ASSIGNEE_UNRESOLVED', 'This host has no live member resolver for reassignment.')
         }
+        const expectedTaskRevision = hasRevision ? args.expectedRevision : revisions?.get(taskId)
+        if (expectedTaskRevision === undefined)
+          return fail(
+            'TEAM_BOARD_TASK_REVISION_REQUIRED',
+            'No task revision available. Call team_task_get first. Without a bound turn, pass its task.revision as expectedRevision.',
+          )
         let assignee
         if (action === 'reassign') {
           assignee = await resolveAssignee(args.assignee, ctx)
@@ -343,8 +375,8 @@ export function createTeamBoardTools(service, options = {}) {
         const base = {
           type: ACTIONS[action],
           expectedRevision: state.revision,
-          taskId: args.taskId,
-          expectedTaskRevision: args.expectedRevision,
+          taskId,
+          expectedTaskRevision,
         }
         const command =
           action === 'edit'
@@ -361,7 +393,7 @@ export function createTeamBoardTools(service, options = {}) {
                 : base
         const result = await service.transition(actor, command)
         await notify(result)
-        return transitionResult(result)
+        return transitionResult(result, revisions, taskId)
       })
     },
   }

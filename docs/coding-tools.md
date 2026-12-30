@@ -50,6 +50,14 @@ pnpm neo acknowledge --workspace . --session review --input-id INPUT_ID --start 
 
 兩種命令皆以主機身分執行，並非沙箱。`run_command`（`environmentMode: managed-minimal`）使用受管理的精簡環境，Windows 不傳入 APPDATA，每個輸出流回傳末尾 32 KiB，逾時嘗試終止。`run_local_command`（`local-user`）在 Windows 保留可用的 APPDATA，回傳開頭 64 KiB；支援背景工作時，等待逾時可取得 jobId。兩者的 CLI 登入狀態可能不同；不要根據單一環境的結果斷言使用者需要重新登入，亦不要輸出憑證。
 
+## 減少單純讀取與測試的往返
+
+普通工作區可用 `read_files({paths:["src/a.ts","src/b.ts"]})` 依序取得 1–6 個檔案的第一頁，同批重複路徑只讀一次。逐項查看 `errorCode` 及 `nextOffset`；若尚未讀完，用 `read_file` 傳入該檔的 path、version 及 offset。單頁上限 2 KiB，整批結果 JSON 上限 7 KiB，請勿假定已讀完。提案與預設角色不因此獲得普通工作區讀權。
+
+桌面主代理在有完整存取權、允許執行的一般工作區使用者回合，可直接呼叫 `run_workspace_check({path:"test/unit.test.js"})`，或改用已辨識的 `checkId`（二擇一）。僅限內建 Node 或 Vitest 項目。這是以本機帳戶執行的非沙箱測試，不接受模型指定命令、參數或工作目錄。先讀相關檔案以保留版號，核對實際回執、退出碼和輸出，不能由退出碼猜測通過數。唯讀、子代理、其他授權模式及自訂清單仍依既有流程。
+
+遇到 `guidance` 時請依錯誤修正或停止，不要直接重試相同請求。詳見[設計取捨與離線工作負載](agent-efficiency.md)。
+
 ## 依檔名探索工作區
 
 `find_files` 和桌面的 `@` 選單使用同一個檔名索引。空查詢或結尾的 `/` 會列出直接子項，其餘查詢依相對路徑和檔名比對。每頁預設傳回 30 項，`nextCursor` 可配合同一查詢讀取後續頁面。游標包含來源和名稱清單的指紋。清單或查詢已改時，重新從第一頁開始。

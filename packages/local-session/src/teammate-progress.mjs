@@ -17,12 +17,12 @@ export function createTeammateProgressTool(root, memberId, sessionId, send) {
     confirmEachCall: true,
     definition: {
       name: 'send_message',
-      description: 'Send your lead a concrete interim finding or a request for help. Your final answer is delivered separately. A receipt confirms mailbox acceptance only.',
+      description: 'Send interim evidence or blockers to the lead. A receipt confirms acceptance only.',
       inputSchema: {
         type: 'object',
         properties: {
           target: { type: 'string', enum: ['lead'] },
-          message: { type: 'string', description: 'Concise finding, evidence or blocker for the lead.' },
+          message: { type: 'string', description: 'Concise finding or blocker.' },
         },
         required: ['target', 'message'],
         additionalProperties: false,

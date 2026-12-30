@@ -56,6 +56,64 @@ function exchange(index, content, { sourceSessionId, modelContext, errorCode } =
   return { turn, source }
 }
 
+function fileExchange(i, { batch = false, missing = false, ...options } = {}) {
+  const page = { path: 'sample.txt', version: 'a'.repeat(64), totalBytes: 1024, offset: 0, content: 'x'.repeat(1024) }
+  const files = missing ? [page, { path: 'missing', errorCode: 'FILE_NOT_FOUND' }] : [page]
+  const { turn, source } = exchange(i, JSON.stringify(batch ? { files } : page), options)
+  source.tool = turn.messages[1].toolCalls[0].name = batch ? 'read_files' : 'read_file'
+  return { turn, source }
+}
+
+it.each(['lead', 'teammate'])('folds only older verified successful workspace reads for %s', async mode => {
+  const context = { modelContext: '{"guidance":"trusted instruction"}' }
+  const rows = [fileExchange(0, context), fileExchange(1, { batch: true }), fileExchange(2, context), fileExchange(3, context)]
+  const turns = rows.map(row => row.turn)
+  const original = structuredClone(turns)
+  const views = createCompletedOutputViews(t => rows[turns.indexOf(t)].source, mode)
+  const select = () => views.select(boundedHistory(budget), turns, owner(), budget)
+  const chosen = await select()
+  expect(chosen.messages.length).toBe(16)
+  const first = JSON.parse(chosen.messages[2].content)
+  expect(first).toMatchObject({ projection: 'historical-file-read',
+    files: [{ path: 'sample.txt', version: 'a'.repeat(64), bytesRead: 1024 }],
+    modelContext: { guidance: 'trusted instruction' } })
+  if (mode === 'lead') expect(first.outputRef).toBe(rows[0].source.ref)
+  else { expect(first.duplicateOf).toBe('last-completed-turn'); expect(first.outputRef).toBeUndefined() }
+  // The mixed history contains no newer full copy of the batch.
+  expect(chosen.messages[6].content.includes('x'.repeat(100))).toBe(mode === 'teammate')
+  expect(chosen.messages[10].content.includes('x'.repeat(100))).toBe(mode === 'lead')
+  expect(chosen.messages[14]).toBe(turns[3].messages[2])
+  expect(chosen.window.selectedBytes).toBe(size(chosen.messages))
+  expect(chosen.window.outputExcerpts.count).toBe(2)
+  expect((await select()).messages).toEqual(chosen.messages)
+  expect(turns).toEqual(original)
+})
+
+it('does not fold the only remaining child evidence when a file changed or disappeared', async () => {
+  const rows = [fileExchange(0), fileExchange(1)]
+  const turns = rows.map(({turn}) => turn)
+  const views = createCompletedOutputViews(t => rows[turns.indexOf(t)].source, 'teammate')
+  const current = owner()
+  const before = await views.select(boundedHistory(budget), turns, current, budget)
+  expect(before.messages[6].content).toContain('x'.repeat(1024))
+  const changed = fileExchange(2)
+  changed.source.content = changed.turn.messages[2].content = changed.source.content.replace('x'.repeat(1024), 'y'.repeat(1024))
+  for (const latest of [changed.turn, exchange(2, 'File deleted', {errorCode:'FILE_NOT_FOUND'}).turn]) {
+    const after = await views.select(boundedHistory(budget), [...turns, latest], current, budget)
+    expect(after).toBeUndefined()
+    expect(turns[0].messages[2].content).toContain('x'.repeat(1024))
+  }
+})
+
+it('retains mixed batches, errors, unverified results and inherited views intact', async () => {
+  const rows = [fileExchange(0, { batch: true, missing: true }), fileExchange(1, { errorCode: 'FILE_CHANGED' }),
+    fileExchange(2), fileExchange(3, { sourceSessionId: 'other' }), fileExchange(4)]
+  rows[2].source.content += 'not the original'
+  const turns = rows.map(row => row.turn)
+  const views = createCompletedOutputViews(t => rows[turns.indexOf(t)].source, 'teammate')
+  expect(await views.select(boundedHistory(budget), turns, owner(), budget)).toBeUndefined()
+})
+
 it('keeps a once-paged 64 KiB result bounded on a cold or warm next turn without adding history tools', async () => {
   const head = 'start output\n',
     tail = '\nend 🧾'

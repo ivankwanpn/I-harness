@@ -88,6 +88,21 @@ it('pins only the issued candidate, including an omitted guide when it would exc
   expect(issued.every((r) => r.messages[0].content === 'Question')).toBe(true)
   expect(notices).toMatchObject([{ mode: 'request-budget', files: [{ path: 'AGENTS.md' }] }])
 })
+it('discovers instructions only for successful batch paths and keeps the original pages', async () => {
+  const { model, guides, reads } = host({ 'src/AGENTS.md': 'src only', 'absent/AGENTS.md': 'not read' })
+  const req = request(controller().signal)
+  await model.generate(req, () => {})
+  const content = JSON.stringify({ files: [
+    { path: 'src/a', version: 'a'.repeat(64), content: 'text' },
+    { path: 'absent/b', errorCode: 'FILE_NOT_FOUND' },
+  ] })
+  const tool = guides.afterTool({ definition: { name: 'read_files' }, execute: async () => ({ content }) })
+  const result = await tool.execute({}, { ...req, request: 3, callId: 'batch' })
+  expect(result.content).toBe(content)
+  expect(JSON.parse(result.modelContext).files.map(f => f.text)).toEqual(['src only'])
+  expect(reads).not.toContain('absent/AGENTS.md')
+})
+
 it('attaches a directory update once after successful tools, and keeps the first receipt and following mutations intact', async () => {
   const values = { 'src/AGENTS.md': 'use four spaces' }
   const { model, guides, issued } = host(values)

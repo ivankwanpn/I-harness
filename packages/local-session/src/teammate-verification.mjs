@@ -6,9 +6,13 @@ import { programReceipts } from './ptc-receipts.mjs'
 // from a model answer. A missing pin must never turn into a newer version.
 export async function checkedWorkspaceFiles(history, ctx, workspace, readProgram) {
   const files = new Map()
-  function retain(content) {
-    const { path, version } = JSON.parse(content)
-    if (typeof path === 'string' && /^[a-f0-9]{64}$/.test(version)) files.set(path, version)
+  function retain(name, content) {
+    if (name !== 'read_file' && name !== 'read_files') return
+    const value = JSON.parse(content)
+    for (const file of name === 'read_files' ? value.files : [value]) {
+      if (!file.errorCode && typeof file.path === 'string' && /^[a-f0-9]{64}$/.test(file.version))
+        files.set(file.path, file.version)
+    }
   }
   for (let i = ctx.start + 1; i <= history.headRevision; i++) {
     const fact = history.entryAt(i)?.record.fact
@@ -17,15 +21,14 @@ export async function checkedWorkspaceFiles(history, ctx, workspace, readProgram
     const call = request?.calls?.find(c => c.id === fact.callId)
     const entries = call?.name === 'run_code' ? programReceipts(call, fact) : [{ call, result: fact }]
     for (const entry of entries ?? []) {
-      if (entry.call?.name !== 'read_file' || entry.result.errorCode) continue
-      retain(entry.result.content)
+      if (!entry.result.errorCode) retain(entry.call?.name, entry.result.content)
     }
   }
   if (ctx.nestedCall && readProgram) {
     const { inputId, start, request, outerCallId: callId } = ctx
     const program = await readProgram({ inputId, start, request, callId })
     for (const call of program.calls)
-      if (call.tool === 'read_file' && call.outcome === 'success' && call.content) retain(call.content)
+      if (call.outcome === 'success' && call.content) retain(call.tool, call.content)
   }
   if (!files.size) return
   const read = await workspaceFileReader(workspace)
@@ -87,7 +90,10 @@ export function checkEvidence(tool, fact, call) {
   if (call?.argumentsJson !== undefined) {
     try {
       const args = JSON.parse(call.argumentsJson)
-      if ((tool === 'run_confined_snapshot_command' ? args.commandId : args.checkId) !== name) return unknown
+      if (ordinary && typeof args.path === 'string' && Object.keys(args).length === 1) {
+        if (!Array.isArray(receipt.argv) || receipt.argv.length !== 3 || receipt.argv[1] !== '--test' ||
+            receipt.argv[2] !== './' + args.path) return unknown
+      } else if ((tool === 'run_confined_snapshot_command' ? args.commandId : args.checkId) !== name) return unknown
     } catch { return unknown }
   }
   const id = typeof name === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(name) ? name : null

@@ -72,6 +72,10 @@
 
 已交回報告、主代理已整合、檢查已通過是三件事。從子代理頁可以查看原報告和可核對的檢查結果。主代理接續時應沿用原任務和報告，按實際交付版本驗證。詳見[通知判定](../packages/local-session/src/teammates-delivery.mjs)及[晚到回報測試](../apps/desktop/test/teammates-mode.test.mjs)。
 
+## 任務版本
+
+本回合透過 `team_task_list`、`team_task_get`、建立或成功修改任務，取得該任務本身的版本後，`team_task_update` 可省略 `expectedRevision`。例如讀取後用 `{taskId: "task-1", action: "claim"}`。版本只屬於同一服務、成員與當前回合；未讀過或遇到衝突時，先重新查詢任務再決定是否更新。顯式傳入的版本照常比對，請勿使用外層的任務板版本。
+
 ## 查看團隊進度
 
 對話右上角有兩個入口。清單圖示打開待辦、子代理、背景工作、Computer Use 和側邊對話。雙人圖示打開 Team 的子代理、主代理分工與共享任務板。各區在沒有項目時仍保留標題和空白提示，有內容時可獨立捲動。小視窗點外面或按 Esc 就能收起，關閉浮窗不會中斷工作。

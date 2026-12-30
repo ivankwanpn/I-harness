@@ -69,7 +69,114 @@ async function run(tool, args, context = ctx()) {
   return { result, value: result.errorCode ? undefined : parse(result) }
 }
 
+function expectGetRequired({ result }) {
+  expect(result.errorCode).toBe('TEAM_BOARD_TASK_REVISION_REQUIRED')
+  expect(result.content).toContain('team_task_get')
+}
+
 describe('durable local-session shared task board', () => {
+  it('uses only per-task revisions returned to the actor, including filtered lists and applied updates', async () => {
+    const { service } = await setup()
+    const lead = toolsFor(service, service.rootActor).byName
+    const alpha = service.actorForMember({ id: 'member-alpha', name: 'alpha' })
+    // Deliberately use the same session and input coordinates for different actors.
+    const member = toolsFor(service, alpha).byName
+    expect(member.team_task_update.definition.inputSchema.required).toEqual(['taskId', 'action'])
+    await run(lead.team_task_create, { title: 'First' })
+    const created = await run(lead.team_task_create, { title: 'Second' })
+    expect(created.value).toMatchObject({ revision: 2, task: { id: 'task-2', revision: 1 } })
+    const claim = { taskId: 'task-2', action: 'claim' }
+    expectGetRequired(await run(member.team_task_update, claim))
+    const claimed = await run(lead.team_task_update, claim)
+    expect(claimed.value).toMatchObject({ revision: 3, task: { ownerId: ROOT_ID, revision: 2 } })
+
+    const listed = await run(member.team_task_list, { status: 'pending' })
+    expect(listed.value).toMatchObject({ revision: 3, tasks: [{ id: 'task-1', revision: 1 }] })
+    const complete = { taskId: 'task-2', action: 'complete' }
+    expectGetRequired(await run(member.team_task_update, complete))
+    const first = await run(member.team_task_update, { taskId: 'task-1', action: 'claim', details: null })
+    expect(first.value.task).toMatchObject({ ownerId: alpha.id, revision: 2 })
+
+    await run(member.team_task_get, { taskId: 'task-2' })
+    const denied = await run(member.team_task_update, complete)
+    expect(parse(denied.result).code).toBe('unauthorized')
+    const reassign = await run(member.team_task_update, { taskId: 'task-2', action: 'reassign', assignee: 'alpha' })
+    expect(parse(reassign.result).code).toBe('lead-required')
+    const finished = await run(lead.team_task_update, complete)
+    expect(finished.value).toMatchObject({ revision: 5, task: { status: 'completed', revision: 3 } })
+  })
+
+  it('isolates observations by service, inputId and start, and still accepts explicit CAS without a turn', async () => {
+    const { service, root } = await setup()
+    const tools = toolsFor(service, service.rootActor).byName
+    await run(tools.team_task_create, { title: 'Scoped' })
+    const taskId = 'task-1'
+    const claim = { taskId, action: 'claim' }
+    const restarted = createTeamBoardService(neoCommitLog, root, { sessionId: SESSION, birth: BIRTH, config })
+    expectGetRequired(await run(toolsFor(restarted, service.rootActor).byName.team_task_update, claim))
+    for (const changed of [{ inputId: 'input-2' }, { start: 2 }]) {
+      await run(tools.team_task_get, { taskId })
+      expectGetRequired(await run(tools.team_task_update, claim, { ...ctx(), ...changed }))
+    }
+    const unbound = { sessionId: SESSION }
+    for (const context of [unbound, { ...ctx(), inputId: '' }, { ...ctx(), start: undefined }, { ...ctx(), start: 0 }]) {
+      await run(tools.team_task_get, { taskId }, context)
+      expectGetRequired(await run(tools.team_task_update, claim, context))
+    }
+    await run(tools.team_task_get, { taskId })
+    for (const expectedRevision of [null, '1', 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const invalid = await run(tools.team_task_update, { ...claim, expectedRevision })
+      expect(invalid.result.errorCode).toBe('INVALID_TEAM_TASK_ARGUMENT')
+    }
+    const explicit = await run(tools.team_task_update, { ...claim, expectedRevision: 1 }, unbound)
+    expect(explicit.value.task).toMatchObject({ status: 'in_progress', revision: 2 })
+    expectGetRequired(await run(tools.team_task_update, { taskId, action: 'complete' }, unbound))
+  })
+
+  it('never refreshes or retries stale inferred or explicit task revisions without a new read', async () => {
+    const { service } = await setup()
+    const lead = toolsFor(service, service.rootActor).byName
+    const alpha = service.actorForMember({ id: 'member-alpha', name: 'alpha' })
+    const member = toolsFor(service, alpha).byName
+    await run(lead.team_task_create, { title: 'Other' })
+    await run(lead.team_task_create, { title: 'Original' })
+    const taskId = 'task-2'
+    const claim = { taskId, action: 'claim' }
+    await run(member.team_task_get, { taskId })
+    await run(lead.team_task_update, { taskId, action: 'edit', title: 'Changed' })
+    for (const args of [claim, { ...claim, expectedRevision: 1 }]) {
+      const stale = await run(member.team_task_update, args)
+      expect(stale.result.errorCode).toBe('TEAM_BOARD_REJECTED')
+      expect(parse(stale.result)).toMatchObject({ code: 'stale-task-revision', reason: expect.stringContaining('team_task_get') })
+      expectGetRequired(await run(member.team_task_update, claim))
+      const fresh = await run(member.team_task_get, { taskId })
+      expect(fresh.value).toMatchObject({ revision: 3, task: { title: 'Changed', revision: 2, status: 'pending' } })
+    }
+    const claimed = await run(member.team_task_update, claim)
+    expect(claimed.value.task).toMatchObject({ ownerId: alpha.id, revision: 3 })
+  })
+
+  it('does not retry a stale board CAS even when another task caused the conflict', async () => {
+    const { service } = await setup()
+    const lead = toolsFor(service, service.rootActor).byName
+    await run(lead.team_task_create, { title: 'Original' })
+    let attempts = 0
+    const racing = toolsFor({
+      ...service,
+      async transition(actor, command) {
+        attempts++
+        if (attempts === 1) await run(lead.team_task_create, { title: 'Concurrent' })
+        return service.transition(actor, command)
+      },
+    }, service.rootActor).byName
+    const claim = { taskId: 'task-1', action: 'claim' }
+    await run(racing.team_task_get, { taskId: claim.taskId })
+    const stale = await run(racing.team_task_update, claim)
+    expect(parse(stale.result).code).toBe('stale-revision')
+    expectGetRequired(await run(racing.team_task_update, claim))
+    expect(attempts).toBe(1)
+  })
+
   it('persists canonical pure events, enforces actor mapping and CAS, and replays after restart', async () => {
     expect(publicCreateTeamBoardService).toBe(createTeamBoardService)
     expect(PUBLIC_KIND).toBe(TEAM_BOARD_JOURNAL_KIND)
@@ -298,24 +405,24 @@ describe('durable local-session shared task board', () => {
           return {
             type: 'tools',
             calls: [{
-              id: 'claim-task',
-              name: 'team_task_update',
-              argumentsJson: JSON.stringify({ taskId: 'task-1', expectedRevision: 1, action: 'claim' }),
-            }],
-          }
-        }
-        if (step === 2) {
-          toolResults.push(JSON.parse(last.content))
-          return {
-            type: 'tools',
-            calls: [{
-              id: 'complete-task',
-              name: 'team_task_update',
-              argumentsJson: JSON.stringify({ taskId: 'task-1', expectedRevision: 2, action: 'complete' }),
+              id: 'get-task',
+              name: 'team_task_get',
+              argumentsJson: JSON.stringify({ taskId: 'task-1' }),
             }],
           }
         }
         toolResults.push(JSON.parse(last.content))
+        if (step === 2 || step === 3) {
+          const action = step === 2 ? 'claim' : 'complete'
+          return {
+            type: 'tools',
+            calls: [{
+              id: `${action}-task`,
+              name: 'team_task_update',
+              argumentsJson: JSON.stringify({ taskId: 'task-1', action }),
+            }],
+          }
+        }
         emit('claimed and completed task-1')
         return { type: 'end' }
       },
@@ -360,8 +467,11 @@ describe('durable local-session shared task board', () => {
     expect(current.state.tasks[0]).toMatchObject({
       id: 'task-1', status: 'completed', ownerId: spawned.member.id, ownerName: 'alpha', revision: 3,
     })
-    expect(toolResults[0]).toMatchObject({ kind: 'applied', task: { status: 'in_progress', ownerName: 'alpha' } })
-    expect(toolResults[1]).toMatchObject({ kind: 'applied', task: { status: 'completed', ownerName: 'alpha' } })
+    expect(toolResults).toMatchObject([
+      { task: { status: 'pending', revision: 1 } },
+      { kind: 'applied', task: { status: 'in_progress', ownerName: 'alpha', revision: 2 } },
+      { kind: 'applied', task: { status: 'completed', ownerName: 'alpha', revision: 3 } },
+    ])
     expect(frames.find((frame) => frame.name === 'alpha')?.tools).toEqual(
       expect.arrayContaining([...TEAM_BOARD_TOOL_NAMES, 'read_file', 'edit_workspace_file']),
     )

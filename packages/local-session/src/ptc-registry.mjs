@@ -1,4 +1,5 @@
 import { generateGuestSdk, isCanonicalToolName, parseToolDescriptor } from '@ih-neo/ptc-protocol'
+import { decoded, guidance, sameFailure } from './tool-guidance.mjs'
 import { programChecks } from './teammate-verification.mjs'
 import { runningJobId } from './ptc-receipts.mjs'
 import { commandSucceeded } from './tool-recovery.mjs'
@@ -129,7 +130,7 @@ function recoveryFor(record, calls) {
 // This projection runs on both live turns and replay. Exact receipts remain
 // in the journal and review UI. Never include raw read responses or input
 // arguments merely because a program used them internally.
-export function programResultText(call, fact) {
+export function programResultText(call, fact, previous) {
   if (call.name !== 'run_code') return
   if (fact.errorCode === 'TOOL_UNAVAILABLE')
     return 'run_code is unavailable for this step. Use the currently offered tools directly.'
@@ -144,7 +145,15 @@ export function programResultText(call, fact) {
       paged.set(p.callId, p.nextOffset)
   }
   const checks = programChecks(call, fact)
+  // A previous guest's printed value is not evidence. Use only host call rows.
+  const priorRecord = previous?.call?.name === 'run_code' ? decoded(previous.result.content) : undefined
+  let prior = priorRecord?.registry === true && Array.isArray(priorRecord.calls) ? priorRecord.calls.at(-1) : undefined
   const calls = record.calls.map((c, index) => {
+    const code = c?.errorCode ?? c?.outcome?.error?.toolCode
+    const next = guidance(code, c?.outcomeUnknown, sameFailure(prior && {
+      tool: prior.tool, args: prior.args, code: prior.errorCode ?? prior.outcome?.error?.toolCode,
+    }, c?.tool, code, c?.args))
+    prior = c
     const check = checks?.get(index)
     const outcome = c?.outcome
     // A terminal goal receipt is needed for the closing answer even if
@@ -167,6 +176,7 @@ export function programResultText(call, fact) {
           ...(goal.blockedReason && { blockedReason: goal.blockedReason }) },
       }),
       ...(c?.errorCode && { errorCode: c.errorCode }),
+      ...(next && { guidance: next }),
       ...(c?.notStarted && { notStarted: true }),
       ...(c?.outcomeUnknown && { outcomeUnknown: true }),
       ...(cancelled && { cleanup: 'terminated' }),
@@ -188,6 +198,9 @@ export function programResultText(call, fact) {
     type: 'ptc/run', version: 1, status: record.status, partial: record.partial,
     ...(Object.hasOwn(record, 'value') && { value: record.value }),
     ...(record.error && { error: record.error }),
+    ...(record.status === 'failed' && /exceeds max(?:FrameBytes|OutputBytes|StructuredStringLength)/.test(record.error?.message) && {
+      guidance: { nextAction: 'reduce_payload', retrySameRequest: false, message: 'Use smaller pages or smaller versioned edits.' },
+    }),
     ...(record.reason && { reason: record.reason }),
     ...(record.status !== 'completed' && { memoryCleared: true, recovery: recoveryFor(record, calls) }),
     ...(record.recording && { recording: record.recording }),

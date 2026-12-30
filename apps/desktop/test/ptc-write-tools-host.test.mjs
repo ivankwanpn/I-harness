@@ -687,7 +687,8 @@ it('desktop ask-all: concurrent nested read approvals are presented one at a tim
     ],
   })
   expect(record.calls).toEqual([
-    { tool: 'read_file', status: 'denied', errorCode: 'TOOL_APPROVAL_DENIED', notStarted: true },
+    { tool: 'read_file', status: 'denied', errorCode: 'TOOL_APPROVAL_DENIED', notStarted: true,
+      guidance: { nextAction: 'stop', retrySameRequest: false, message: 'Respect the denial. Do not try another route.' } },
     { tool: 'read_file', status: 'success' },
   ])
   // Arguments and intermediate results are private receipts. Check them at
@@ -816,6 +817,46 @@ it('desktop guarded writes: a human approval wait longer than the guest timeout 
   expect(await f.request('approval/sessions')).toEqual([])
   expect(await f.request('approval/grants')).toEqual([])
 }, 40000)
+
+it('pins successful batch items and runs only a fixed, full-access lead check through PTC', async () => {
+  const f = await hostFixture('neo-ptc-direct-check-', {
+    config: { openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }) },
+  })
+  await writeFile(f.file('unit.test.mjs'), [
+    "import { test } from 'node:test'",
+    "import { appendFileSync } from 'node:fs'",
+    "test('local', () => appendFileSync('marker.txt','1'))",
+  ].join('\n'))
+  const opened = await f.request('open')
+  await f.request('approval/native-full', {
+    birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
+  })
+  await f.request('ptc/mode', { enabled: true })
+  await f.request('submit', { inputId:'direct', mode:'workspace', text:'Run the listed test.', approval:'full-access' })
+  const first = await f.next('model')
+  expect(first.offered).toEqual(['run_code'])
+  first.reply({ tool:'run_code', id:'batch-check', args:{ code:[
+    "const {files} = await tools.read_files({paths:['unit.test.mjs','missing.txt']})",
+    "const run = await tools.run_workspace_check({path:'unit.test.mjs'})",
+    "inspect({status:run.status,missing:files[1].errorCode,pin:run.checkedFiles?.[0]?.version===files[0].version})",
+  ].join('\n') } })
+  const reply = await f.next('model')
+  expect(JSON.parse(reply.result.content)).toMatchObject({status:'completed',
+    value:{status:'passed',missing:'FILE_NOT_FOUND',pin:true},
+    calls:[{tool:'read_files'}, {tool:'run_workspace_check',check:{approvalSource:'lead',status:'passed',exitCode:0}}],
+  })
+  reply.reply({tool:'run_code',id:'repeat',args:{code:[
+    "for (let i=0;i<2;i++) try { await tools.read_file({path:'absent.txt'}) } catch {}",
+    "try { await tools.run_workspace_check({path:'non-test.md'}) } catch {}",
+  ].join('\n')}})
+  const failure = await f.next('model')
+  expect(JSON.parse(failure.result.content).calls).toMatchObject([
+    {guidance:{nextAction:'find_files'}}, {guidance:{repeatedFailure:true}}, {status:'error'},
+  ])
+  expect(await readFile(f.file('marker.txt'),'utf8')).toBe('1')
+  failure.reply({text:'Done.'})
+  await f.next('turn/end')
+}, 30000)
 
 it('uses the live program entry for edits, commands and todos and recovers edits before a later failure', async () => {
   const f = await hostFixture('neo-ptc-program-')

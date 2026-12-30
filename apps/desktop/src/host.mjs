@@ -626,7 +626,7 @@ async function hostForWorkspace(
       const state = actor.session.approvalState()
       return !closed && !hostLifetime.signal.aborted && primaryPane.view === view && primaryPane.version === version &&
         !team.disabled && !team.closed && teamServices.get(id) === team && actors.get(id) === actor && actor.log.open &&
-        policies.current(id, birth) === grant && actor.operatorInputs.get(inputId) === owner &&
+        policies.current(id, birth) === grant && actor.operatorInputs.get(inputId) === owner && !owner.readOnlyAssignment &&
         state?.policy === 'full-access' && state.inputId === inputId && state.start === start
     }
     if (current()) return current
@@ -1164,7 +1164,7 @@ async function hostForWorkspace(
       availableCapabilities: [...teammateCapabilities],
     }
   }
-  const TEAMMATE_READ_TOOLS = new Set(['read_file', 'read_git_changes'])
+  const TEAMMATE_READ_TOOLS = new Set(['read_file', 'read_files', 'read_git_changes'])
   const TEAMMATE_SEARCH_TOOLS = new Set(['find_files', 'search_text'])
   const TEAMMATE_WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
   const TEAMMATE_BOARD_READ_TOOLS = new Set(TEAM_BOARD_READ_TOOL_NAMES)
@@ -2586,6 +2586,23 @@ async function hostForWorkspace(
       // Commands are a separate authority from workspace edits. They exist only
       // for the same ordinary workspace gate and are granted per input below.
       const workspaceCommands = workspaceTools.length ? ws.workspaceCommandTools() : []
+      // A deterministic check is a restricted alternative to a lead command.
+      // Do not mount for notices, goals, side sessions, custom catalogs or snapshots.
+      const directCheck = nativeWorkspaceChecks && workspaceCommands.length && !sideParent(id) &&
+        !config.toolPackages?.some(p => p.tools?.some(t => t.definition.name === WORKSPACE_CHECK_TOOL_NAME))
+        ? ws.directWorkspaceCheck?.(ws, id, log, (ctx, args) => {
+            const live = policies.consumeDirectCheck(ctx, args, id, actorBirth)
+            const owner = operatorInputs.get(ctx.inputId)
+            const view = primaryPane.view, version = primaryPane.version
+            if (!live || !owner?.directCheck || owner.readOnlyAssignment || !ctx.liveAdmission || view?.id !== id ||
+                view.birth !== actorBirth || view.restrictedTools) return
+            return () => {
+              const active = actors.get(id)?.session.approvalState()
+              return live() && !closed && log.open && primaryPane.view === view && primaryPane.version === version &&
+                actors.get(id)?.log === log && operatorInputs.get(ctx.inputId) === owner && !owner.readOnlyAssignment &&
+                active?.policy === 'full-access' && active.inputId === ctx.inputId && active.start === ctx.start
+            }
+          }) : undefined
       const goalV3Coordinator = await goalV3CoordinatorFor(id, log.header(), actorBirth)
       // Both the first-step suggestion and automatic human-turn control
       // require the same live, primary-workspace assignment.
@@ -2652,6 +2669,7 @@ async function hostForWorkspace(
           return [
             ...(input.workspaceEdits ? workspaceTools : []),
             ...(input.workspaceEdits ? workspaceCommands : []),
+            ...(input.directCheck && !input.readOnlyAssignment && directCheck ? [directCheck] : []),
             ...readers,
             ...policies.localTools(id, actorBirth),
             ...(team ? team.tools : []),
@@ -2781,6 +2799,8 @@ async function hostForWorkspace(
             ...(builtInServiceRead === call.name && effect === 'read' && { builtInServiceRead }),
             ...(goalTool?.builtIn === true && goalV3Coordinator && context.liveAdmission === true &&
               { builtInGoal: true }),
+            ...(directCheck && call.name === WORKSPACE_CHECK_TOOL_NAME && context.liveAdmission === true &&
+              operatorInputs.get(context.inputId)?.directCheck && { directCheck: true }),
             ...(call.name === 'run_command' && operatorInputs.get(context.inputId)?.workspaceEdits &&
               workspaceCommands.some(t => t.definition.name === call.name) && { workspaceCommands: true }),
             ...((call.name === 'cua_observe' || call.name === 'cua_control') &&
@@ -3397,6 +3417,7 @@ async function hostForWorkspace(
               ? { hazards: handoff.hazards } : handoff }),
             ...(human && holdRequested(text) && { progressOnly: true }),
             ...(readOnly && { readOnlyAssignment: true }),
+            ...(human && workspaceEdits && !readOnly && !sideParent(id) && !recovery && { directCheck: true }),
             ...(human && attemptBirth === actor.log.records()[0].digest && continuationRequested(text) && {
               continueGoal: goalV3Ref(goalAtSend),
             }),

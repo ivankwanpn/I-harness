@@ -672,7 +672,22 @@ export class TextHistory {
     return { request: batch.request, call: batch.calls[batch.next]!, reevaluated: batch.reevaluated === true }
   }
   projectToolResult(call: ToolCall, fact: Extract<TurnFact, { type: 'tool/result' }>, context?: string) {
-    const projected = this.completedContext?.toolResultText?.(call, fact)
+    // The just-committed result may be projected a second time for a live
+    // notice. Only expose the preceding exchange from this same input.
+    let previous
+    if (this.completedContext?.toolResultText && (fact.errorCode || call.name === 'run_code')) {
+      for (let i = this.records.length - 1; i >= fact.start && i >= this.records.length - 12; i--) {
+        const result = this.records[i]!.fact
+        if (result.type === 'steer/applied' || result.type === 'turn/start') break
+        if (result.type !== 'tool/result' || result === fact) continue
+        if (result.inputId !== fact.inputId || result.start !== fact.start) break
+        const request = this.records[result.request - 1]?.fact
+        const prior = request?.type === 'tool/request' && request.calls.find(c => c.id === result.callId)
+        if (prior) previous = { call: prior, result }
+        break
+      }
+    }
+    const projected = this.completedContext?.toolResultText?.(call, fact, previous)
     return toolMessage(context ? { ...fact, modelContext: context } : fact, projected)
   }
   /** Whether an admitted but not yet committed call still belongs to the pending native batch. */

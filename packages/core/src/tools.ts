@@ -65,6 +65,10 @@ export interface SessionOptions {
     readonly toolResultText?: (
       call: ToolCall,
       result: Extract<import('./ports.ts').TurnFact, { type: 'tool/result' }>,
+      previous?: {
+        readonly call: ToolCall
+        readonly result: Extract<import('./ports.ts').TurnFact, { type: 'tool/result' }>
+      },
     ) => string | undefined
     /** Exclude pairs together to preserve the original tool request/result order. */
     readonly omitToolBatch?: (calls: readonly ToolCall[], afterNotice: boolean) => boolean

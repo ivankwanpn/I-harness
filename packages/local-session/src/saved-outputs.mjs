@@ -135,7 +135,7 @@ export function publishedOutputRef(log, revision, name, rawContent) {
 }
 
 /** Build display excerpts only for selected completed results with independently verified source bytes. */
-export function withRecordedOutputViews(log, bytes, selector) {
+export function withRecordedOutputViews(log, bytes, selector, readMode) {
   const birth = log.records()[0].digest,
     budget = bytes === undefined ? undefined : historyByteBudget(bytes)
   let inherited
@@ -165,7 +165,7 @@ export function withRecordedOutputViews(log, bytes, selector) {
     )
       return
     return { ...record, ref: recordedOutputRef(record.sourceBirth, record.resultAnchor) }
-  })
+  }, readMode)
   return (turns, current) =>
     views.select(selector, turns, current, budget, { preserveComplete: bytes !== undefined })
 }
