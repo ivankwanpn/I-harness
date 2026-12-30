@@ -48,9 +48,20 @@ export interface WorkspaceCheckApprovalRequest {
 }
 
 export type WorkspaceCheckApprovalDecision = boolean | 'allow' | 'deny'
+export type WorkspaceCheckApprovalOutcome =
+  | 'lead' | 'human' | 'approval-timeout' | 'approval-stale' | 'approval-cancelled'
+  | 'approval-error' | 'approval-unavailable' | 'approval-busy'
+const approvalOutcomes = new Set<WorkspaceCheckApprovalOutcome>([
+  'lead', 'human', 'approval-timeout', 'approval-stale', 'approval-cancelled',
+  'approval-error', 'approval-unavailable', 'approval-busy',
+])
 export type WorkspaceCheckApprovalCallback = (
   request: WorkspaceCheckApprovalRequest,
-  context: { readonly signal: AbortSignal | undefined },
+  context: {
+    readonly signal: AbortSignal | undefined
+    /** Optional bounded telemetry from the trusted host, never an approval. */
+    readonly reportApproval?: (outcome: WorkspaceCheckApprovalOutcome) => void
+  },
 ) => WorkspaceCheckApprovalDecision | Promise<WorkspaceCheckApprovalDecision>
 
 export type WorkspaceCheckStatus =
@@ -64,6 +75,8 @@ export type WorkspaceCheckStatus =
 
 export interface WorkspaceCheckReceipt {
   readonly kind: 'workspace-check-receipt'
+  readonly schemaVersion?: 2
+  readonly approvalSource?: 'lead' | 'human'
   readonly unconfined: true
   readonly checkId: string | null
   readonly title: string | null
@@ -449,7 +462,7 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
     const check = suppliedId === null ? undefined : byId.get(suppliedId)
     const argv = check ? resolvedArgv(check) : null
     const commandDigest = argv ? sha256(JSON.stringify({ cwd: workspaceReal, argv })) : null
-    const base = {
+    const base: Omit<WorkspaceCheckReceipt, 'status' | 'reason'> = {
       kind: 'workspace-check-receipt' as const,
       unconfined: true as const,
       checkId: suppliedId,
@@ -481,8 +494,11 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
     const timeoutMs = check.timeoutMs ?? limits.defaultTimeoutMs
     const request = approvalRequest(check, workspaceReal, argv, timeoutMs)
     let decision: WorkspaceCheckApprovalDecision
+    let detail: WorkspaceCheckApprovalOutcome | undefined
     try {
-      decision = await approve(request, { signal })
+      decision = await approve(request, { signal, reportApproval(outcome) {
+        if (approvalOutcomes.has(outcome)) detail = outcome
+      } })
     } catch (error) {
       if (signal?.aborted)
         return Object.freeze({ ...base, status: 'cancelled' as const, reason: 'aborted-during-approval' })
@@ -495,8 +511,10 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
     }
     if (signal?.aborted)
       return Object.freeze({ ...base, status: 'cancelled' as const, reason: 'aborted-during-approval' })
+    const source = detail === 'lead' || detail === 'human' ? detail : undefined
+    const decided = detail ? { ...base, schemaVersion: 2 as const, ...(source && { approvalSource: source }) } : base
     if (decision !== true && decision !== 'allow')
-      return Object.freeze({ ...base, status: 'denied' as const, reason: 'approval-denied' })
+      return Object.freeze({ ...decided, status: 'denied' as const, reason: detail && !source ? detail : 'approval-denied' })
     if (!workspaceStillPinned())
       return Object.freeze({ ...base, status: 'unavailable' as const, reason: 'workspace-changed' })
 
@@ -517,7 +535,7 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
       } catch (error) {
         resolve(
           Object.freeze({
-            ...base,
+            ...decided,
             status: 'spawn-error' as const,
             reason: 'spawn-error',
             error: error instanceof Error ? error.message : String(error),
@@ -550,7 +568,7 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
         const durationMs = Math.max(0, Math.round(performance.now() - started))
         resolve(
           Object.freeze({
-            ...base,
+            ...decided,
             status,
             exitCode: closeInfo?.code ?? null,
             signal: closeInfo?.signal ?? null,

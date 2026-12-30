@@ -412,7 +412,8 @@ it('proves the full real Desktop workflow: failing test -> implementer edit -> f
   ])
   const tester = (await rpc('teammates/quarantine/read')).agents.find(a => a.name === 'tester')
   const activity = await rpc('teammates/activity', { birth: opened.birth, memberId: tester.id })
-  const earlier = { tool: 'run_workspace_check', id: 'greeting-tests', status: 'failed', exitCode: 1 }
+  const earlier = { tool: 'run_workspace_check', id: 'greeting-tests', status: 'failed', exitCode: 1,
+    schemaVersion: 2, approvalSource: 'human', durationMs: expect.any(Number) }
   const latest = { ...earlier, status: 'passed', exitCode: 0 }
   expect(activity.calls.filter(call => call.check)).toEqual([
     { name: earlier.tool, state: 'failed', check: earlier },

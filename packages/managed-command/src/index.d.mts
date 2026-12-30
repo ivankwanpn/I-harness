@@ -40,6 +40,8 @@ export interface ManagedCommandReceipt {
   readonly cleanupConfirmed: boolean | null
   readonly timeoutMs: number
   readonly authority: 'host-user'
+  /** Fixed environment policy, not a report of login state or successful launch. */
+  readonly environmentMode: 'managed-minimal'
   readonly sandbox: false
   readonly outputError?: true
   readonly outputFiles?: Readonly<{ stdout?: string; stderr?: string; truncated?: true }>

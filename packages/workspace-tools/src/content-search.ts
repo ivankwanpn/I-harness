@@ -373,6 +373,7 @@ export async function searchContent(
     skipped,
     ...(examples.length && { examples }),
     ...(source.skippedNames && { skippedNames: source.skippedNames }),
+    ...(source.nestedRepositories && { nestedRepositories: source.nestedRepositories }),
     ...(source.unreadableDirectories && { unreadableDirectories: source.unreadableDirectories }),
     nextCursor: next ? [digest, next.file, next.line, next.version].join('.') : null,
   }
@@ -381,7 +382,7 @@ export async function searchContent(
 export const searchTextDefinition = Object.freeze({
   name: 'search_text',
   description:
-    'Search UTF-8 lines (literal or RE2 regex). glob accepts *, ** and ?. One hit per line. offset is the first matched byte. lineOffset is the first byte of its line. For read_file pass path, version, chosen offset and proposal revision. Line/column start at 1. Continue with nextCursor. Check skipped counts.',
+    'Search UTF-8 lines (literal or RE2 regex). glob accepts *, ** and ?. One hit per line. offset is the first matched byte. lineOffset is the first byte of its line. For read_file pass path, version, chosen offset and proposal revision. Line/column start at 1. Continue with nextCursor. Check skipped counts and nestedRepositories for coverage.',
   inputSchema: {
     type: 'object',
     properties: {

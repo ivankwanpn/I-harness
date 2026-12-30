@@ -496,7 +496,7 @@ export function workspaceEditTools(
     ),
     tool(
       'edit_workspace_file',
-      'Replace one unique, nonempty exact oldText in a workspace UTF-8 file (up to 2 MiB). Use a relative path with / and the version from read_file. An empty newText deletes the match.',
+      'Replace one unique nonempty oldText in a workspace UTF-8 file (up to 2 MiB). Exact matches win. Only if absent, try uniform LF/CRLF equivalence and keep the matched newline style. Use a relative path with / and the version from read_file. An empty newText deletes the match.',
       ['path', 'version', 'oldText', 'newText'],
     ),
   ]

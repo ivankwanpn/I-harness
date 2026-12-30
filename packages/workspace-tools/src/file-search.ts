@@ -14,6 +14,7 @@ export interface FileNames extends Names {
   origin: string
   revision?: string
   unreadableDirectories?: number
+  nestedRepositories?: Array<{ path: string; indexed: boolean }>
 }
 type GitNames = (workspace: string, signal: AbortSignal) => Promise<Names | undefined>
 const metadata = new Set(['.git', '.hg', '.svn'])
@@ -27,6 +28,20 @@ function searchable(name: string) {
     !/^[a-z]:/iu.test(name) &&
     !name.split('/').some((p) => !p || p === '.' || p === '..' || metadata.has(p.toLowerCase()))
   )
+}
+
+
+function scopeFor(names: Names | undefined, prefix: string) {
+  if (!names) return
+  const parents = new Set<string>()
+  for (const name of names.files) {
+    for (let i = name.lastIndexOf('/'); i > 0; i = name.lastIndexOf('/', i - 1)) {
+      const parent = name.slice(0, i)
+      if (parents.has(parent)) break
+      parents.add(parent)
+    }
+  }
+  return { files: names.files, parents, prefix }
 }
 
 /** Git's index can retain deleted or type-changed paths. Publish only regular files present in this root. */
@@ -48,23 +63,17 @@ export async function workingFileNames(
   )
     throw changed()
   const allowed = await gitNames(root, signal)
-  const parents = new Set<string>()
-  for (const name of allowed?.files ?? []) {
-    for (let i = name.lastIndexOf('/'); i > 0; i = name.lastIndexOf('/', i - 1)) {
-      const parent = name.slice(0, i)
-      if (parents.has(parent)) break
-      parents.add(parent)
-    }
-  }
-  const files = new Set<string>(),
-    pending = ['']
+  const files = new Set<string>()
+  const pending = [{ relative: '', scope: scopeFor(allowed, '') }]
+  const nestedRepositories: NonNullable<FileNames['nestedRepositories']> = []
   let unreadableDirectories = 0,
     skippedNames = allowed?.skippedNames ?? 0
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   while (pending.length) {
     signal.throwIfAborted()
-    const relative = pending.pop()!,
-      dir = path.join(root, relative)
+    const item = pending.pop()!
+    const { relative } = item
+    const dir = path.join(root, relative)
     try {
       if (path.relative(dir, await realpath(dir)) !== '') {
         unreadableDirectories++
@@ -79,6 +88,36 @@ export async function workingFileNames(
         before.ino !== after.ino
       )
         throw changed()
+      let scope = item.scope
+      // Git lists an untracked checkout as "child/", a gitlink as "child".
+      // Only enter candidates admitted by the parent. Never fall back to an
+      // unfiltered walk when a nested repository cannot be enumerated.
+      const dotGit = relative && entries.find(entry => entry.name.toString().toLowerCase() === '.git')
+      if (dotGit) {
+        if (nestedRepositories.length >= 32) {
+          unreadableDirectories++
+          continue
+        }
+        const nested = { path: relative + '/', indexed: false }
+        nestedRepositories.push(nested)
+        // A .git file or link can point outside the workspace. Require a physical
+        // in-tree metadata directory before invoking the read-only Git adapter.
+        if (!dotGit.isDirectory() || dotGit.isSymbolicLink()) continue
+        let listing: Names | undefined
+        try {
+          listing = await gitNames(dir, signal)
+        } catch (error) {
+          signal.throwIfAborted()
+          if ((error as NodeJS.ErrnoException).code === 'WORKSPACE_CHANGED') throw error
+        }
+        if (!listing) continue
+        const verified = await stat(dir, { bigint: true })
+        if (before.dev !== verified.dev || before.ino !== verified.ino || path.relative(dir, await realpath(dir)) !== '')
+          throw changed()
+        nested.indexed = true
+        skippedNames += listing.skippedNames
+        scope = scopeFor(listing, nested.path)
+      }
       for (const entry of entries) {
         let basename
         try {
@@ -94,9 +133,11 @@ export async function workingFileNames(
           skippedNames++
           continue
         }
+        const local = scope ? name.slice(scope.prefix.length) : name
         if (entry.isDirectory()) {
-          if (allowed ? parents.has(name) : basename !== 'node_modules') pending.push(name)
-        } else if (entry.isFile() && (!allowed || allowed.files.has(name))) {
+          if (scope ? scope.parents.has(local) || scope.files.has(local) : basename !== 'node_modules')
+            pending.push({ relative: name, scope })
+        } else if (entry.isFile() && (!scope || scope.files.has(local))) {
           if (expected?.excludedRoots?.length) {
             // A hard link may point at a file in a host-private directory.
             const info = await lstat(path.join(dir, basename), { bigint: true }).catch(() => undefined)
@@ -128,6 +169,7 @@ export async function workingFileNames(
     files,
     skippedNames,
     unreadableDirectories,
+    ...(nestedRepositories.length && { nestedRepositories }),
   }
 }
 
@@ -170,6 +212,7 @@ export async function indexFileNames(names: FileNames, signal: AbortSignal) {
     entries,
     digest: digest.digest('hex'),
     skippedNames,
+    ...(names.nestedRepositories && { nestedRepositories: names.nestedRepositories }),
     unreadableDirectories: names.unreadableDirectories ?? 0,
   }
 }
@@ -250,6 +293,7 @@ export async function searchFileIndex(
     nextCursor: from + page.length < matches.length ? token + '.' + (from + page.length) : null,
     ...(index.unreadableDirectories > 0 && { unreadableDirectories: index.unreadableDirectories }),
     ...(index.skippedNames > 0 && { skippedNames: index.skippedNames }),
+    ...(index.nestedRepositories && { nestedRepositories: index.nestedRepositories }),
   }
 }
 
@@ -257,7 +301,7 @@ export async function searchFileIndex(
 export const findFilesDefinition = Object.freeze({
   name: 'find_files',
   description:
-    'Find relative paths in the same source as read_file. A user @path or @"path with spaces" names a file. Use read_file for its content and actual version. Empty query or trailing / browses a directory. Continue with cursor=nextCursor and the same query.',
+    'Find relative paths in the same source as read_file. A user @path or @"path with spaces" names a file. Use read_file for its content and actual version. Empty query or trailing / browses a directory. Continue with cursor=nextCursor and the same query. See nestedRepositories for included and skipped checkouts.',
   inputSchema: {
     type: 'object',
     properties: {

@@ -243,7 +243,7 @@ it('requires the current version and exactly one nonempty match, including overl
     [{ extra: false }, 'INVALID_WRITE_ARGUMENTS'],
     [{ oldText: '' }, 'INVALID_WRITE_ARGUMENTS'],
     [{ oldText: 'aa' }, 'AMBIGUOUS_EDIT'],
-    [{ oldText: 'old\n' }, 'EDIT_NOT_FOUND'],
+    [{ oldText: 'old\n\n' }, 'EDIT_NOT_FOUND'],
     [{ newText: 'old' }, 'NO_CHANGE'],
     [{ newText: '\ud800' }, 'NOT_A_TEXT_FILE'],
     [{ newText: '\0' }, 'NOT_A_TEXT_FILE'],
@@ -708,6 +708,70 @@ async function recordEdit(name, oldText, newText) {
 
 const prepareUndo = (name, steps, signal = context().signal) =>
   prepareWorkspaceRestore(root, bound, name, steps, signal)
+
+it('prefers an exact match and offsets it correctly when a CRLF or LF equivalent also exists', async () => {
+  const content = 'first\r\nsecond\nfirst\nsecond\n'
+  await fs.writeFile(file('a'), content)
+  const args = { path: 'a', version: (await read('a')).version, oldText: 'first\nsecond', newText: 'EDIT' }
+  const result = await edit(args)
+  expect(result.errorCode).toBeUndefined()
+  const receipt = JSON.parse(result.content)
+  expect(receipt.restore.offset).toBe(content.indexOf('first\nsecond'))
+  expect(receipt.line).toBe(3)
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('first\r\nsecond\nEDIT\n')
+})
+
+it('refuses ambiguous, mixed-ending and unchanged equivalent matches without fuzzy fallback', async () => {
+  const duplicate = 'a\r\nb\na\r\nb'
+  await fs.writeFile(file('a'), duplicate)
+  const ambiguous = await edit({ path: 'a', version: (await read('a')).version, oldText: 'a\nb', newText: 'x' })
+  expect(ambiguous.errorCode).toBe('AMBIGUOUS_EDIT')
+  expect(await fs.readFile(file('a'), 'utf8')).toBe(duplicate)
+
+  const overlapping = 't\nt\nt\r\nt'
+  await fs.writeFile(file('b'), overlapping)
+  const exactAmbiguous = await edit({ path: 'b', version: (await read('b')).version, oldText: 't\nt', newText: 'x' })
+  expect(exactAmbiguous.errorCode).toBe('AMBIGUOUS_EDIT')
+  expect(await fs.readFile(file('b'), 'utf8')).toBe(overlapping)
+
+  const mixedFile = 'a\r\nb\nc'
+  await fs.writeFile(file('c'), mixedFile)
+  const mixedEdit = await edit({ path: 'c', version: (await read('c')).version, oldText: 'a\nb\nc', newText: 'x' })
+  expect(mixedEdit.errorCode).toBe('EDIT_NOT_FOUND')
+  expect(await fs.readFile(file('c'), 'utf8')).toBe(mixedFile)
+
+  const crlfFile = 'a\r\nb\r\nc'
+  await fs.writeFile(file('d'), crlfFile)
+  const mixedOld = await edit({ path: 'd', version: (await read('d')).version, oldText: 'a\r\nb\nc', newText: 'x' })
+  expect(mixedOld.errorCode).toBe('EDIT_NOT_FOUND')
+  expect(await fs.readFile(file('d'), 'utf8')).toBe(crlfFile)
+
+  const unchanged = 'a\r\nb'
+  await fs.writeFile(file('e'), unchanged)
+  const noop = await edit({ path: 'e', version: (await read('e')).version, oldText: 'a\nb', newText: 'a\r\nb' })
+  expect(noop.errorCode).toBe('NO_CHANGE')
+  expect(await fs.readFile(file('e'), 'utf8')).toBe(unchanged)
+})
+
+it('restores the exact original bytes after a single CRLF/LF equivalent match', async () => {
+  const crlf = '\uFEFFtitle\r\nfirst line\r\nsecond line\r\n'
+  await fs.writeFile(file('a'), crlf)
+  const forward = await recordEdit('a', 'first line\nsecond line', 'FIRST\nSECOND')
+  expect(forward.restore.offset).toBe(crlf.indexOf('first line'))
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('\uFEFFtitle\r\nFIRST\r\nSECOND\r\n')
+  const undo = await prepareUndo('a', [forward])
+  expect(undo.action).toBe('restore')
+  expect((await undo.apply(undo.digest, context().signal)).errorCode).toBeUndefined()
+  expect(await fs.readFile(file('a'), 'utf8')).toBe(crlf)
+
+  const lf = 'one\ntwo\nthree\n'
+  await fs.writeFile(file('b'), lf)
+  const reverse = await recordEdit('b', 'one\r\ntwo', 'ONE\r\nTWO')
+  expect(await fs.readFile(file('b'), 'utf8')).toBe('ONE\nTWO\nthree\n')
+  const undoReverse = await prepareUndo('b', [reverse])
+  expect((await undoReverse.apply(undoReverse.digest, context().signal)).errorCode).toBeUndefined()
+  expect(await fs.readFile(file('b'), 'utf8')).toBe(lf)
+})
 
 it('restores the exact first bytes after repeated replacements, deletions, BOM and mixed line endings', async () => {
   const src = '\uFEFFfirst🥤\r\nswap\ncommon\r\nend\r'

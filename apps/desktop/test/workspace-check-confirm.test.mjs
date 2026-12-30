@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { WORKSPACE_CHECK_UNCONFINED_WARNING } from '@ih-neo/workspace-checks'
 
 const require = createRequire(import.meta.url)
@@ -28,6 +28,21 @@ function deferred() {
   let resolve
   const promise = new Promise((done) => { resolve = done })
   return { promise, resolve }
+}
+
+function queueFixture() {
+  const dialogs = []
+  const coordinator = createWorkspaceCheckConfirmations({
+    confirm({ checkId }, { signal }) {
+      const { promise, resolve } = deferred()
+      dialogs.push({ checkId, signal, resolve })
+      return promise
+    },
+  })
+  const request = (id, options = {}) => coordinator.request({
+    ...base, requestId: id, details: { ...details, checkId: id }, isCurrent: () => true, ...options,
+  })
+  return { coordinator, request, dialogs }
 }
 
 describe('main-process workspace check confirmation coordinator', () => {
@@ -90,7 +105,7 @@ describe('main-process workspace check confirmation coordinator', () => {
     }
   })
 
-  it('allows once only after the fake native confirm returns true; replay/same-owner/bad responses never approve', async () => {
+  it('allows once only after native confirmation; replay, cancelled waiters and bad responses never approve', async () => {
     const dialogs = []
     const native = deferred()
     const coordinator = createWorkspaceCheckConfirmations({ confirm: (request, context) => { dialogs.push({ request, context }); return native.promise } })
@@ -100,8 +115,14 @@ describe('main-process workspace check confirmation coordinator', () => {
     expect(dialogs[0].request).toEqual(normalizeWorkspaceCheckRequest(details))
     expect(dialogs[0].context.signal.aborted).toBe(false)
     expect(coordinator.pendingCount()).toBe(1)
-    const busy = await coordinator.request({ ...base, requestId: 'request-2', details, isCurrent: () => true })
-    expect(busy).toEqual({ approved: false, code: 'busy' })
+    const next = { ...base, requestId: 'request-2', details, isCurrent: () => true }
+    const queued = coordinator.request(next)
+    expect(coordinator.pendingCount()).toBe(2)
+    expect(await coordinator.request(next)).toEqual({ approved: false, code: 'replayed' })
+    expect(coordinator.cancel(next.requestId, { checkDigest: 'wrong' })).toBe(false)
+    expect(coordinator.cancel(next.requestId, { owner: base.owner })).toBe(true)
+    expect(await queued).toEqual({ approved: false, code: 'cancelled' })
+    expect(await coordinator.request(next)).toEqual({ approved: false, code: 'replayed' })
     expect(dialogs).toHaveLength(1)
     native.resolve(true)
     const approved = await pending
@@ -138,6 +159,81 @@ describe('main-process workspace check confirmation coordinator', () => {
       .toEqual({ approved: false, code: 'dialog-error' })
   })
 
+  it('shows one dialog per owner in FIFO order and binds each decision separately', async () => {
+    const { coordinator, request, dialogs } = queueFixture()
+    const first = request('first')
+    const second = request('second')
+    const third = request('third')
+    const other = request('other', { owner: 'owner-2' })
+    await Promise.resolve()
+    expect(dialogs.map(d => d.checkId)).toEqual(['first', 'other'])
+    expect(coordinator.pendingFor(base.owner).requestId).toBe('first')
+    dialogs[0].resolve(false)
+    expect(await first).toEqual({ approved: false, code: 'denied' })
+    expect(dialogs.map(d => d.checkId)).toEqual(['first', 'other', 'second'])
+    expect(coordinator.pendingFor(base.owner).requestId).toBe('second')
+    dialogs[2].resolve('allow')
+    expect(await second).toEqual({ approved: true, grant: {
+      ...base, requestId: 'second', checkDigest: workspaceCheckDigest({ ...details, checkId: 'second' }),
+    } })
+    expect(dialogs[3].checkId).toBe('third')
+    dialogs[3].resolve(true)
+    expect((await third).grant.requestId).toBe('third')
+    expect(coordinator.pendingFor(base.owner)).toBeNull()
+    dialogs[1].resolve(false)
+    expect(await other).toEqual({ approved: false, code: 'denied' })
+    expect(coordinator.pendingCount()).toBe(0)
+  })
+
+  it('cancels all owner requests but waits for the old dialog to close and skips stale waiters', async () => {
+    const { coordinator, request, dialogs } = queueFixture()
+    const old = request('old')
+    const queued = request('queued')
+    await Promise.resolve()
+    expect(coordinator.cancelOwner(base.owner, 'view-replaced')).toBe(true)
+    expect(coordinator.cancelOwner(base.owner)).toBe(false)
+    for (const result of await Promise.all([old, queued]))
+      expect(result).toEqual({ approved: false, code: 'view-replaced' })
+    expect(dialogs[0].signal.aborted).toBe(true)
+    let current = true
+    const stale = request('stale', { isCurrent: () => current })
+    const fresh = request('fresh')
+    current = false
+    await Promise.resolve()
+    expect(dialogs).toHaveLength(1)
+    expect(coordinator.pendingFor(base.owner).requestId).toBe('stale')
+    dialogs[0].resolve(true)
+    expect(await stale).toEqual({ approved: false, code: 'stale' })
+    expect(dialogs.map(d => d.checkId)).toEqual(['old', 'fresh'])
+    dialogs[1].resolve(false)
+    expect(await fresh).toEqual({ approved: false, code: 'denied' })
+  })
+
+  it('counts queue time against the same 120 second deadline, even after presentation', async () => {
+    vi.useFakeTimers()
+    try {
+      const { coordinator, request, dialogs } = queueFixture()
+      const first = request('first')
+      const second = request('second')
+      const waiting = request('waiting')
+      await Promise.resolve()
+      vi.advanceTimersByTime(90_000)
+      dialogs[0].resolve(true)
+      expect((await first).approved).toBe(true)
+      expect(dialogs[1].checkId).toBe('second')
+      vi.advanceTimersByTime(30_000)
+      expect(coordinator.pendingCount()).toBe(0)
+      for (const result of await Promise.all([second, waiting]))
+        expect(result).toEqual({ approved: false, code: 'timeout' })
+      expect(dialogs[1].signal.aborted).toBe(true)
+      dialogs[1].resolve(true)
+      await Promise.resolve()
+      expect(dialogs).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('cancels on host/stale/view cancellation, rejects late allow and mismatched cancel bindings, and resolves timeout deny', async () => {
     const dialog = deferred()
     let current = true
@@ -169,10 +265,12 @@ describe('main-process workspace check confirmation coordinator', () => {
     const closing = deferred()
     const third = createWorkspaceCheckConfirmations({ confirm: () => closing.promise })
     const thirdPending = third.request({ ...base, requestId: 'closing', details, isCurrent: () => true })
+    const waiting = third.request({ ...base, requestId: 'waiting', details, isCurrent: () => true })
     await Promise.resolve()
-    expect(third.cancelAll('window-closed')).toBe(1)
+    expect(third.cancelAll('window-closed')).toBe(2)
     closing.resolve(true)
     expect(await thirdPending).toEqual({ approved: false, code: 'window-closed' })
+    expect(await waiting).toEqual({ approved: false, code: 'window-closed' })
 
     let lateTimeout
     const timed = createWorkspaceCheckConfirmations({
@@ -197,10 +295,13 @@ describe('main-process workspace check confirmation coordinator', () => {
       lifetime: lifetime.signal,
     })
     const pending = coordinator.request({ ...base, details, isCurrent: () => true })
+    const waiting = coordinator.request({ ...base, requestId: 'waiting', details, isCurrent: () => true })
     await Promise.resolve()
     lifetime.abort()
     dialog.resolve(true)
     expect(await pending).toEqual({ approved: false, code: 'cancelled' })
+    expect(await waiting).toEqual({ approved: false, code: 'cancelled' })
+    expect(coordinator.pendingCount()).toBe(0)
     expect(await coordinator.request({ ...base, requestId: 'after-abort', details, isCurrent: () => true }))
       .toEqual({ approved: false, code: 'cancelled' })
     expect(calls).toBe(1)

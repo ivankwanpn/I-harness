@@ -63,6 +63,13 @@ const kinds = new Map([
   ['run_confined_snapshot_command', 'confined-snapshot-command-receipt'],
 ])
 
+// Only bounded host diagnostics may reach either the lead or the renderer.
+const reasons = new Set([
+  'approval-denied', 'approval-timeout', 'approval-busy', 'approval-cancelled', 'approval-stale',
+  'approval-error', 'approval-unavailable', 'aborted-before-approval', 'aborted-during-approval',
+  'workspace-changed', 'unknown-check', 'spawn-error',
+])
+
 export function checkEvidence(tool, fact, call) {
   const kind = kinds.get(tool)
   if (!kind) return
@@ -86,6 +93,12 @@ export function checkEvidence(tool, fact, call) {
   const id = typeof name === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(name) ? name : null
   const exitCode = Number.isSafeInteger(receipt.exitCode) ? receipt.exitCode : null
   const result = ordinary ? receipt.status : receipt.verdict
+  // Never down-convert unknown versions or malformed v2 successes to legacy passes.
+  const hasSource = receipt.approvalSource === 'lead' || receipt.approvalSource === 'human'
+  const hasDuration = Number.isSafeInteger(receipt.durationMs) && receipt.durationMs >= 0
+  if (ordinary && receipt.schemaVersion !== undefined && receipt.schemaVersion !== 2) return unknown
+  if (ordinary && result === 'passed' && (receipt.reason != null || (receipt.schemaVersion === 2
+    ? !hasSource || !hasDuration : receipt.approvalSource !== undefined))) return unknown
   const observed = ordinary ? receipt.closeObserved === true :
     receipt.launched === true && receipt.treeDrained === true
   const streams = ordinary ? [receipt] : [receipt.streams?.stdout, receipt.streams?.stderr]
@@ -102,7 +115,14 @@ export function checkEvidence(tool, fact, call) {
   if (notStarted && exitCode === null) status = 'unrun'
   else if (result === 'failed' && observed) status = 'failed'
   else if (result === 'passed' && id && exitCode === 0 && observed && complete) status = 'passed'
-  return { tool, id, status, exitCode, ...(truncated && { outputTruncated: true }) }
+  const check = { tool, id, status, exitCode, ...(truncated && { outputTruncated: true }) }
+  if (ordinary && (receipt.schemaVersion === 2 || (notStarted && reasons.has(receipt.reason)))) {
+    check.schemaVersion = 2
+    if (hasSource) check.approvalSource = receipt.approvalSource
+    if (notStarted && reasons.has(receipt.reason)) check.reason = receipt.reason
+    if (!notStarted && hasDuration) check.durationMs = receipt.durationMs
+  }
+  return check
 }
 
 // Only trust the host call ledger, bound to this exact program. The guest

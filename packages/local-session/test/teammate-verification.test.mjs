@@ -31,6 +31,20 @@ it('requires actual completion, a valid receipt and complete evidence before rep
   expect(checkEvidence(tool, fact({ stdoutTruncated: true })).status).toBe('unknown')
 })
 
+it('projects bounded evidence from the host and keeps private log data out of v2 reports', () => {
+  const fields = { schemaVersion: 2, approvalSource: 'lead', durationMs: 152 }
+  expect(checkEvidence(tool, fact(fields))).toEqual({ tool, ...fields, id: 'unit', status: 'passed', exitCode: 0 })
+  for (const bad of [{ schemaVersion: 3 }, { schemaVersion: 2 }, { approvalSource: 'lead' },
+    { ...fields, approvalSource: 'child' }, { ...fields, durationMs: -1 }, { ...fields, reason: 'approval-stale' }])
+    expect(checkEvidence(tool, fact(bad)).status).toBe('unknown')
+  for (const reason of ['approval-timeout', 'approval-stale', 'approval-cancelled', 'approval-denied', 'approval-busy', 'approval-error', 'workspace-changed']) {
+    expect(checkEvidence(tool, fact({ status: 'denied', reason, exitCode: null })))
+      .toEqual({ tool, schemaVersion: 2, id: 'unit', status: 'unrun', exitCode: null, reason })
+  }
+  const untrusted = checkEvidence(tool, fact({ ...fields, approvalSource: 'child', status: 'denied', reason: 'private log', exitCode: null }))
+  expect(untrusted).toEqual({ tool, schemaVersion: 2, id: 'unit', status: 'unrun', exitCode: null })
+})
+
 it.each(['check','command'])('distinguishes a confined %s receipt from an unverified launch', kind => {
   const receipt = { kind: 'confined-snapshot-' + kind + '-receipt', [kind+'Id']:'unit',
     verdict:'passed', exitCode:0, launched:true, treeDrained:true,

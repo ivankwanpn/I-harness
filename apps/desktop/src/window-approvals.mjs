@@ -156,6 +156,20 @@ export function permitted(tool, effect, args, source, original) {
   )
 }
 
+// Label structured tool results only. Keep the runner and journal receipts,
+// plain-text refusals and the ToolOutput envelope unchanged.
+function withLocalEnvironment(result) {
+  if (typeof result?.content !== 'string') return result
+  let payload
+  try {
+    payload = JSON.parse(result.content)
+  } catch {
+    return result
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return result
+  return { ...result, content: JSON.stringify({ ...payload, environmentMode: 'local-user' }) }
+}
+
 // One instance per desktop worker. This map is never serialised or populated
 // from renderer preferences, journals, draft receipts or model output.
 export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stateRoot, directoryId }) {
@@ -502,10 +516,15 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stat
         description:
           'Run a non-interactive ' +
           (runner.shell === 'powershell' ? 'Windows PowerShell' : 'POSIX sh') +
-          ' command as the current OS user in the live workspace. It can change real files and use the network. This is separate from Git proposal snapshots. Use only for the requested task. Prefer proposal tools for proposed edits. Never expose secrets. Never retry an uncertain result. Output is limited to the first 64 KiB of each stream.' +
+          ' command as the current OS user in the live workspace. Requires full access. ' +
+          'The filtered local user environment preserves APPDATA on Windows if present. CLI tools may see a different login state than with run_command. ' +
+          'This is not a sandbox: it can change real files outside the workspace and use the network. ' +
+          'Use only for the requested task. Prefer Git proposal tools for proposed edits. Never expose secrets. Never retry an uncertain result. ' +
+          'Output is limited to the first 64 KiB of each stream (stdout and stderr). ' +
+          'timeoutMs (1 to 600000 ms, default 120000) ' +
           (canBackground
-            ? ' If the foreground wait reaches timeoutMs, the command keeps running as a background job and the result includes a jobId; use check_local_command to read its status and output and stop_local_command to stop it. Set run_in_background to true to start it in the background immediately.'
-            : ' When the timeout elapses, the command process tree is stopped and a timeout result with partial output is returned; the conversation continues.'),
+            ? 'limits the foreground wait. On timeout, a still-authorized command can continue as a background job if a slot is available; otherwise the host tries to stop it. Use the returned jobId with check_local_command or stop_local_command. Set run_in_background to true to start in the background without a timeout.'
+            : 'is an execution deadline. On timeout the host tries to stop the process tree and returns partial output.'),
         inputSchema: {
           type: 'object',
           additionalProperties: false,
@@ -517,8 +536,8 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stat
               minimum: 1,
               maximum: 600000,
               description: canBackground
-                ? 'Optional foreground wait in milliseconds before the command is moved to a background job. Default 120000, maximum 600000. Ignored with run_in_background.'
-                : 'Optional timeout in milliseconds. Default 120000, maximum 600000. On timeout the process tree is stopped and a timeout result with partial output is returned; the conversation continues.',
+                ? 'Optional foreground wait in milliseconds before possible background execution. Default 120000, maximum 600000. Ignored when run_in_background is true.'
+                : 'Optional execution deadline in milliseconds. Default 120000, maximum 600000. On timeout the host tries to stop the process tree.',
             },
             ...(canBackground && {
               run_in_background: {
@@ -551,11 +570,10 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stat
           ...(args.timeoutMs !== undefined && { timeoutMs: args.timeoutMs }),
           ...(history && args.run_in_background === true && { run_in_background: true }),
         }
-        if (!canBackground) {
-          const signal = AbortSignal.any([lifetime, ctx.signal])
-          return runner.run(request, signal, validate)
-        }
-        return runInBackgroundCapable(request, args, ctx, validate)
+        const result = canBackground
+          ? runInBackgroundCapable(request, args, ctx, validate)
+          : runner.run(request, AbortSignal.any([lifetime, ctx.signal]), validate)
+        return typeof result?.then === 'function' ? result.then(withLocalEnvironment) : withLocalEnvironment(result)
       },
     }
 

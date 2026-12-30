@@ -80,12 +80,39 @@ it('declares one execute tool requiring fresh per-call approval and an honest au
   expect(tool.definition.description).toMatch(/active approval policy.*Full access permits automatic execution/)
   expect(tool.definition.description).toMatch(/not a sandbox/)
   expect(tool.definition.description).toMatch(/network/)
+  expect(tool.definition.description).toMatch(/managed minimal environment.*does not inherit APPDATA on Windows/)
+  expect(tool.definition.description).toMatch(/different login state/)
+  expect(tool.definition.description).toContain('last 32 KiB of each stream')
+  expect(tool.definition.description).toMatch(/timeoutMs is an execution deadline.*tries to stop the process tree/)
   expect(Object.isFrozen(tool)).toBe(true)
   expect(Object.isFrozen(tool.definition.inputSchema)).toBe(true)
 })
 
+it('labels the managed environment without forwarding Windows APPDATA or reporting its value', async () => {
+  const spawnImpl = vi.fn(() => {
+    const child = new EventEmitter()
+    queueMicrotask(() => child.emit('close', 0, null))
+    return child
+  })
+  const tool = managedCommandTool({
+    ...options, platform: 'win32', spawnImpl,
+    env: { APPDATA: 'fixture-profile', AppData: 'fixture-profile', FAKE_API_TOKEN: 'must-not-leak' },
+  })
+  const result = await tool.execute({ command: 'fixture' }, { signal: new AbortController().signal })
+  expect(JSON.parse(result.content)).toMatchObject({ status: 'completed', environmentMode: 'managed-minimal', sandbox: false })
+  const keys = Object.keys(spawnImpl.mock.calls[0][2].env).map(key => key.toUpperCase())
+  expect(keys).not.toContain('APPDATA')
+  expect(keys).not.toContain('FAKE_API_TOKEN')
+  expect(result.content).not.toMatch(/fixture-profile|must-not-leak/)
+  const refused = await tool.execute({ command: 'fixture', environmentMode: 'local-user' }, {})
+  expect(refused.errorCode).toBe('COMMAND_INVALID')
+  expect(JSON.parse(refused.content)).toMatchObject({ status: 'refused', environmentMode: 'managed-minimal' })
+  expect(spawnImpl).toHaveBeenCalledOnce()
+})
+
 it('runs a real foreground command in the pinned cwd with scrubbed env, bounded streams and private spill', async () => {
   const receipt = await runManagedCommand({ command: 'node fixture-success.mjs' }, options)
+  expect(receipt.environmentMode).toBe('managed-minimal')
   expect(receipt).toMatchObject({ status: 'completed', exitCode: 0, timedOut: false, cancelled: false, cleanupConfirmed: null, authority: 'host-user', sandbox: false, cwd: workspace, stdoutTruncated: false, stderrTruncated: false, timeoutMs: DEFAULT_TIMEOUT_MS })
   const lines = receipt.stdout.trimEnd().split(/\r?\n/)
   expect(lines[0]).toBe(workspace)
@@ -150,7 +177,7 @@ it('refuses a changed workspace identity or abort before spawn', async () => {
   await expect(runManagedCommand({ command }, { ...options, identity: { dev: options.identity.dev, ino: options.identity.ino + 1n } })).rejects.toMatchObject({ code: 'COMMAND_WORKSPACE_CHANGED' })
   const aborted = new AbortController(); aborted.abort()
   const receipt = await runManagedCommand({ command }, { ...options, signal: aborted.signal })
-  expect(receipt).toMatchObject({ status: 'cancelled-before-spawn', errorCode: 'COMMAND_CANCELLED', cancelled: true, stdoutBytes: 0, stderrBytes: 0 })
+  expect(receipt).toMatchObject({ status: 'cancelled-before-spawn', environmentMode: 'managed-minimal', errorCode: 'COMMAND_CANCELLED', cancelled: true, stdoutBytes: 0, stderrBytes: 0 })
   const tool = managedCommandTool(options)
   expect(await tool.execute({ command }, { signal: aborted.signal })).toMatchObject({ errorCode: 'COMMAND_CANCELLED' })
   await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' })

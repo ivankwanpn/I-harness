@@ -3,11 +3,12 @@ import { windowApprovals } from '../src/window-approvals.mjs'
 import { createApprovalReviewer } from '../src/approval-reviewer.mjs'
 import { alreadyApproved } from '../src/approval-routing.mjs'
 
-function setup() {
+function setup(runnerOverrides = {}) {
   const controller = new AbortController()
   const runner = {
     shell: 'powershell',
     run: vi.fn((args, signal, validate) => ({ content: String(validate()) })),
+    ...runnerOverrides,
   }
   const owner = windowApprovals({ scope: 'workspace-fixture', runner, lifetime: controller.signal })
   const id = 'local',
@@ -31,6 +32,57 @@ function setup() {
   const tool = owner.localTool(id, birth)
   return { controller, owner, runner, id, birth, grant, ctx, source, args, call, audit, tool, decide }
 }
+
+it('describes the filtered local user environment and the foreground-only timeout', () => {
+  const { tool } = setup()
+  expect(tool.requiredApprovalPolicy).toBe('full-access')
+  expect(tool.definition.description).toMatch(/local user environment preserves APPDATA on Windows if present/)
+  expect(tool.definition.description).toMatch(/different login state.*run_command/)
+  expect(tool.definition.description).toContain('not a sandbox')
+  expect(tool.definition.description).toContain('first 64 KiB of each stream')
+  expect(tool.definition.description).toMatch(/execution deadline.*tries to stop the process tree/)
+  expect(Object.keys(tool.definition.inputSchema.properties)).toEqual(['command', 'timeoutMs'])
+})
+
+it('labels a foreground JSON result without changing the launch request or the runner receipt', async () => {
+  const payload = { exitCode: 7, stdout: 'fixture', stderr: '', truncated: false }
+  const original = { errorCode: 'COMMAND_FAILED', content: JSON.stringify(payload) }
+  const f = setup({ run: vi.fn(() => original) })
+  expect(await f.decide()).toBe('allow')
+  const result = f.tool.execute(f.args, f.ctx)
+  expect(f.runner.run.mock.calls[0][0]).toEqual(f.args)
+  expect(result.errorCode).toBe('COMMAND_FAILED')
+  expect(JSON.parse(result.content)).toEqual({ ...payload, environmentMode: 'local-user' })
+  expect(JSON.parse(original.content)).toEqual(payload)
+})
+
+it('preserves a plain-text refusal without claiming a local command started', async () => {
+  const refusal = { errorCode: 'COMMAND_START_FAILED', content: 'Could not start the local shell.' }
+  const f = setup({ run: vi.fn(async () => refusal) })
+  expect(await f.decide()).toBe('allow')
+  expect(await f.tool.execute(f.args, f.ctx)).toEqual(refusal)
+})
+
+it('labels the background job and distinguishes foreground wait from a process deadline', async () => {
+  const done = Promise.withResolvers()
+  const partial = { exitCode: null, stdout: 'starting', stderr: '', truncated: false }
+  const handle = {
+    done: done.promise,
+    finished: () => false,
+    partial: () => partial,
+    stop: async () => done.resolve({ content: JSON.stringify({ ...partial, status: 'stopped', cleanup: 'terminated' }) }),
+  }
+  const f = setup({ start: vi.fn(() => handle) })
+  onTestFinished(() => f.owner.close())
+  expect(f.tool.definition.description).toMatch(/foreground wait.*background job.*slot is available/)
+  expect(f.tool.definition.description).toMatch(/run_in_background.*without a timeout/)
+  const args = { ...f.args, run_in_background: true }
+  expect(await f.decide({ call: { ...f.call, argumentsJson: JSON.stringify(args) } })).toBe('allow')
+  const result = await f.tool.execute(args, f.ctx)
+  expect(JSON.parse(result.content)).toMatchObject({
+    ...partial, status: 'running', jobId: expect.any(String), environmentMode: 'local-user',
+  })
+})
 
 it('requires a one-use decision matching the actual argument object and current grant', async () => {
   const f = setup()

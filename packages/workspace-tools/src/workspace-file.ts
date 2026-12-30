@@ -109,6 +109,22 @@ function request(create: boolean, args: Readonly<Record<string, unknown>>): Requ
 const fingerprint = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 type EditProof = { offset: number; original: string }
 
+// One uniform replacement style only. Mixed endings and bare carriage returns
+// have no equivalent, so they can only ever match exactly.
+function newlineEquivalent(value: string) {
+  if (!value.includes('\n')) return undefined
+  if (!value.includes('\r')) return value.replaceAll('\n', '\r\n')
+  if (/[\r\n]/.test(value.replaceAll('\r\n', ''))) return undefined
+  return value.replaceAll('\r\n', '\n')
+}
+
+// Normalize only when the match itself needed a newline conversion. Exact
+// edits (including deliberate line-ending changes) remain literal.
+function replacementFor(oldText: string, matched: string, newText: string) {
+  if (matched === oldText || matched.includes('\r\n') === newText.includes('\r\n')) return newText
+  return newlineEquivalent(newText) ?? newText
+}
+
 function replace(bytes: Buffer, oldText: string, newText: string) {
   let source: string
   try {
@@ -117,14 +133,26 @@ function replace(bytes: Buffer, oldText: string, newText: string) {
     throw notText()
   }
   if (source.includes('\0')) throw notText()
-  const at = source.indexOf(oldText)
+  let at = source.indexOf(oldText)
+  let matched = oldText
+  if (at < 0) {
+    // Exact text wins. Retry once with the other uniform newline style only
+    // when the supplied text does not occur literally anywhere in the file.
+    const equivalent = newlineEquivalent(oldText)
+    if (equivalent) {
+      matched = equivalent
+      at = source.indexOf(equivalent)
+    }
+  }
   if (at < 0) throw new Refusal('EDIT_NOT_FOUND', 'The original text does not match.')
-  if (source.indexOf(oldText, at + 1) !== -1)
+  if (source.indexOf(matched, at + 1) !== -1)
     throw new Refusal('AMBIGUOUS_EDIT', 'Supply original text that occurs exactly once.')
+  const next = source.slice(0, at) + replacementFor(oldText, matched, newText) + source.slice(at + matched.length)
+  if (next === source) throw new Refusal('NO_CHANGE', 'Supply different replacement text.')
   // The 1-based line of the replaced span in the file as it was read. Diffs
   // show this line so a review can find the edit in the saved file.
   const line = source.slice(0, at).split('\n').length
-  return { text: text(source.slice(0, at) + newText + source.slice(at + oldText.length)), line, offset: at }
+  return { text: text(next), line, offset: at }
 }
 
 type CreatedDirectory = { path: string; info: BigIntStats; parentDepth: number }
@@ -852,13 +880,27 @@ function inverse(current: Buffer, steps: readonly WorkspaceEditStep[]): Buffer |
     const from = text(step.newText)
     const to = text(step.oldText)
     if (
-      !to || from === to || !Number.isSafeInteger(offset) || offset < 0 || offset > textNow.length ||
-      !textNow.startsWith(from, offset)
+      !to || from === to || !Number.isSafeInteger(offset) || offset < 0 || offset > textNow.length
     ) throw changed()
     // Never search for a replacement string: deletions, repeated text and
-    // changes to the same span would otherwise be ambiguous.
-    textNow = text(textNow.slice(0, offset) + to + textNow.slice(offset + from.length))
-    if (fingerprint(Buffer.from(textNow)) !== original) throw changed()
+    // changes to the same span would otherwise be ambiguous. The replaced
+    // span may have been the single CRLF/LF equivalent of oldText, so the
+    // recorded fingerprint of the pre-edit bytes decides what restores it.
+    const candidates = [to]
+    const equivalent = newlineEquivalent(to)
+    if (equivalent) candidates.push(equivalent)
+    let restored: string | undefined
+    for (const candidate of candidates) {
+      const written = replacementFor(to, candidate, from)
+      if (!textNow.startsWith(written, offset)) continue
+      const next = textNow.slice(0, offset) + candidate + textNow.slice(offset + written.length)
+      if (fingerprint(Buffer.from(next)) === original) {
+        restored = text(next)
+        break
+      }
+    }
+    if (restored === undefined) throw changed()
+    textNow = restored
   }
   const bytes = Buffer.from(textNow)
   if (bytes.equals(current)) throw new Refusal('NO_CHANGE', 'This file already has its original content.')

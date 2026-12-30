@@ -516,6 +516,24 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(first.messages).toHaveLength(1)
     expect(first.messages[0]).toMatchObject({ kind: 'completion', to: SESSION, status: 'pending', delivery: null })
     expect(first.agents).toEqual([expect.objectContaining({ name: 'alpha', status: 'idle' })])
+    const summary = first.agents[0].lastReceipt.summary
+    expect(first.messages[0]).toMatchObject({ body: summary, completion: { outcome: 'completed', summary } })
+
+    const compact = await f.run('wait_agent', { targets: ['alpha'], timeoutMs: 0 }, 'wait-compact')
+    expect(compact.value.agents).toEqual(first.agents)
+    expect(JSON.parse(compact.value.agents[0].lastReceipt.summary).answer).toBe('edited task.txt')
+    expect(compact.result.content.match(/edited task\.txt/g)).toHaveLength(1)
+    const ref = 'agents[0].lastReceipt.summary'
+    expect(compact.value.messages[0]).toMatchObject({
+      id: first.messages[0].id, from: spawned.value.member.id, kind: 'completion', to: SESSION,
+      status: 'pending', delivery: null, bodyRef: ref, completion: { outcome: 'completed', summaryRef: ref },
+    })
+    expect(compact.value.messages[0]).not.toHaveProperty('body')
+    expect(compact.value.messages[0].completion).not.toHaveProperty('summary')
+    const full = await f.run('wait_agent', { timeoutMs: 0, fullDetails: true }, 'wait-full')
+    expect(full.value).toEqual(first)
+    expect(compact.result.content.length).toBeLessThan(full.result.content.length)
+
     const second = await f.service.waitAgent({ timeoutMs: 0 })
     expect(second.messages).toEqual(first.messages)
     expect(second.revision).toBe(first.revision)
@@ -536,6 +554,53 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(afterAck.state.receipts).toHaveLength(1)
     expect(afterAck.effects).toEqual([])
     expect(afterAck.unresolved).toEqual([])
+  })
+
+  it('wait_agent preserves progress, earlier mail and failure metadata, referencing only exact text', async () => {
+    const summary = JSON.stringify({ status: 'failed', code: 'MODEL_TRUNCATED' })
+    const earlier = summary.replace(',', ', ')
+    const receipt = { turnId: 'latest', status: 'failed', failureCode: 'MODEL_TRUNCATED', summary }
+    const blocked = { id: 'beta', blocked: true, lastReceipt: receipt }
+    const brief = { id: 'alpha', lastReceipt: { turnId: 'old', status: 'failed', summaryOmitted: true } }
+    const progress = { kind: 'message', from: 'beta', body: '{"kind":"progress","message":"Checking"}', completion: null }
+    const completion = (from, body) => ({ kind: 'completion', from, body, completion: { outcome: 'failed', summary: body } })
+    const noSummary = { kind: 'completion', from: 'beta', body: 'failed', completion: { outcome: 'failed', summary: null } }
+    const raw = {
+      timedOut: false, revision: 12, blocked: true, blockedAgents: [blocked],
+      agents: [{ id: 'alpha', lastReceipt: { turnId: 'old', status: 'failed', summary: 'Earlier error' } }, blocked],
+      messages: [progress, completion('alpha', 'Earlier error'), completion('beta', earlier), noSummary, completion('beta', summary)],
+    }
+    const calls = []
+    const wait = createTeammatesTools({
+      root: { sessionId: SESSION }, spawn() {}, send() {}, interrupt() {}, listAgents() {},
+      waitAgent(input, { compact }) {
+        calls.push({ input, compact })
+        return compact ? { ...raw, agents: [brief, blocked] } : raw
+      },
+    }).find(tool => tool.definition.name === 'wait_agent')
+    const run = fullDetails => wait.execute({ timeoutMs: 0, fullDetails }, { sessionId: SESSION })
+    expect(wait.definition.inputSchema.properties.fullDetails.type).toBe('boolean')
+    for (const invalid of [null, 'true', 1])
+      expect((await run(invalid)).errorCode).toBe('INVALID_TEAMMATE_ARGUMENT')
+    expect(calls).toEqual([])
+
+    const value = JSON.parse((await run(false)).content)
+    const ref = 'agents[1].lastReceipt.summary'
+    expect(value).toMatchObject({ timedOut: false, revision: 12, blocked: true })
+    expect(value.agents).toEqual([brief, blocked])
+    expect(value.messages).toEqual([
+      progress,
+      { kind: 'completion', from: 'alpha', body: 'Earlier error', completion: { outcome: 'failed', summaryRef: 'messages[1].body' } },
+      { kind: 'completion', from: 'beta', body: earlier, completion: { outcome: 'failed', summaryRef: 'messages[2].body' } },
+      noSummary,
+      { kind: 'completion', from: 'beta', bodyRef: ref, completion: { outcome: 'failed', summaryRef: ref } },
+    ])
+    expect(value.blockedAgents).toEqual([{
+      id: 'beta', blocked: true,
+      lastReceipt: { turnId: 'latest', status: 'failed', failureCode: 'MODEL_TRUNCATED', summaryRef: ref },
+    }])
+    expect(JSON.parse((await run(true)).content)).toEqual(raw)
+    expect(calls).toEqual([{ input: { timeoutMs: 0 }, compact: true }, { input: { timeoutMs: 0 }, compact: false }])
   })
 
   it('tracks truthful root turn lifecycle receipts with idempotent stale retries and no fabricated terminal on shutdown', async () => {

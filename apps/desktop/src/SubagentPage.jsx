@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import { ChevronDown, ListChecks, RefreshCw } from 'lucide-react'
 import messageMarkdown from './message-markdown.mjs'
-import { adoptionText, teammateReport } from './team-results.mjs'
+import { adoptionText, teammateReport, checkDetails, validCheckPass } from './team-results.mjs'
 import { AgentLine } from './AgentLine.jsx'
 import { MemberUsage } from './TeamUsage.jsx'
 import { roleName } from './team-labels.mjs'
@@ -107,7 +107,8 @@ const activityStates = {
 
 function ActivityRow({ call, check = call?.check }) {
   // A completed tool call can still report a failed or inconclusive check.
-  const state = call?.state === 'pending' ? 'pending' : check?.status ?? call?.state
+  const state = call?.state === 'pending' ? 'pending'
+    : check?.status === 'passed' && !validCheckPass(check) ? 'unknown' : check?.status ?? call?.state
   const tool = check?.tool ?? call?.name
   const name = checkTools.has(tool) ? uiText(checkTools.get(tool)) : toolLabel(tool)
   const detail = check?.id ?? call?.path
@@ -119,6 +120,7 @@ function ActivityRow({ call, check = call?.check }) {
         {uiText(activityStates[state] ?? '未知')}
         {state !== 'pending' && Number.isSafeInteger(check?.exitCode) &&
           ' · ' + uiText('退出碼 {code}', { code: check.exitCode })}
+        {state !== 'pending' && checkDetails(check).map(detail => <span key={detail}> · {detail}</span>)}
         {check?.outputTruncated && <span className="neo-check-truncation">{uiText('記錄的輸出已截斷')}</span>}
       </small>
     </li>

@@ -917,6 +917,7 @@ it('finds a committed failed program in the same turn and reads its exact ordina
     } })
     const bound = await f.next('model')
     expect(bound.body.tools[0].function.description).toContain('read_saved_output')
+    expect(bound.body.tools[0].function.description).toMatch(/163840 UTF-16 units per string, 196608 bytes of JSON arguments, 262144 bytes per frame/)
     return bound
   }
 
@@ -934,7 +935,10 @@ it('finds a committed failed program in the same turn and reads its exact ordina
   const retry = await f.next('model')
   expect(retry.result.content).toContain('PTC_RUN_FAILED')
   const failed = JSON.parse(retry.result.content.slice(retry.result.content.indexOf('{')))
-  expect(failed).toMatchObject({ status: 'failed', memoryCleared: true })
+  expect(failed).toMatchObject({ status: 'failed', memoryCleared: true, recovery: {
+    succeeded: 4, failed: 1, notStarted: 0, uncertain: 0, running: 0,
+    find: { kind: 'find', tool: 'run_code', query: expect.any(String) },
+  } })
   expect(failed.calls.map(c => c.status)).toEqual(['success', 'success', 'error', 'success', 'success'])
   expect(failed.calls[2].error.message).toContain('FILE_NOT_FOUND')
   expect(JSON.stringify(retry.body)).not.toContain(left)
@@ -1166,12 +1170,12 @@ it('keeps a nonzero local exit inspectable and records a long failure without lo
   first.reply({ tool: 'run_code', id: 'exit-probe', args: { code: [
     "const receipt = await tools.run_local_command({command:'probe'})",
     "const next = await tools.run_local_command({command:'next'})",
-    "inspect({exit:receipt.exitCode, kept:receipt.stdout, length:receipt.stderr.length, cut:receipt.truncated, after:next.stdout})",
+    "inspect({exit:receipt.exitCode, mode:receipt.environmentMode, kept:receipt.stdout, length:receipt.stderr.length, cut:receipt.truncated, after:next.stdout})",
   ].join('\n') } })
   const reply = await f.next('model')
   expect(JSON.parse(reply.result.content)).toMatchObject({
     status: 'completed',
-    value: { exit: 3221225477, kept: 'partial', length: stderr.length, cut: true, after: 'continued' },
+    value: { exit: 3221225477, mode: 'local-user', kept: 'partial', length: stderr.length, cut: true, after: 'continued' },
     calls: [{ tool: 'run_local_command', status: 'error', exitCode: 3221225477 }, { status: 'success' }],
   })
   expect(JSON.stringify(reply.body)).not.toContain('private diagnostic')

@@ -125,7 +125,9 @@ export function nativeWorkspaceChecks(workspace, confirm) {
         // Compare argv, entry versions and Vitest location, not just the path-derived ID.
         if (approval?.entry === JSON.stringify(selected) && approval.current() === true) {
           await verify()
-          return approval.current() === true
+          const valid = approval.current() === true
+          context.reportApproval?.(valid ? 'lead' : 'approval-stale')
+          return valid
         }
         const decision = await confirm(request, context)
         if (decision !== true && decision !== 'allow') return false

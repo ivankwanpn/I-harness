@@ -264,8 +264,8 @@ it('offers an actual Node test without configuration, with no shell and fresh co
   expect(await readFile(path.join(f.workspace, 'check-runs.txt'), 'utf8')).toBe('native\n')
   expectCheckerReport(f.packets, 'Two check requests finished.', 4, [
     { tool: 'run_workspace_check', id: null, status: 'unrun', exitCode: null },
-    { tool: 'run_workspace_check', id: checkId, status: 'passed', exitCode: 0 },
-    { tool: 'run_workspace_check', id: checkId, status: 'unrun', exitCode: null },
+    { tool: 'run_workspace_check', id: checkId, schemaVersion: 2, approvalSource: 'human', durationMs: expect.any(Number), status: 'passed', exitCode: 0 },
+    { tool: 'run_workspace_check', id: checkId, schemaVersion: 2, approvalSource: 'human', reason: 'approval-denied', status: 'unrun', exitCode: null },
   ])
 }, 30000)
 
@@ -314,7 +314,7 @@ it.each([false, true])('applies the lead approval only to the first matching bui
   expect(f.notices.filter(n => n.type === 'workspace-check/pending')).toHaveLength(prompted.length)
   expect(f.childPackets.slice(1).map(p => JSON.parse(p.result.content))).toMatchObject([
     { checkId: otherId, status: 'denied', exitCode: null },
-    { checkId, status: revoked ? 'denied' : 'passed', exitCode: revoked ? null : 0 },
+    { checkId, schemaVersion: 2, approvalSource: revoked ? 'human' : 'lead', status: revoked ? 'denied' : 'passed', exitCode: revoked ? null : 0 },
     { checkId, status: 'denied', exitCode: null },
   ])
   const runs = path.join(f.workspace, 'check-runs.txt')
@@ -366,7 +366,7 @@ it('shows a fresh native confirmation bound to the exact host command under full
   // The child completion fact with nested usage reached the root model turn; the fake model peer saw multiple calls.
   await vi.waitFor(() => {
     expectCheckerReport(f.packets, 'check completed', 2, [
-      { tool: 'run_workspace_check', id: 'fixture-check', status: 'passed', exitCode: 0 },
+      { tool: 'run_workspace_check', id: 'fixture-check', schemaVersion: 2, approvalSource: 'human', durationMs: expect.any(Number), status: 'passed', exitCode: 0 },
     ])
   }, { timeout: 12000 })
   expect(f.peer.calls.length).toBeGreaterThanOrEqual(3)
@@ -452,8 +452,8 @@ it('asks a second fresh confirmation for a second invocation; denying it spawns 
 
   await vi.waitFor(() => expect(accepted.packets.some(p => p.result?.id === 'root-wait')).toBe(true), { timeout: 12000 })
   expectCheckerReport(accepted.packets, 'second call finished; check completed', 3, [
-    { tool: 'run_workspace_check', id: 'fixture-check', status: 'passed', exitCode: 0 },
-    { tool: 'run_workspace_check', id: 'fixture-check', status: 'unrun', exitCode: null },
+    { tool: 'run_workspace_check', id: 'fixture-check', schemaVersion: 2, approvalSource: 'human', durationMs: expect.any(Number), status: 'passed', exitCode: 0 },
+    { tool: 'run_workspace_check', id: 'fixture-check', schemaVersion: 2, approvalSource: 'human', reason: 'approval-denied', status: 'unrun', exitCode: null },
   ])
 
   const wrong = await fixture({ workspaceChecks, corruptResponse: true, decision: () => true })
@@ -463,7 +463,7 @@ it('asks a second fresh confirmation for a second invocation; denying it spawns 
   expect(wrong.confirmations).toHaveLength(1)
   const rejectedResult = wrong.childPackets.find((p) => p.result?.id === 'child-check-1').result
   expect(JSON.parse(rejectedResult.content)).toMatchObject({
-    kind: 'workspace-check-receipt', status: 'denied', exitCode: null, closeObserved: null, stdout: '',
+    kind: 'workspace-check-receipt', status: 'denied', reason: 'approval-stale', exitCode: null, closeObserved: null, stdout: '',
   })
   expect(existsSync(path.join(wrong.workspace, 'check-runs.txt'))).toBe(false)
   expect(wrong.notices.some((notice) => notice.type === 'workspace-check/cancelled')).toBe(true)

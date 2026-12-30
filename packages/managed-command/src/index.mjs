@@ -15,7 +15,15 @@ export const OUTPUT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 export const MAX_RETAINED_RUNS = 32
 
 export const RUN_COMMAND_DESCRIPTION =
-  'Run one foreground, non-interactive command in the workspace using the platform shell (Windows PowerShell on Windows, /bin/sh on POSIX). Use this to run tests, builds, or other project commands. The command receives the exact text in command; standard input is closed and background jobs are not supported. A nonzero exit code is a normal command result, not a tool failure. Each call is checked against the active approval policy. Full access permits automatic execution. The child runs with the host user authority: the working directory is only its starting directory, not a sandbox, and it may read or write other accessible files and use the network.'
+  'Run one foreground, non-interactive command in the workspace (Windows PowerShell or POSIX /bin/sh). Use for tests, builds or other project commands. ' +
+  'The managed minimal environment does not inherit APPDATA on Windows. CLI tools may see a different login state than in a local user shell. Never expose secrets. ' +
+  'Standard input is closed. No background jobs. A nonzero exit code is a normal command result, not a tool failure. ' +
+  `Returns the last ${MAX_OUTPUT_BYTES / 1024} KiB of each stream (stdout and stderr). ` +
+  `timeoutMs is an execution deadline (${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS} ms, default ${DEFAULT_TIMEOUT_MS}); on timeout the host tries to stop the process tree. ` +
+  'Each call is checked against the active approval policy. Full access permits automatic execution. ' +
+  'The workspace is only the starting directory, not a sandbox. The command can read or write other accessible files and use the network as the host user.'
+
+const environmentMode = 'managed-minimal'
 
 const WINDOWS_ENV = new Set([
   'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'PATH', 'OS',
@@ -294,10 +302,14 @@ export async function runManagedCommand(args, options) {
       throw changed('The workspace changed or is no longer trusted; reopen it before running commands.')
     }
   }
+  const cancelledBeforeSpawn = () => Object.freeze({
+    status: 'cancelled-before-spawn', environmentMode, errorCode: 'COMMAND_CANCELLED', cancelled: true,
+    timedOut: false, exitCode: null, signal: null, durationMs: 0, cwd: workspace,
+    stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, stdoutBytes: 0, stderrBytes: 0,
+    cleanupConfirmed: null, timeoutMs: request.timeoutMs, authority: 'host-user', sandbox: false,
+  })
   await checkWorkspace()
-  if (signal?.aborted) {
-    return Object.freeze({ status: 'cancelled-before-spawn', errorCode: 'COMMAND_CANCELLED', cancelled: true, timedOut: false, exitCode: null, signal: null, durationMs: 0, cwd: workspace, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, stdoutBytes: 0, stderrBytes: 0, cleanupConfirmed: null, timeoutMs: request.timeoutMs, authority: 'host-user', sandbox: false })
-  }
+  if (signal?.aborted) return cancelledBeforeSpawn()
 
   const runId = randomUUID()
   let runDir
@@ -331,7 +343,7 @@ export async function runManagedCommand(args, options) {
   await checkWorkspace()
   if (signal?.aborted) {
     if (runDir) await rm(runDir, { recursive: true, force: true }).catch(() => {})
-    return Object.freeze({ status: 'cancelled-before-spawn', errorCode: 'COMMAND_CANCELLED', cancelled: true, timedOut: false, exitCode: null, signal: null, durationMs: 0, cwd: workspace, stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, stdoutBytes: 0, stderrBytes: 0, cleanupConfirmed: null, timeoutMs: request.timeoutMs, authority: 'host-user', sandbox: false })
+    return cancelledBeforeSpawn()
   }
   const stdout = new BoundedOutput('stdout', MAX_OUTPUT_BYTES, runDir ? path.join(runDir, 'stdout.log') : undefined)
   const stderr = new BoundedOutput('stderr', MAX_OUTPUT_BYTES, runDir ? path.join(runDir, 'stderr.log') : undefined)
@@ -347,7 +359,7 @@ export async function runManagedCommand(args, options) {
     if (runDir && Object.keys(outputFiles).length === 0 && cleanupConfirmed !== false) await rm(runDir, { recursive: true, force: true }).catch(() => {})
     const outputError = out.spillError || err.spillError
     return Object.freeze({
-      status, ...(errorCode ? { errorCode } : {}), ...(spawnErrorCode ? { spawnErrorCode } : {}),
+      status, environmentMode, ...(errorCode ? { errorCode } : {}), ...(spawnErrorCode ? { spawnErrorCode } : {}),
       exitCode, signal: exitSignal, timedOut, cancelled, durationMs: Math.max(0, Math.round(performance.now() - startedAt)), cwd: workspace,
       stdout: out.text, stderr: err.text, stdoutTruncated: out.truncated, stderrTruncated: err.truncated, stdoutBytes: out.totalBytes, stderrBytes: err.totalBytes,
       cleanupConfirmed, timeoutMs: request.timeoutMs, authority: 'host-user', sandbox: false,
@@ -461,7 +473,7 @@ export function managedCommandTool(options) {
       } catch (error) {
         const code = typeof error?.code === 'string' && /^COMMAND_[A-Z_]+$/.test(error.code) ? error.code : 'COMMAND_FAILED'
         const message = code === 'COMMAND_FAILED' ? 'The command could not be started safely.' : String(error.message).slice(0, 800)
-        return Object.freeze({ errorCode: code, content: JSON.stringify({ status: 'refused', errorCode: code, message }) })
+        return Object.freeze({ errorCode: code, content: JSON.stringify({ status: 'refused', environmentMode, errorCode: code, message }) })
       }
     },
   })

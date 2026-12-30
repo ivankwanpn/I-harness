@@ -471,7 +471,8 @@ function commandExitReceipt(tool, output, signal) {
   }
   if (Number.isSafeInteger(r?.exitCode) && r.exitCode !== 0 &&
       typeof r.stdout === 'string' && typeof r.stderr === 'string' &&
-      typeof r.truncated === 'boolean' && Object.keys(r).length === 4) return r
+      typeof r.truncated === 'boolean' &&
+      (Object.keys(r).length === 4 || (Object.keys(r).length === 5 && r.environmentMode === 'local-user'))) return r
 }
 
 // Keep the same diagnostic in the outer fact and the independent journal.
@@ -977,6 +978,7 @@ export function createPtcRunCodeTool({
               : undefined
         const recorded = registry ? {
           ...record, registry: true, ...(omittedImages && { omittedImages }),
+          ...(result.status !== 'completed' && descriptorByName.has('read_saved_output') && { savedReader: true }),
           ...(web && calls.some(call => call.tool === 'web_fetch') && { webReader: true }),
           ...(pagedWeb.length && { pagedWeb }),
         } : record

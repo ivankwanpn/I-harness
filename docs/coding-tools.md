@@ -48,11 +48,13 @@ pnpm neo acknowledge --workspace . --session review --input-id INPUT_ID --start 
 
 [`managed-command-host.test.mjs`](../apps/desktop/test/managed-command-host.test.mjs) 核對預設模式的逐次核准、拒絕不啟動和完整存取權的連續自動執行。[核准卡測試](../apps/desktop/test/managed-command-approval.test.jsx)核對指令原文、目錄、逾時、警告與單次決定。[工作區工具測試](../packages/local-session/test/managed-commands.test.mjs)核對預設關閉、選項驗證、輸出位置和工具清單。[執行器與輸出保留](../packages/managed-command/README.md) · [桌面說明](desktop.md#受管理的本機指令run_command) · [核准及沙箱次序](projects-and-approvals.md#沙箱與核準的執行次序)
 
+兩種命令皆以主機身分執行，並非沙箱。`run_command`（`environmentMode: managed-minimal`）使用受管理的精簡環境，Windows 不傳入 APPDATA，每個輸出流回傳末尾 32 KiB，逾時嘗試終止。`run_local_command`（`local-user`）在 Windows 保留可用的 APPDATA，回傳開頭 64 KiB；支援背景工作時，等待逾時可取得 jobId。兩者的 CLI 登入狀態可能不同；不要根據單一環境的結果斷言使用者需要重新登入，亦不要輸出憑證。
+
 ## 依檔名探索工作區
 
 `find_files` 和桌面的 `@` 選單使用同一個檔名索引。空查詢或結尾的 `/` 會列出直接子項，其餘查詢依相對路徑和檔名比對。每頁預設傳回 30 項，`nextCursor` 可配合同一查詢讀取後續頁面。游標包含來源和名稱清單的指紋。清單或查詢已改時，重新從第一頁開始。
 
-一般 Git 工作區採用 Git 的追蹤與忽略規則，並核對實際仍存在的普通檔案。未受忽略的未追蹤檔也可找到。非 Git 目錄可用原生檔案系統瀏覽，略過版本控制資料、相依套件目錄及目錄連結。獨立提案直接列出該 commit 的 Git tree。畫面只取得當頁路徑，關閉選單會釋放這次索引。無法列出的路徑有獨立計數。[工作區搜尋](../packages/workspace-tools/src/file-search.ts) · [Git 來源](../packages/git-workspace/src/index.ts)
+一般 Git 工作區採用 Git 的追蹤與忽略規則，並核對實際仍存在的普通檔案。未受忽略的未追蹤檔也可找到。巢狀實體 Git 倉庫各自套用其索引與忽略規則。`nestedRepositories` 會列出發現的路徑和是否已納入索引（最多 32 個）；不循連結或 .git 指標檔，不會因內層索引失敗而退回未過濾的檔案系統。非 Git 目錄可用原生檔案系統瀏覽，略過版本控制資料、相依套件目錄及目錄連結。獨立提案直接列出該 commit 的 Git tree。畫面只取得當頁路徑，關閉選單會釋放這次索引。無法列出的路徑有獨立計數。[工作區搜尋](../packages/workspace-tools/src/file-search.ts) · [Git 來源](../packages/git-workspace/src/index.ts)
 
 本機 Codex 參考專案的 10,694 個檔案，掃描與建立索引合計 899 毫秒。同一份索引五次查詢的中位數為 3.79 毫秒。另以 24,000 個 Git 檔名驗證串流列舉，超過 4 MiB 仍可取得最後一項。[資料、版本與測量範圍](evidence/file-mentions-2026-12-03.json)
 

@@ -103,8 +103,10 @@ function createWorkspaceCheckConfirmations({ confirm, lifetime, timeoutMs = 120_
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
     throw new TypeError('workspace check confirmation timeoutMs must be a positive integer.')
 
+  // Map insertion order is the FIFO. A cancelled request leaves the map
+  // immediately, but its native dialog may still be open for this owner.
   const pending = new Map()
-  const owners = new Map()
+  const presenting = new Set()
   const used = new Set()
   const usedOrder = []
 
@@ -128,9 +130,46 @@ function createWorkspaceCheckConfirmations({ confirm, lifetime, timeoutMs = 120_
     if (entry.timer !== undefined) clearTimeout(entry.timer)
     lifetime?.removeEventListener('abort', entry.onLifetime)
     if (pending.get(entry.binding.requestId) === entry) pending.delete(entry.binding.requestId)
-    if (owners.get(entry.binding.owner) === entry.binding.requestId) owners.delete(entry.binding.owner)
     entry.controller.abort()
     entry.resolve(Object.freeze(result))
+  }
+
+  function firstPending(owner) {
+    for (const entry of pending.values()) if (entry.binding.owner === owner) return entry
+  }
+
+  function canProceed(entry) {
+    if (entry.settled || pending.get(entry.binding.requestId) !== entry) return false
+    if (lifetime?.aborted) finish(entry, { approved: false, code: 'cancelled' })
+    else if (Date.now() >= entry.expiresAt) finish(entry, { approved: false, code: 'timeout' })
+    else if (!isStillCurrent(entry)) finish(entry, { approved: false, code: 'stale' })
+    return !entry.settled
+  }
+
+  async function present(owner) {
+    if (presenting.has(owner)) return
+    presenting.add(owner)
+    try {
+      await Promise.resolve()
+      for (;;) {
+        const entry = firstPending(owner)
+        if (!entry) return
+        if (!canProceed(entry)) continue
+        const { details, controller, binding, checkDigest } = entry
+        let decision
+        try {
+          decision = await confirm(details, { signal: controller.signal })
+        } catch {
+          finish(entry, { approved: false, code: 'dialog-error' })
+          continue
+        }
+        if (!canProceed(entry)) continue
+        if (decision !== true && decision !== 'allow') finish(entry, { approved: false, code: 'denied' })
+        else finish(entry, { approved: true, grant: Object.freeze({ ...binding, checkDigest }) })
+      }
+    } finally {
+      presenting.delete(owner)
+    }
   }
 
   function request(input) {
@@ -145,7 +184,6 @@ function createWorkspaceCheckConfirmations({ confirm, lifetime, timeoutMs = 120_
     const { owner, visit, sessionId, birth, requestId } = input
     if (pending.has(requestId) || used.has(requestId))
       return Promise.resolve(Object.freeze({ approved: false, code: 'replayed' }))
-    if (owners.has(owner)) return Promise.resolve(Object.freeze({ approved: false, code: 'busy' }))
     if (lifetime?.aborted) return Promise.resolve(Object.freeze({ approved: false, code: 'cancelled' }))
     const checkDigest = workspaceCheckDigest(details)
     const binding = Object.freeze({ owner, visit, sessionId, birth, requestId })
@@ -165,25 +203,13 @@ function createWorkspaceCheckConfirmations({ confirm, lifetime, timeoutMs = 120_
     return new Promise((resolve) => {
       entry.resolve = resolve
       pending.set(requestId, entry)
-      owners.set(owner, requestId)
       remember(requestId)
       entry.onLifetime = () => finish(entry, { approved: false, code: 'cancelled' })
       lifetime?.addEventListener('abort', entry.onLifetime, { once: true })
+      entry.expiresAt = Date.now() + timeoutMs
       entry.timer = setTimeout(() => finish(entry, { approved: false, code: 'timeout' }), timeoutMs)
       entry.timer.unref?.()
-      Promise.resolve()
-        .then(() => confirm(details, { signal: controller.signal }))
-        .then(
-          (decision) => {
-            if (entry.settled || pending.get(requestId) !== entry) return
-            if (!isStillCurrent(entry))
-              return finish(entry, { approved: false, code: 'stale' })
-            if (decision !== true && decision !== 'allow')
-              return finish(entry, { approved: false, code: 'denied' })
-            finish(entry, { approved: true, grant: Object.freeze({ ...binding, checkDigest }) })
-          },
-          () => finish(entry, { approved: false, code: 'dialog-error' }),
-        )
+      void present(owner)
     })
   }
 
@@ -201,8 +227,13 @@ function createWorkspaceCheckConfirmations({ confirm, lifetime, timeoutMs = 120_
   }
 
   function cancelOwner(owner, reason = 'owner-cancelled') {
-    const requestId = owners.get(owner)
-    return requestId === undefined ? false : cancel(requestId, { owner }, reason)
+    let cancelled = false
+    for (const entry of [...pending.values()]) {
+      if (entry.binding.owner !== owner) continue
+      finish(entry, { approved: false, code: reason })
+      cancelled = true
+    }
+    return cancelled
   }
 
   function cancelAll(reason = 'lifetime-cancelled') {
@@ -212,8 +243,7 @@ function createWorkspaceCheckConfirmations({ confirm, lifetime, timeoutMs = 120_
   }
 
   function pendingFor(owner) {
-    const requestId = owners.get(owner)
-    const entry = requestId === undefined ? undefined : pending.get(requestId)
+    const entry = firstPending(owner)
     return entry
       ? Object.freeze({ ...entry.binding, checkDigest: entry.checkDigest, details: entry.details })
       : null

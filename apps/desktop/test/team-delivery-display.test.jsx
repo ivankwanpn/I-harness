@@ -133,6 +133,16 @@ describe('team suggestion display', () => {
     expect(render([passed], 'session')).toBe(answer)
     const prose = JSON.stringify({ verification: { scope: 'turn', checks: [passed], omitted: 0 } })
     expect(teammateReport(JSON.stringify({ status: 'completed', answer: prose }))).toBe(prose)
+    const v2 = { ...passed, tool: 'run_workspace_check', schemaVersion: 2, approvalSource: 'lead', durationMs: 152 }
+    expect(render([v2])).toContain('Passed · Exit code 0 · Lead approved · Ran for 152 ms')
+    expect(render([{ ...v2, approvalSource: 'human' }])).toContain('Human approved')
+    expect(render([{ ...v2, status: 'unrun', exitCode: null, reason: 'approval-timeout' }])).toContain('Approval timed out')
+    const invalidV2 = render([
+      { ...v2, schemaVersion: 3 }, { ...v2, approvalSource: 'child' }, { ...v2, durationMs: -1 },
+      { ...v2, outputTruncated: true }, { ...v2, outcomeUnknown: true }, { ...v2, reason: 'approval-error' },
+    ])
+    expect(invalidV2).not.toContain('Passed')
+    expect(invalidV2).toContain('Unknown')
     const invalid = render([
       { ...passed, tool: 'read_file' }, { ...passed, id: 'bad\n# injected' },
       { ...passed, exitCode: 1 }, { ...passed, exitCode: '0' }, { ...passed, outputTruncated: true },

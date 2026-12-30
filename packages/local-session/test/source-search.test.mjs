@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, realpath, rename, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { newProposalBinding, openGitProposal, initialProposalFilePage } from '@ih-neo/git-workspace'
-import { workspaceFileReader, searchContent } from '@ih-neo/workspace-tools'
+import { newProposalBinding, openGitProposal, initialProposalFilePage, trackedAndUnignoredFiles } from '@ih-neo/git-workspace'
+import { workspaceFileReader, searchContent, workingFileNames, indexFileNames, searchFileIndex } from '@ih-neo/workspace-tools'
 import { runSourceSearch } from '../src/source-search.mjs'
 
 async function project(format = 'sha1') {
@@ -43,6 +43,34 @@ async function project(format = 'sha1') {
   }
 }
 const signal = () => new AbortController().signal
+
+it('indexes physical nested repositories with their own ignores, and reports skipped gitfiles', async () => {
+  const { workspace, put, git, source } = await project()
+  const child = 'vendor/內層'
+  await mkdir(path.join(workspace, child), { recursive: true })
+  git('-C', child, 'init', '-q')
+  await put('.gitignore', 'hidden/\n')
+  await put(child + '/.gitignore', 'private.txt\n')
+  await put(child + '/hit.txt', 'target')
+  await put(child + '/private.txt', 'target')
+  await mkdir(path.join(workspace, 'hidden'))
+  git('-C', 'hidden', 'init', '-q')
+  await put('hidden/file.txt', 'target')
+  const result = await runSourceSearch(source, { pattern: 'target', glob: '**/*.txt' }, signal())
+  expect(result.matches.map(hit => hit.path)).toEqual([child + '/hit.txt'])
+  expect(result.nestedRepositories).toEqual([{ path: child + '/', indexed: true }])
+  const catalog = await workingFileNames(source.workspace, trackedAndUnignoredFiles, signal(), source)
+  const index = await indexFileNames(catalog, signal())
+  const page = await searchFileIndex(index, { query: child + '/' }, signal())
+  expect(page.items.map(entry => entry.path)).toEqual([child + '/.gitignore', child + '/hit.txt'])
+  expect(page.nestedRepositories).toEqual(result.nestedRepositories)
+  await mkdir(path.join(workspace, 'external'))
+  await put('external/.git', 'gitdir: ../.git\n')
+  await put('external/private.txt', 'target')
+  const guarded = await workingFileNames(source.workspace, trackedAndUnignoredFiles, signal(), source)
+  expect(guarded.files.has('external/private.txt')).toBe(false)
+  expect(guarded.nestedRepositories).toContainEqual({ path: 'external/', indexed: false })
+})
 
 it('returns only admitted UTF-8 lines, attests byte and character positions and rejects a stale continuation', async () => {
   const { workspace, outside, source, put, git } = await project()

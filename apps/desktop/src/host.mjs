@@ -447,7 +447,7 @@ async function hostForWorkspace(
           createWorkspaceCheckRunner({
             ...base,
             approve: async (request, context) =>
-              await confirmWorkspaceCheck(sessionId, birth, request, context?.signal),
+              await confirmWorkspaceCheck(sessionId, birth, request, context),
           }),
       })
   }
@@ -587,6 +587,15 @@ async function hostForWorkspace(
     clearTimeout(entry.timer)
     entry.signal?.removeEventListener('abort', entry.onAbort)
     workspaceCheckPending.delete(requestId)
+    // The private confirmation result is distinct from the public cancellation notice.
+    // Do not forward free-form IPC strings to the verification record.
+    const outcome = approved || reason === 'denied' ? 'human'
+      : reason === 'timeout' ? 'approval-timeout'
+      : reason === 'busy' ? 'approval-busy'
+      : ['stale', 'stale-or-mismatched-response', 'invalid-visit'].includes(reason) ? 'approval-stale'
+      : ['dialog-error', 'invalid-request', 'invalid-pending-request'].includes(reason) ? 'approval-error'
+      : 'approval-cancelled'
+    entry.reportApproval?.(outcome)
     entry.resolve(approved === true)
     if (notify && !closed)
       post(entry.sessionId, {
@@ -623,7 +632,7 @@ async function hostForWorkspace(
     if (current()) return current
   }
 
-  function confirmWorkspaceCheck(sessionId, birth, request, signal) {
+  function confirmWorkspaceCheck(sessionId, birth, request, { signal, reportApproval }) {
     if (
       (!workspaceCheckRuntime && !nativeWorkspaceChecks) ||
       closed ||
@@ -631,8 +640,10 @@ async function hostForWorkspace(
       signal?.aborted ||
       primaryPane.view?.id !== sessionId ||
       (primaryPane.view?.birth !== undefined && primaryPane.view.birth !== birth)
-    )
+    ) {
+      reportApproval?.('approval-unavailable')
       return Promise.resolve(false)
+    }
     let normalized
     try {
       normalized = workspaceCheckConfirmation.normalizeWorkspaceCheckRequest(request)
@@ -652,6 +663,7 @@ async function hostForWorkspace(
         request: normalized,
         view: pendingView,
         selectionVersion: pendingSelection,
+        reportApproval,
         mainVisit: null,
         settled: false,
         resolve,
@@ -1335,7 +1347,7 @@ async function hostForWorkspace(
       ),
       ...(workspaceChecks ? { workspaceChecks } : {}),
       ...(nativeWorkspaceChecks && {
-        confirmNativeWorkspaceCheck: (request, { signal }) => confirmWorkspaceCheck(id, birth, request, signal),
+        confirmNativeWorkspaceCheck: (request, context) => confirmWorkspaceCheck(id, birth, request, context),
         captureLeadCheck: context => captureLeadCheck(id, birth, context),
       }),
       ...(confinedSnapshotChecks ? { confinedSnapshotChecks } : {}),

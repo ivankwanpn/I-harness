@@ -79,11 +79,15 @@ export function registryDescription(descriptors, config, rejected, goalGuidance 
     goalGuidance && has('create_goal') && has('get_goal') && has('update_goal') &&
       'A run_code call is one step in the current turn. For a new task requiring unattended follow-up, use await tools.create_goal({objective: "..."}) with the user’s actual scope. When the user asks for separate replies, end each interim turn with that stage’s answer. Leave the goal active so the host starts the next turn for the next stage. Respect pauses and newer instructions.',
     'Write the body of an async TypeScript function (JavaScript or erasable types). Await each call. Call inspect(...values) to show selected results. Without inspect, return a JSON value. Top-level declarations and functions persist in memory within this turn. Reuse or redeclare names. The SDK is rebound each step. Errors, cancellation, permission changes and new turns can clear memory. Re-read only missing data.',
-    'Group independent reads with Promise.all. Check actual results, especially after changes. Calls follow current permissions, including individual approvals. The guest has no direct host, filesystem, network or process access.',
+    'Group independent reads with Promise.all. Use Promise.allSettled for expected failures. Check results, especially after changes. Calls follow current permissions, including individual approvals. The guest has no direct host, filesystem, network or process access.',
     'For a short delay use await new Promise(resolve => setTimeout(resolve, ms)). Timers count toward the deadline and are cleared when this program ends.',
     'The host returns selected output and call statuses. Uninspected intermediate data stays local. Earlier completed effects are not rolled back if the program later fails.',
     rejected.length && 'Unavailable program bindings due to unsupported schemas: ' + rejected.join(', '),
     'Active time ' + config.execution.timeoutMs + ' ms by default. Up to ' + config.limits.maxCalls + ' calls. Use small pages for large inputs.',
+    (has('create_workspace_file') || has('edit_workspace_file')) &&
+      'PTC per call: ' + config.limits.maxStructuredStringLength + ' UTF-16 units per string, ' +
+      config.limits.maxOutputBytes + ' bytes of JSON arguments, ' + config.limits.maxFrameBytes +
+      ' bytes per frame. File size limits are separate. Prefer small, versioned edits.',
     has('read_saved_output') &&
       'To recover prior calls in this turn, search committed batches with tools.read_saved_output({kind:"find",tool:"run_code",query:"..."}) and read the matching ref. Check rows before using one. Do not repeat writes on a miss.',
     has('web_fetch') && has('read_saved_output') &&
@@ -101,6 +105,25 @@ export function registryDescription(descriptors, config, rejected, goalGuidance 
     'declare const tools: PtcTools;',
     declarations.trim(),
   ].filter(Boolean).join('\n')
+}
+
+// A failed guest does not roll back completed host calls. Keep the journal's
+// partial flag intact: it describes runtime settlement, not rolled-back work.
+function recoveryFor(record, calls) {
+  if (record.status === 'completed' || !calls.length) return
+  const counts = { succeeded: 0, failed: 0, notStarted: 0, uncertain: 0, running: 0 }
+  for (const [i, call] of calls.entries()) {
+    const step = record.calls[i]
+    if (call.outcomeUnknown || step?.ignoredSettlement || step?.started === null) counts.uncertain++
+    else if (call.notStarted || step?.started === false) counts.notStarted++
+    else if (call.status === 'running') counts.running++
+    else if (call.status === 'success' && step?.started === true && !step?.errorCode) counts.succeeded++
+    else if (call.status === 'abandoned' || call.status === 'cancelled') counts.uncertain++
+    else counts.failed++
+  }
+  const find = record.savedReader && typeof record.runId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(record.runId)
+    ? { kind: 'find', tool: 'run_code', query: record.runId } : undefined
+  return { ...counts, ...(find && { find }), advice: 'Verify prior effects before retrying. Completed operations are not rolled back.' }
 }
 
 // This projection runs on both live turns and replay. Exact receipts remain
@@ -166,7 +189,7 @@ export function programResultText(call, fact) {
     ...(Object.hasOwn(record, 'value') && { value: record.value }),
     ...(record.error && { error: record.error }),
     ...(record.reason && { reason: record.reason }),
-    ...(record.status !== 'completed' && { memoryCleared: true }),
+    ...(record.status !== 'completed' && { memoryCleared: true, recovery: recoveryFor(record, calls) }),
     ...(record.recording && { recording: record.recording }),
     ...(record.omittedImages && { omittedImages: record.omittedImages }),
     calls,

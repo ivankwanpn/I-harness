@@ -38,9 +38,42 @@ function contextError(service, ctx) {
   return undefined
 }
 
+// Delivery matches a report by message id and body, or by member, turn and
+// receipt summary. Keep each agent's summary readable and progress mail intact.
+function compactWaitMail({ messages, agents, blockedAgents }) {
+  if (!messages.length && !blockedAgents?.length) return { messages, blockedAgents }
+  const index = new Map(agents.map((agent, i) => [agent.id, i]))
+  function receiptRef(id, text) {
+    const i = index.get(id)
+    if (typeof text === 'string' && agents[i]?.lastReceipt?.summary === text)
+      return `agents[${i}].lastReceipt.summary`
+  }
+
+  return {
+    messages: messages.map((message, i) => {
+      if (message.kind !== 'completion') return message
+      const { from, body, completion } = message
+      const bodyRef = receiptRef(from, body)
+      // Older turns and agents with summaryOmitted still have their own body.
+      const summaryRef = typeof body === 'string' && completion?.summary === body
+        ? bodyRef ?? `messages[${i}].body`
+        : receiptRef(from, completion?.summary)
+      return {
+        ...message,
+        ...(bodyRef && { body: undefined, bodyRef }),
+        ...(summaryRef && { completion: { ...completion, summary: undefined, summaryRef } }),
+      }
+    }),
+    blockedAgents: blockedAgents?.map(agent => {
+      const summaryRef = receiptRef(agent.id, agent.lastReceipt?.summary)
+      return summaryRef ? { ...agent, lastReceipt: { ...agent.lastReceipt, summary: undefined, summaryRef } } : agent
+    }),
+  }
+}
+
 /**
  * Root-facing model tool adapters. These tools only accept model arguments for
- * the target, message/role/description/prompt/name and wait timing; the root
+ * the target, message/role/description/prompt/name and wait options; the root
  * actor, expected revision, command shape and operation/message/request ids
  * are supplied by the host service. No production catalog is mounted here.
  */
@@ -264,7 +297,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'wait_agent',
       description:
-        'Wait for pending mail, selected teammates to settle or timeoutMs. A progress message can arrive before completion. Check the matching lastReceipt.turnId, status and failureCode even when messages is empty. Omit targets for compact status with the eight most recent summaries, or name targets for full summaries. This read never consumes mail or wakes a teammate.',
+        'Wait for pending mail, selected teammates to settle or timeoutMs. A progress message can arrive before completion. Check the matching lastReceipt.turnId, status and failureCode even when messages is empty. Read agents[i].lastReceipt.summary; bodyRef and summaryRef point to identical text in this result. Omit targets for the eight most recent summaries, or name targets for full summaries. This read never consumes mail or wakes a teammate.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -274,6 +307,7 @@ export function createTeammatesTools(service, options = {}) {
             description: 'Optional teammate names or ids to wait for. Omit to wait for any pending root mail.',
           },
           timeoutMs: { type: 'integer', minimum: 0, maximum: 300000, description: 'Maximum wait in milliseconds.' },
+          fullDetails: { type: 'boolean', description: 'Include all available receipt summaries and inline repeated text instead of references.' },
         },
         additionalProperties: false,
       },
@@ -281,7 +315,8 @@ export function createTeammatesTools(service, options = {}) {
     execute(args, ctx) {
       return guarded(ctx, async () => {
         if (
-          !exactly(args, [], ['targets', 'timeoutMs']) ||
+          !exactly(args, [], ['targets', 'timeoutMs', 'fullDetails']) ||
+          (Object.hasOwn(args, 'fullDetails') && typeof args.fullDetails !== 'boolean') ||
           (args.targets !== undefined &&
             (!Array.isArray(args.targets) || args.targets.some((item) => typeof item !== 'string' || !isNonEmpty(item)))) ||
           (args.timeoutMs !== undefined &&
@@ -289,23 +324,24 @@ export function createTeammatesTools(service, options = {}) {
         )
           return fail(
             'INVALID_TEAMMATE_ARGUMENT',
-            'wait_agent accepts optional targets (non-empty string array) and timeoutMs (integer 0..300000).',
+            'wait_agent accepts optional targets (non-empty string array), timeoutMs (integer 0..300000) and fullDetails (boolean).',
           )
         const result = await service.waitAgent(
           {
             ...(args.targets !== undefined ? { targets: args.targets } : {}),
             ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           },
-          { ...timing, signal: ctx.signal, compact: true },
+          { ...timing, signal: ctx.signal, compact: !args.fullDetails },
         )
+        const { messages, blockedAgents } = args.fullDetails ? result : compactWaitMail(result)
         return {
           content: JSON.stringify({
             timedOut: result.timedOut,
-            messages: result.messages,
+            messages,
             agents: result.agents,
             revision: result.revision,
             blocked: result.blocked,
-            blockedAgents: result.blockedAgents,
+            blockedAgents,
           }),
         }
       })
