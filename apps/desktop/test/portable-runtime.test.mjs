@@ -339,20 +339,33 @@ it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
     const verify = () => verifyStagedImages(process.execPath, application)
     await expect(verify()).resolves.toEqual(['png', 'jpeg', 'gif', 'webp'])
 
+    // Windows can briefly hold the native DLL after the decoder exits. Retry
+    // only the fixture move, never the decoder or the missing-asset assertion.
+    async function moveFixture(from, to) {
+      const deadline = performance.now() + 2500
+      for (;;) {
+        try {
+          return await rename(from, to)
+        } catch (error) {
+          if (!['EPERM', 'EBUSY'].includes(error.code) || performance.now() >= deadline) throw error
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+      }
+    }
     const modules = path.join(application, 'node_modules')
     for (const entry of ['@ih-neo/image-validation/dist/worker.mjs', 'sharp', '@img/sharp-win32-x64']) {
       const file = path.join(modules, entry)
       const removed = path.join(root, 'withheld')
-      await rename(file, removed)
+      await moveFixture(file, removed)
       await expect(verify()).rejects.toThrow('Missing portable image decoder component')
-      await rename(removed, file)
+      await moveFixture(removed, file)
     }
 
     // Manifests alone cannot prove that the native decoder can load.
     const lib = path.join(modules, '@img/sharp-win32-x64/lib')
     const binding = (await readdir(lib)).find((name) => name.endsWith('.node'))
     expect(binding).toBeTruthy()
-    await rename(path.join(lib, binding), path.join(root, 'withheld.node'))
+    await moveFixture(path.join(lib, binding), path.join(root, 'withheld.node'))
     await expect(verify()).rejects.toThrow('could not validate the bundled image samples')
   },
   60000,
