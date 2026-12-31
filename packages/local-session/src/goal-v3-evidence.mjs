@@ -839,21 +839,24 @@ async function resolveGuide(source, targets, items, instructions, human) {
   if (!found.items?.some(f => f.kind === 'file' && f.path === path)) return
   // Do not allow a model edit to select a different project or waive a root read.
   const project = dir.slice(0, -1).replaceAll('.', '\\.')
-  const directive = new RegExp('(?:^|[\\n。;；])\\s*(?:For\\s+|在|針對|针对)' + project +
-    '(?:\\s+project|\\s*專案|\\s*项目)?[,，:：\\s]+(?:please\\s+|請|请|先)?(?:read|閱讀|阅读|讀取|读取)\\s+AGENTS\\.md(?=$|[\\s.。;；,，])', 'iu')
-  // Bare directives must be tied to the actual project, not just accompanied
-  // by a mention elsewhere (or by an independent, qualified second request).
+  // Require ONE bare request in the original human sources. Never dedupe
+  // instructions: two identical requests may have distinct work scopes.
   const bareGuide = /(?<![\w./\\-])AGENTS\.md(?![\w/-])/giu
-  const scoped = new RegExp('^' + project + '(?:\\s+Neo)?$', 'iu')
-  const requests = [...new Set(human)].filter(text => text.match(bareGuide))
-  // The requirement map folds repeated filenames together. Check every
-  // original human scope before allowing a substitution; ambiguity requires
-  // explicit workspace-relative paths rather than a guessed association.
-  if (!requests.length || requests.some(text => text.match(bareGuide).length !== 1)) return
-  const labels = human.flatMap(text => [...text.matchAll(/(?:^|[\n。;；])\s*(?:專案|项目|Project|Repository)\s*[:：]\s*([^\n。;；]+)/giu)])
-  if (labels.some(match => !scoped.test(match[1].trim()))) return
-  if (!requests.every(text => directive.test(text) || (labels.length === 1 &&
-      /(?:適用的|适用的|applicable)\s*AGENTS\.md/iu.test(text)))) return
+  const requests = human.filter(text => text.match(bareGuide))
+  if (requests.length !== 1 || requests[0].match(bareGuide).length !== 1) return
+  const labels = human.flatMap(text => [...text.matchAll(/(?:^|[\n。;；])\s*(?:專案|项目|Project|Repository)\s*[:：]/giu)])
+  // Only recognize a standalone directive, or a single label followed
+  // immediately by its own applicable-guide instruction. An unrelated label
+  // must never override an explicit scope on that instruction.
+  const clause = '(?:^|[\\n。;；])\\s*'
+  const stop = '(?=\\s*(?:$|[.。;；\\n]))'
+  const read = '(?:please\\s+|請|请|先)?(?:read|閱讀|阅读|讀取|读取)\\s+'
+  const direct = new RegExp(clause + '(?:For\\s+|在|針對|针对)' + project +
+    '(?:\\s+project|\\s*專案|\\s*项目)?[,，:：\\s]+' + read + 'AGENTS\\.md' + stop, 'iu')
+  const labelled = new RegExp(clause + '(?:專案|项目|Project|Repository)\\s*[:：]\\s*' + project +
+    '[ \\t]*\\r?\\n[ \\t]*' + read + '(?:the\\s+applicable|適用的|适用的)\\s*AGENTS\\.md' + stop, 'iu')
+  if (!(labels.length === 0 && direct.test(requests[0])) &&
+      !(labels.length === 1 && labelled.test(requests[0]))) return
   if ([...targets.keys()].some(k => k.endsWith('/' + bare) && k !== path)) return
   if (!items.some(r => !r.ref.memberId && r.name === 'read_file' && !r.result.errorCode &&
       !r.result.outcomeUnknown && r.args?.path === path && r.value?.path === path && version(r.value.version))) return
