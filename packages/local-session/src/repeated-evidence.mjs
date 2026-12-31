@@ -18,7 +18,7 @@ function evidence({ name, effect, argumentsJson, content, errorCode, outcomeUnkn
   if (!args) return
   if (errorCode) {
     if (history.has(name) && unavailable.has(errorCode))
-      return { name, key: digest([name, args.source, errorCode]), errorCode }
+      return { name, key: digest([name, args.source, args.turnEnd, args.revision, args.request, args.callId, args.previous, errorCode]), errorCode }
     return
   }
   const value = decoded(content)
@@ -31,10 +31,11 @@ function evidence({ name, effect, argumentsJson, content, errorCode, outcomeUnkn
       start: value.offset, end: value.offset + value.text.length,
       target: r.sourceSessionId === value.sessionId && r.sourceBirth === value.birth ? r.request : undefined }
   }
-  if (name === 'read_file' && valid(value.path) && valid(value.version) && count(value.offset) &&
-      count(value.bytesRead) && value.bytesRead) {
+  if (name === 'read_file' && valid(value.path) && valid(value.version) && count(value.offset)) {
+    const bytes = typeof value.content === 'string' ? Buffer.byteLength(value.content) : value.bytesRead
+    if (!count(bytes) || !bytes) return
     return { name, key: digest([name, args.sourceId, value.sourceId, value.path, value.version]),
-      start: value.offset, end: value.offset + value.bytesRead }
+      start: value.offset, end: value.offset + bytes }
   }
   if (snapshot.has(name)) return { name, key: digest([name, args]), version: digest(content) }
 }
@@ -82,7 +83,7 @@ export function evidencePreview(state, { request, results }) {
   const detail = items.some(i => i.errorCode) ? 'Repeated unavailable history. Check the reference scope.'
     : nested ? 'These pages revisit a previous lookup. Prefer its original source.'
       : 'Already covered pages or unchanged snapshots. Reuse the previous evidence.'
-  return { next, notice: { kind: 'repeat-tool', level: 'remind', readOnly: true,
+  return { next, notice: { kind: 'repeat-tool', level: 'remind', readOnly: true, evidence: true,
     request, firstRequest, count: streak, tools, batchSize: items.length,
     message: `${tools.join(', ')}: ${detail} Change strategy or report what is known if no new evidence is needed.` } }
 }

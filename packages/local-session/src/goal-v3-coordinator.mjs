@@ -336,6 +336,7 @@ export function createGoalV3Coordinator(options) {
     if (!owns(ledgerCache) || ref.sessionId !== sessionId || ref.id !== armedRef.goalId ||
         ref.revision !== armedRef.revision || !Number.isSafeInteger(request) ||
         (ticket ? ticket.inputId !== inputId : ledgerCache.originInputId !== inputId)) return false
+    if (verification?.park && verification.inputId === inputId && verification.revision === ref.revision) return true
     const park = !!ticket && verification?.key === key && verification.revision === ref.revision &&
       (verification.inputId !== inputId || verification.request !== request)
     verification = { inputId, revision: ref.revision, key, request, park }

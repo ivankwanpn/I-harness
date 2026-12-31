@@ -33,7 +33,7 @@ for (const [name, args, needle] of [
     expect((await run(nested)).content).toContain(needle)
     const foreign = new AbortController().signal
     for (const override of [{ sessionId: 'other' }, { start: 4 }, { inputId: 'other' }, { turnSignal: foreign },
-      { turnSignal: undefined }, { nestedCall: undefined }]) {
+      { turnSignal: undefined }, { turnSignal: undefined, signal: owner.signal }, { nestedCall: undefined }]) {
       expect((await run({ ...nested, ...override })).errorCode).toBeTruthy()
     }
     expect((await run({ ...owner, signal: foreign }, { ...args, nestedCall: true, turnSignal: owner.signal })).errorCode).toBeTruthy()

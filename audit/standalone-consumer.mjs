@@ -5487,6 +5487,7 @@ switch (name) {
     assert.equal(Object.isFrozen(cancelled), true)
     assert.deepEqual(cancelled, {
       status: 'cancelled-before-spawn',
+      environmentMode: 'managed-minimal',
       errorCode: 'COMMAND_CANCELLED',
       cancelled: true,
       timedOut: false,

@@ -371,7 +371,22 @@ it('does not expose arbitrary OS error codes, raw paths or command text on a fai
   const broken = { ...options, spawnImpl: () => { throw Object.assign(Error('sensitive path'), { code: 'PRIVATE_TOKEN' }) } }
   const receipt = await runManagedCommand({ command: 'unexecuted private command' }, broken)
   expect(receipt).toMatchObject({ status: 'spawn-failed', spawnErrorCode: 'UNKNOWN' })
-  const text = JSON.stringify(receipt)
+  const { content: text } = await managedCommandTool(broken).execute({ command: 'unexecuted private command' })
+  expect(JSON.parse(text)).toMatchObject({ status: 'spawn-failed', phase: 'spawn', spawnErrorCode: 'UNKNOWN' })
   expect(text).not.toMatch(/private|sensitive/i)
   expect(text).not.toContain(JSON.stringify(workspace))
+})
+
+it('continues supervising a launched process after an error until its actual close', async () => {
+  const spawnImpl = () => {
+    const child = Object.assign(new EventEmitter(), { pid: 1234 })
+    queueMicrotask(() => {
+      child.emit('error', Object.assign(Error('after launch'), { code: 'EPERM' }))
+      setImmediate(() => { child.emit('exit', 7, null); child.emit('close', 7, null) })
+    })
+    return child
+  }
+  const result = await runManagedCommand({ command: 'fixture' }, { ...options, spawnImpl })
+  expect(result).toMatchObject({ status: 'completed', exitCode: 7 })
+  expect(result.spawnErrorCode).toBeUndefined()
 })

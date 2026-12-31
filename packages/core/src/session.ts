@@ -1674,9 +1674,10 @@ class Session implements TextSession {
         const pick = await fit(initial)
         if (pick && !overEstimate(pick.measurement)) return pick
         const minimum = await narrow(2)
+        if (minimum && !overEstimate(minimum.measurement)) return minimum
+        const unit = reason === 'request-bytes' ? 'bodyBytes' : 'estimatedInputTokens'
         const best = [pick, reclaimed, minimum].filter((c): c is NonNullable<typeof c> => !!c)
-          .sort((a, b) => (a.measurement?.estimatedInputTokens ?? Infinity) -
-            (b.measurement?.estimatedInputTokens ?? Infinity))[0]
+          .sort((a, b) => (a.measurement?.[unit] ?? Infinity) - (b.measurement?.[unit] ?? Infinity))[0]
         return best && { ...best, preparations: probes }
       }
       const prepare = async (): Promise<ChosenStep> => {

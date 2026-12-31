@@ -2817,9 +2817,9 @@ export async function localWorkspace(directory, options = {}) {
         : undefined, authorizeWrite),
     ],
     /** Separate command authority, enabled only by the explicit managedCommands host opt-in. */
-    ...(managedCommandIssue && { managedCommandIssue }),
+    ...(managedCommandIssue ? { managedCommandIssue } : {}),
     workspaceCommandTools: () => Object.freeze(managedCommandsSnapshot ? [...managedCommandsSnapshot] : []),
-    ...(managedCommandsSnapshot?.length && !managedCommandIssue && { directWorkspaceCheck }),
+    ...(managedCommandsSnapshot?.length && !managedCommandIssue ? { directWorkspaceCheck } : {}),
     webSearch: webSearch.settings,
     titles,
     forks,

@@ -170,3 +170,10 @@ it('separates pages, revisions, sources, changed snapshots and effective work', 
   expect(repeated(i => [varying(i, 'read_history', null, { previous: true }, 'HISTORY_REF_UNAVAILABLE')])[0].message)
     .toContain('unavailable history')
 })
+
+it('counts UTF-8 file bytes without a transport bytesRead field; never conflates different history revisions', () => {
+  const file = offset => varying(offset, 'read_file', { path: 'docs/a', version: 'v', offset, content: '檔'.repeat(10) })
+  expect(repeated(i => [file(i)])[0].tools).toEqual(['read_file'])
+  expect(repeated(i => [file(i * 30)])).toEqual([])
+  expect(repeated(i => [varying(i, 'read_history', null, { revision: i }, 'HISTORY_REF_UNAVAILABLE')])).toEqual([])
+})

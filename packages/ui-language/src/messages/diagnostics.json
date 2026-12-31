@@ -270,6 +270,7 @@
   "已拒絕 ·": ["已拒绝 ·", "Denied · "],
   "工具提醒": ["工具提醒", "Tool reminder"],
   "連續": ["连续", "Same tool result returned "],
+  "重複查閱既有證據": ["重复查阅已有证据", "Repeated evidence lookup"],
   "次取得相同工具結果": ["次获得相同的工具结果", " times in a row"],
   "· 首筆請求 #": ["· 首次请求 #", " · First request #"],
   "，本筆 #": ["，本次请求 #", ", current request #"],

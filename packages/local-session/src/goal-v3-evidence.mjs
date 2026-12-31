@@ -827,7 +827,7 @@ async function resolveGuide(source, targets, items, instructions, human) {
   const bare = 'AGENTS.md'
   const need = targets.get(bare)
   if (!need?.read || need.write || need.limit || need.stable || source.proposal || !source.workspace ||
-      instructions.some(t => /(?:\.\/|\.\\|workspace root|root[- ]level|根目錄|根目录|根層|根层)/iu.test(t)) ||
+      instructions.some(t => /(?:\.[\\/]AGENTS\.md|\broot\b|根目錄|根目录|根層|根层)/iu.test(t)) ||
       items.some(r => r.name === 'read_file' && r.value?.path === bare)) return
   const found = items.findLast(r => !r.ref.memberId && r.name === 'find_files' && r.args?.query === bare &&
     !r.result.errorCode && !r.result.outcomeUnknown && r.value?.source === 'workspace')?.value
@@ -838,9 +838,15 @@ async function resolveGuide(source, targets, items, instructions, human) {
   const path = dir + bare
   if (!found.items?.some(f => f.kind === 'file' && f.path === path)) return
   // Do not allow a model edit to select a different project or waive a root read.
-  const project = dir.slice(0, -1).toLowerCase()
-  if (!human.some(text => text.includes(path) ||
-      text.toLowerCase().split(/[^a-z0-9_.-]+/u).includes(project))) return
+  const project = dir.slice(0, -1).replaceAll('.', '\\.')
+  const directive = new RegExp('(?:^|[\\n。;；])\\s*(?:For\\s+|在|針對|针对)' + project +
+    '(?:\\s+project|\\s*專案|\\s*项目)?[,，:：\\s]+(?:please\\s+|請|请|先)?(?:read|閱讀|阅读|讀取|读取)\\s+AGENTS\\.md(?=$|[\\s.。;；,，])', 'iu')
+  // Bare directives must be tied to the actual project, not just accompanied
+  // by a mention elsewhere (or by an independent, qualified second request).
+  const scoped = new RegExp('(?:^|[\\n。;；])\\s*(?:專案|项目|Project|Repository)\\s*[:：]\\s*' + project +
+    '(?:\\s+Neo)?(?=\\s|$|[。;；])', 'iu')
+  if (!human.some(text => directive.test(text) || (scoped.test(text) &&
+    /(?:適用的|适用的|applicable)\s*AGENTS\.md/iu.test(text)))) return
   if ([...targets.keys()].some(k => k.endsWith('/' + bare) && k !== path)) return
   if (!items.some(r => !r.ref.memberId && r.name === 'read_file' && !r.result.errorCode &&
       !r.result.outcomeUnknown && r.args?.path === path && r.value?.path === path && version(r.value.version))) return
@@ -849,6 +855,10 @@ async function resolveGuide(source, targets, items, instructions, human) {
     await lstat(join(source.workspace, bare))
     return
   } catch (error) { if (error.code !== 'ENOENT') return }
+  const projectDir = await lstat(join(source.workspace, dir.slice(0, -1)))
+  if (!projectDir.isDirectory() || projectDir.isSymbolicLink()) return
+  const metadata = await lstat(join(source.workspace, dir, '.git'))
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) return
   const other = targets.get(path)
   if (other && (!other.read || other.write || other.limit || other.stable)) return
   targets.delete(bare)

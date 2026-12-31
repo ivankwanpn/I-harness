@@ -696,7 +696,7 @@ export function timelineRows(records, steering = [], historical = false, pending
           label: '工具提醒',
           seqs: [revision],
           turn,
-          title: '連續 ' + repeat.count + ' 次取得相同工具結果',
+          title: repeat.evidence ? '重複查閱既有證據' : '連續 ' + repeat.count + ' 次取得相同工具結果',
           detail:
             repeat.tools.join('、') +
             ' · 首筆請求 #' +

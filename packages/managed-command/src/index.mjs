@@ -370,7 +370,7 @@ export async function runManagedCommand(args, options) {
     return Object.freeze({
       status, environmentMode, ...(errorCode ? { errorCode } : {}), ...(spawnErrorCode ? { spawnErrorCode } : {}),
       exitCode, signal: exitSignal, timedOut, cancelled, durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
-      cwd: status === 'spawn-failed' ? '' : workspace,
+      cwd: workspace,
       stdout: out.text, stderr: err.text, stdoutTruncated: out.truncated, stderrTruncated: err.truncated, stdoutBytes: out.totalBytes, stderrBytes: err.totalBytes,
       cleanupConfirmed, timeoutMs: request.timeoutMs, authority: 'host-user', sandbox: false,
       ...(outputError ? { outputError: true } : {}),
@@ -428,13 +428,10 @@ export async function runManagedCommand(args, options) {
     }
     if (child.stdout) child.stdout.on('data', (chunk) => { if (!done) stdout.push(chunk) })
     if (child.stderr) child.stderr.on('data', (chunk) => { if (!done) stderr.push(chunk) })
-    child.once('error', (error) => {
-      if (done) return
-      // An error after launch can describe a failed kill, not a failed spawn.
-      if (child.pid || exit || stopReason) {
-        if (!stopReason && !exit) void finish()
-        return
-      }
+    child.on('error', (error) => {
+      // A failed kill or IPC error is not a failed spawn. Keep the listeners,
+      // deadline and cleanup path until close or a bounded termination result.
+      if (done || child.pid || exit || stopReason) return
       void finish({ errorCode: 'COMMAND_SPAWN_FAILED', spawnErrorCode: spawnCode(error), spawnFailed: true })
     })
     child.once('exit', (code, exitSignal) => {
@@ -482,7 +479,13 @@ export function managedCommandTool(options) {
       try {
         const result = await runManagedCommand(args, { ...options, ...(context?.signal ? { signal: context.signal } : {}) })
         const failure = typeof result.errorCode === 'string' ? { errorCode: result.errorCode } : {}
-        return Object.freeze({ content: JSON.stringify(result), ...failure, ...(result.status === 'cleanup-unconfirmed' ? { outcomeUnknown: true } : {}) })
+        // Keep the full host receipt for the caller, never send the launch
+        // directory or output file paths as part of a spawn diagnostic.
+        const visible = result.status === 'spawn-failed'
+          ? { status: result.status, phase: 'spawn', environmentMode, ...failure, spawnErrorCode: result.spawnErrorCode,
+              exitCode: null, signal: null, timedOut: false, cancelled: false }
+          : result
+        return Object.freeze({ content: JSON.stringify(visible), ...failure, ...(result.status === 'cleanup-unconfirmed' ? { outcomeUnknown: true } : {}) })
       } catch (error) {
         const code = typeof error?.code === 'string' && /^COMMAND_[A-Z_]+$/.test(error.code) ? error.code : 'COMMAND_FAILED'
         const message = code === 'COMMAND_FAILED' ? 'The command could not be started safely.' : String(error.message).slice(0, 800)

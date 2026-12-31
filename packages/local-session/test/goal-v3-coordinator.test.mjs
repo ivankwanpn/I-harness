@@ -382,6 +382,8 @@ describe('changes to a live Goal', () => {
     expect(report(1, 'a')).toBe(false)
     expect(report(2, 'b')).toBe(false)
     expect(report(3, 'b')).toBe(true)
+    expect(report(3, 'b')).toBe(true)
+    expect(report(4, 'c')).toBe(true)
     expect(await f.ticket.authorize('model')).toBe(true)
     await f.finishGoalTurn(inputId)
     await f.wake()

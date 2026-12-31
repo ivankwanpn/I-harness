@@ -36,6 +36,8 @@ jobs:
         run: pnpm check:boundaries
       - name: Check TypeScript
         run: pnpm typecheck
+      - name: Exercise the offline long-running PTC scenario
+        run: node --no-experimental-sqlite packages/local-session/test/agent-reliability.mjs
       - name: Check Windows PowerShell cold start with the desktop runner
         run: node audit/check-windows-shell.mjs
       - name: Run desktop, cache and session checks with local fixtures

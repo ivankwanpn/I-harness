@@ -239,8 +239,12 @@ export function openActiveTurnWindow(
           // message. The slim candidate remains available under tight limits.
           const messages = [...base.messages]
           const index = messages.length - trailing - 1
-          const prior = messages[index]!
-          const enriched = Object.freeze({ ...prior, content: JSON.stringify({ ...JSON.parse(prior.content), progress: handoff }) })
+          const prior = messages[index]
+          if (prior?.role !== 'assistant' || prior.toolCalls) return
+          let marker
+          try { marker = JSON.parse(prior.content) } catch { return }
+          if (marker?.projection !== 'active-turn-evidence' || marker.throughRevision !== base.throughRevision) return
+          const enriched = Object.freeze({ ...prior, content: JSON.stringify({ ...marker, progress: handoff }) })
           const extra = messageBytes(enriched) - messageBytes(prior)
           if (extra >= base.savedBytes) return
           messages[index] = enriched

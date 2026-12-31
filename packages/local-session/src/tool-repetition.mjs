@@ -39,6 +39,7 @@ export function readRepeatNotice(value, request) {
     batchSize: n.batchSize,
     tools: [...n.tools],
     readOnly: n.readOnly,
+    ...(n.evidence === true && n.level === 'remind' && n.readOnly && { evidence: true }),
   }
 }
 export function committedRepeatNotice(f) {
