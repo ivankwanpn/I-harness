@@ -213,6 +213,14 @@ function armCommandMatches(command, request) {
   )
 }
 
+// Direct tool writes (without a handoff) also need to invalidate the view.
+// Bind the observer to the actual coordinator, not a reusable session name,
+// without adding a method to the public activation port.
+const toolNotices = new WeakMap()
+export function noticeGoalV3ToolResult(coordinator, result) {
+  toolNotices.get(coordinator)?.(result)
+}
+
 /**
  * Create the live host activation/auto-continuation coordinator for one
  * session birth. Armed-ness always starts false: only a verified human arming
@@ -252,6 +260,17 @@ export function createGoalV3Coordinator(options) {
     } catch {
       /* Notices are best-effort observations; never change durable state. */
     }
+  }
+
+  function toolApplied(result) {
+    const event = result?.event
+    if (closed || result?.status !== 'applied' || event?.sessionId !== sessionId) return
+    const action = event.command.type
+    // Immediate activation already notified the host for this exact revision.
+    // A failed or deferred activation still leaves a committed goal to show.
+    if (['create', 'resume', 'replace'].includes(action) && armedRef &&
+        armedRef.goalId === result.goal?.ref.id && armedRef.revision === result.revision) return
+    emit({ type: 'goal-v3/tool-applied', sessionId, action, seq: event.seq })
   }
 
   function fence() {
@@ -1316,6 +1335,10 @@ export function createGoalV3Coordinator(options) {
           lastError = { code: GOAL_V3_COORDINATOR_CODES.coordinatorError,
             reason: errorText(error, 'Goal activation could not be transferred.') }
         }
+        // A tool always has an inputId, including in a human turn. Panel
+        // commands notify separately. Neither a disarmed clear nor a live
+        // edit needs to cause a dispatch state transition on the next wake.
+        if (request.inputId) toolApplied(result)
         queueMicrotask(() => { if (!closed) void wake() })
         return result
       } finally {
@@ -1636,7 +1659,7 @@ export function createGoalV3Coordinator(options) {
     emit({ type: 'goal-v3/closed', sessionId })
   }
 
-  return Object.freeze({
+  const coordinator = Object.freeze({
     sessionId,
     birth,
     activation,
@@ -1656,4 +1679,6 @@ export function createGoalV3Coordinator(options) {
     /** Read-only convenience for hosts; never mints activation. */
     isGoalV3RoundInput,
   })
+  toolNotices.set(coordinator, toolApplied)
+  return coordinator
 }

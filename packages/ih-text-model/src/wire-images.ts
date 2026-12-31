@@ -55,7 +55,13 @@ export function imageProjection(vision: boolean, load?: LoadImage) {
         for (const [index, ref] of refs.entries()) {
           if (sent.has(ref.sha256)) continue
           const size = 3 * Math.ceil(ref.bytes / 3)
-          if (count < 1 || size > bytes) continue
+          if (count < 1 || size > bytes) {
+            // The admission and its later steers are all current. Only
+            // historical images may fall back to a text-only reference.
+            if (current.has(msg))
+              throw Object.assign(new Error('Current images exceed the request budget.'), { code: 'IMAGE_INPUT_UNSUPPORTED' })
+            continue
+          }
           sent.add(ref.sha256)
           count--
           bytes -= size

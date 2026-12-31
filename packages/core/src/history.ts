@@ -259,9 +259,19 @@ export function copyFact(value: unknown): TurnFact {
         return bad()
       const { start, steerId } = value
       if (type === 'steer/cancelled') return owned(value, { type, inputId, start, steerId })
-      if (!('text' in value) || typeof value.text !== 'string' || !value.text.trim()) return bad()
+      const images = 'images' in value ? inputImages(value.images) : undefined
+      if (!('text' in value) || typeof value.text !== 'string' || (!value.text.trim() && !images)) return bad()
       const origin = savedOrigin('origin' in value ? value.origin : undefined, 'origin' in value)
-      return owned(value, { type, inputId, start, steerId, text: value.text, ...(origin && { origin }) })
+      if (images && origin?.kind !== 'human') return bad()
+      return owned(value, {
+        type,
+        inputId,
+        start,
+        steerId,
+        text: value.text,
+        ...(images && { images }),
+        ...(origin && { origin }),
+      })
     }
     case 'steer/applied': {
       if (
@@ -450,6 +460,7 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
       a.start === b.start &&
       a.steerId === b.steerId &&
       a.text === b.text &&
+      sameImages(a.images, b.images) &&
       sameTurnOrigin(a.origin, b.origin)
     )
   }
@@ -486,6 +497,15 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
     keys.every((key) => key === 'providerContinuation'
       ? samePlainData(left[key], right[key])
       : left[key] === right[key])
+}
+
+// The target turn owns both the initial images and any later steering images.
+function userMessage(source: InputState | SteeringState): Message {
+  return Object.freeze({
+    role: 'user' as const,
+    content: 'references' in source ? referencedMessage(source.text, source.references) : source.text,
+    ...(source.images && { images: source.images, imageInputId: source.inputId }),
+  })
 }
 
 export function toolMessage(fact: Extract<TurnFact, { type: 'tool/result' }>, content = fact.content) {
@@ -850,13 +870,7 @@ export class TextHistory {
           policy: input.approval ?? 'scoped',
         })
         this.effectRevision = revision
-        this.activeMessages = [
-          Object.freeze({
-            role: 'user',
-            content: referencedMessage(input.text, input.references),
-            ...(input.images && { images: input.images, imageInputId: input.inputId }),
-          }),
-        ]
+        this.activeMessages = [userMessage(input)]
         if (this.trackActiveRevisions) this.activeRevisions = [input.admitted]
         break
       default:
@@ -899,6 +913,7 @@ export class TextHistory {
               inputId: fact.inputId,
               start: fact.start,
               text: fact.text,
+              ...(fact.images && { images: fact.images }),
               admitted: revision,
               status: 'pending',
               ...(fact.origin && { origin: fact.origin }),
@@ -934,7 +949,7 @@ export class TextHistory {
           }
           for (const id of ids) {
             const steer = this.steering.get(id)!
-            this.activeMessages.push(Object.freeze({ role: 'user', content: steer.text }))
+            this.activeMessages.push(userMessage(steer))
             this.activeRevisions?.push(steer.admitted)
             this.steering.set(id, Object.freeze({ ...steer, status: 'applied', resolved: revision }))
           }

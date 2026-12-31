@@ -6,14 +6,14 @@
 
 選擇「引導」時，主機會在模型請求送出前再看一次新訊息。模型仍在準備工具參數且未顯示回答時，可以中止該次取樣，在同一回合帶上已保存的工具結果及新指示繼續。已收到的完整工具呼叫若被新指示取代，仍保留配對的未派送收據。已開始的工作依原操作回報結果，避免重做。
 
-已顯示回答文字時先保留這段回答，再處理補充要求。按停止會中止整個回合，未套用的文字可取回，不會自動重送。選擇「排入下一回合」維持原本順序。參見[引導與串流測試](../packages/local-session/test/steering-stream.test.mjs)。
+已顯示回答文字時先保留這段回答，再處理補充要求。按停止會中止整個回合，未套用的文字或圖文可取回，不會自動重送。選擇「排入下一回合」維持原本順序。參見[引導與串流測試](../packages/local-session/test/steering-stream.test.mjs)。
 
 ## 入口
 
 新版九個設定頁的操作、工作區範圍和連線管理限制詳見[工作台設定](workbench-settings.md)。
 
 - 右側分頁沿用官方 OpenCode 的檔案及工具區。長期偏好、API 供應商、Coding Plan 訂閱、外掛與 MCP 設定放在齒輪內。語言服務的即時狀態從會話標頭查看。設定頁參考舊 IH 的可搜尋分類、圓角和設定列，工具選單沿用其分組雙欄。
-- 工作中只顯示一顆主要輸入按鈕。輸入框空白時顯示停止，輸入內容後顯示送出。進行中按送出的行為可在設定選擇排隊或引導。閒置時照常送出，無法引導時保留原文。一般工作區的 `/btw` 另開側邊對話，分開記錄各自的模型用量。[ZCode 輸入狀態](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/v4/ConversationComposer.tsx#L1479-L1488) · [OpenCode 送出控制](https://github.com/anomalyco/opencode/blob/3fed2773f14e5985c36dbfaacff08177ecf29a69/packages/app/src/composer/editor/editor.tsx#L1586-L1637) · [DSH 忙碌時輸入偏好](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-conversation/src/submission-settings.ts)
+- 工作中只顯示一顆主要輸入按鈕。輸入框空白時顯示停止，輸入內容後顯示送出。進行中按送出的行為可在設定選擇排隊或引導。閒置時照常送出。引導可包含一張或多張圖片，也可只送圖片；無法引導時保留草稿。詳見[圖文投遞規則](live-input.md)。一般工作區的 `/btw` 另開側邊對話，分開記錄各自的模型用量。[ZCode 輸入狀態](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/v4/ConversationComposer.tsx#L1479-L1488) · [OpenCode 送出控制](https://github.com/anomalyco/opencode/blob/3fed2773f14e5985c36dbfaacff08177ecf29a69/packages/app/src/composer/editor/editor.tsx#L1586-L1637) · [DSH 忙碌時輸入偏好](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-conversation/src/submission-settings.ts)
 - 模型清單載入後，若這個會話記住的模型已不在目錄，只清除該筆本機選擇與畫面狀態，不自動換成其他模型；狀態列顯示「選擇模型後即可送出訊息」。仍然有效的選擇不會被改動。輸入框只會把純文字原文、投遞方式及可安全重送的白名單待確認欄位按工作區／會話暫存，重新啟動只還原同一會話；確認、拒絕、放棄或開啟其他工作區／會話即清除，附件與憑證不寫入。
 - 模型左邊的圓環顯示最近前景步驟的輸入量。可核對的供應商計數優先於完整估計，無法核對容量時不顯示百分比。懸停或鍵盤聚焦顯示浮層，移開、失焦或 Escape 收合。點按才開啟或選回右側上下文分頁。獨立子工作和快取命中率不進這個百分比。[OpenCode 上下文指示](https://github.com/anomalyco/opencode/blob/3fed2773f14e5985c36dbfaacff08177ecf29a69/packages/gui-plugins/src/context/indicator.tsx)
 - 思考過程只使用供應商明確提供的可顯示文字，與模型續接資料、簽章、隱藏區塊和回答分開。可單獨展開，重讀不派送模型。歷史會話沒有這項紀錄時，畫面不補造思考。待辦以目前工作及完成數為主，清單可展開。[DSH 推理列](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-chat/src/client/chat/ReasoningRow.tsx) · [ZCode 待辦](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/TodoPanel.tsx)

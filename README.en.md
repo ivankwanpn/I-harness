@@ -4,7 +4,7 @@
 
 > **Windows x64 · v0.2.1** · [Release notes and downloads](docs/releases/v0.2.1.md#english). The Windows binaries are unsigned. Verify the SHA-256 checksums before installing.
 
-> [v0.2.2-neo-rc.12 development notes](docs/releases/v0.2.2-neo-rc.12.md#english) — Team delivery after context reduction and clearer Goal receipt diagnostics.
+> [v0.2.2-neo-rc.13 draft release notes](docs/releases/v0.2.2-neo-rc.13.md#english) — If your model accepts images, the composer shows whether they’ll steer the current turn or be queued for the next. The Goal panel updates when the model clears or edits a goal.
 
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 

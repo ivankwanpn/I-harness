@@ -1583,6 +1583,9 @@ export async function localWorkspace(directory, options = {}) {
         assertWorkspace,
         disabled: cacheDisabled,
       })
+      // Key by the actual immutable binding admitted to this session, not a
+      // mutable catalog choice. Restored models must establish capability anew.
+      const imageRoutes = new WeakMap()
       const adapter = (selected) => {
         if (typeof selected?.dispose === 'function') selectedModels.add(selected)
         const inputDetails = turnInputDetails(onPresentation, selected.binding)
@@ -2075,7 +2078,12 @@ export async function localWorkspace(directory, options = {}) {
             ),
           openActiveTurnWindow: owner => openActiveTurnWindow(owner,
             input => activeProgress(input, ptcMemory?.status(owner))),
-          restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
+          restoreModel: async (binding, signal) => {
+            const restored = await restoreInputModel(load, binding, signal)
+            const model = adapter(restored)
+            imageRoutes.set(binding, restored.imageInput === true)
+            return model
+          },
           maxRequestBytes,
           maxParallelToolCalls,
           ...(resolvedModelExtension && { modelExtension: resolvedModelExtension }),
@@ -2277,7 +2285,8 @@ export async function localWorkspace(directory, options = {}) {
           adoptedExternal = true
         }
         try {
-          return await session.submit(id, text, {
+          const fresh = !session.input(id)
+          const admitted = await session.submit(id, text, {
             allowLiveTools,
             approval,
             ...(refs?.length && { images: refs }),
@@ -2292,6 +2301,9 @@ export async function localWorkspace(directory, options = {}) {
               },
             }),
           })
+          if (fresh && admitted.binding && !imageRoutes.has(admitted.binding))
+            imageRoutes.set(admitted.binding, !video && selected.imageInput === true)
+          return admitted
         } catch (error) {
           if (externalSelected) {
             selectedModels.delete(externalSelected)
@@ -2329,6 +2341,10 @@ export async function localWorkspace(directory, options = {}) {
       return {
         session,
         submit,
+        imageInputFor(inputId) {
+          if (isVideoInput(inputId) || log.header().schema !== 4) return false
+          return imageRoutes.get(session.input(inputId)?.binding)
+        },
         retiredTeamReports: history =>
           retiredTeamReports(history, sessionId, teamNoticeId).resolve(teamPresentations),
         // The caller selects a route for this question only. Apply the same

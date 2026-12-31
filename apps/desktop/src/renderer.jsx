@@ -38,6 +38,7 @@ import {
   resolveDelivery,
   slashDelivery,
   messageDraft,
+  canRestoreSteer,
   refusedBeforeAdmission,
   admissionMatches,
   attemptGenerationChanged,
@@ -1082,7 +1083,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     models?.choices.find((choice) => sameModel(choice, selectedModel))?.reasoningEfforts ?? []
   const imageCapable = models?.choices.find((choice) => sameModel(choice, selectedModel))?.imageInput === true
   const videoRoute = models?.choices.find((c) => sameModel(c, selectedModel) && c.videoInput)
-  const imageProblem =
+  const queueImageProblem =
     (recording && !models && modelLoading && '正在讀取模型設定…') ||
     (recording && !models && modelError) ||
     (recording &&
@@ -1216,7 +1217,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       setMissingAttachments(false)
       setDraft({ text: '' })
       forgetRecovery()
-      if (kind === 'submit') setAttachments([])
+      if (kind === 'submit' || kind === 'steer') setAttachments([])
       if (kind === 'aside') openSideChat(sideTab(view.birth, payload.asideId))
       setIssue('')
       if (kind === 'submit') {
@@ -1275,7 +1276,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     }
     rememberRecovery(draftRef.current, current)
     const prepare =
-      current.kind === 'submit'
+      current.kind === 'submit' || current.kind === 'steer'
         ? () => (attachments.length ? Promise.all(attachments.map((i) => imagePayload(i.blob, i.ref))) : undefined)
         : undefined
     return deliverAttempt(current, prepare, false)
@@ -1290,7 +1291,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       modeBusy ||
       sendingLock.current ||
       imageBusy ||
-      imageProblem ||
+      queueImageProblem ||
       attemptRef.current ||
       references.busy() ||
       (!original.text.trim() && !attachments.length && !original.references?.length)
@@ -1338,24 +1339,22 @@ function Workbench({ location, tree, videoFor, images, side }) {
   }
   const sendControl = async (kind) => {
     const original = draftRef.current
-    if (
-      !view?.live ||
-      attachments.length ||
-      original.references?.length ||
-      imageBusy ||
-      view.unconfirmed ||
-      offline ||
-      attemptRef.current ||
-      sendingLock.current ||
-      !original.text.trim()
-    )
+    const refs = kind === 'steer' ? attachments.map(i => i.ref) : []
+    if (!view?.live || recording || (kind !== 'steer' && attachments.length) ||
+        original.references?.length || references.busy() || imageBusy || imageActivity.busy() ||
+        view.unconfirmed || offline || stopping || attemptRef.current || sendingLock.current ||
+        (!original.text.trim() && !refs.length)) return
+    if (refs.length && (!view.birth || !steerImages)) {
+      setDraftIssue(ui('目前回合不支援圖片，請保留附件或選擇排隊。'))
       return
+    }
     return submitDraft(kind, original, {
       text: original.text,
       ifStartedAt: view.live.start,
       [kind === 'steer' ? 'steerId' : 'asideId']: crypto.randomUUID(),
       ...(view.birth && { attemptBirth: view.birth }),
-    })
+      ...(refs.length && { images: refs }),
+    }, refs.length ? () => Promise.all(attachments.map(i => imagePayload(i.blob, i.ref))) : undefined)
   }
   const stop = async (inputId) => {
     const here = scope.current
@@ -1770,7 +1769,15 @@ function Workbench({ location, tree, videoFor, images, side }) {
   }, [view?.sessionId, page, panel])
   const sessions = catalog.some((item) => item.id === id) || !id ? catalog : [{ id }, ...catalog]
   const hasMedia = Boolean(attachments.length || recording)
-  const routing = resolveDelivery(draft, Boolean(active), followUp, hasMedia)
+  const deliveryFor = value => resolveDelivery(value, Boolean(active), followUp, Boolean(recording), attachments.length)
+  const routing = deliveryFor(draft)
+  // A steering attempt belongs to the running model. A queued input belongs
+  // to the selected model. Neither choice grants the other image access.
+  const steerImages = active?.imageInput ?? models?.choices.some(c => sameModel(c, active?.selection) && c.imageInput === true)
+  const imageIssue = kind => kind === 'steer' && attachments.length && !recording
+    ? !steerImages || !view?.birth ? '目前回合不支援圖片，請保留附件或選擇排隊。' : ''
+    : queueImageProblem
+  const imageProblem = imageIssue(routing.kind)
   if (allowSideSession && routing.kind === 'aside') routing.needsTurn = false
   const delivery = routing.hint
   const pendingAttempt = Boolean(attempt)
@@ -1790,18 +1797,20 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setIssue('')
     editor.current?.focus()
   }
-  const canUseComposer = Boolean(
+  // A restore owns the image lock while loading, but still needs every other
+  // composer guard when the images return.
+  const composerReady = Boolean(
     view &&
       !pendingAttempt &&
       !offline &&
       !sending &&
       !modeBusy &&
       !applyingPolicy &&
-      !imageBusy &&
       !references.pending,
   )
+  const canUseComposer = composerReady && !imageBusy
   const canOpenGoal = canUseComposer && !compacting
-  const canSend = canUseComposer && !imageProblem && available
+  const canSend = canUseComposer && !imageProblem && (available || (routing.kind === 'steer' && attachments.length > 0))
   const routeDraft = async () => {
     if (sendingLock.current || attemptRef.current || references.busy()) return
     const objective = draftRef.current.delivery ? null : goalCommand(draftRef.current.text)
@@ -1813,7 +1822,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       return
     }
     if (!canSend) return
-    const route = resolveDelivery(draftRef.current, Boolean(active), followUp, hasMedia)
+    const route = deliveryFor(draftRef.current)
     if (route.kind === 'aside' && embedded) return setIssue('請從主對話新增側邊對話。')
     if (route.kind === 'aside' && allowSideSession) {
       if (recording) return setIssue('請先移除影片再開啟側邊對話。')
@@ -1841,7 +1850,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
       if (!route.text.trim() && !attachments.length && !draftRef.current.references?.length) return
     }
     if (route.control) {
-      if (attachments.length || recording || imageBusy || stopping || draftRef.current.references?.length) {
+      if ((route.kind !== 'steer' && attachments.length) || recording || imageBusy || stopping || draftRef.current.references?.length) {
         setDraftIssue('這次無法引導或旁問。含附件的訊息可先排入下一回合。')
         return
       }
@@ -1857,9 +1866,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
     void send()
   }, [canSend, draft, view, sideOwner])
   const goalText = draft.delivery ? null : goalCommand(draft.text)
-  const alternateSend = routing.alternate && !stopping && !compacting && canSend
+  const alternateSend = routing.alternate && !stopping && !compacting && canUseComposer
     ? () => {
-        if (draftRef.current !== draft || references.busy()) return
+        if (draftRef.current !== draft || references.busy() || imageActivity.busy()) return
+        const problem = imageIssue(routing.alternate)
+        if (problem) return setDraftIssue(ui(problem))
         return routing.alternate === 'steer' ? sendControl('steer') : send()
       }
     : undefined
@@ -1870,6 +1881,35 @@ function Workbench({ location, tree, videoFor, images, side }) {
     (draft.references?.length && !(embedded && draft.references.length === 1 &&
       draft.references[0].target?.birth === sideOwner.parentBirth)))
   const primaryStops = Boolean(active && !hasReadyDraft)
+  const steerTarget = {
+    birth: view?.birth, draft, hasMedia, missingAttachments,
+    ready: composerReady && !compacting && view?.sessionId === id,
+  }
+  const latestSteerTarget = useRef()
+  useLayoutEffect(() => { latestSteerTarget.current = steerTarget })
+  const canTakeSteer = !imageBusy && canRestoreSteer(steerTarget)
+  const restoreSteer = (item) => {
+    const owner = scope.current, started = { ...steerTarget, draft: draftRef.current }
+    const canApply = () => owner?.id === id && scope.current === owner &&
+      !attemptRef.current && !sendingLock.current && !references.busy() &&
+      canRestoreSteer({ ...latestSteerTarget.current, draft: draftRef.current }, started)
+    if (!canTakeSteer || imageActivity.busy() || !canApply()) return
+    if (!item.images?.length) {
+      changeDraft(messageDraft(item.text))
+      editor.current?.focus()
+      return
+    }
+    return updateImages(async () => {
+      const data = await bridge.request('inputImages', {
+        sessionId: id, attemptBirth: view.birth, steerId: item.steerId, images: item.images,
+      })
+      if (!canApply()) return
+      const restored = forkImageItems(item.images, data)
+      if (changeDraft(messageDraft(item.text)) === false) return
+      setAttachments(restored)
+      editor.current?.focus()
+    })
+  }
   const emptyChat = withoutWorkspace || (view && !view.headRevision && !view.live && !view.branch)
   const preview = active?.text ? { stepStartSeq: active.step, text: active.text, offset: 0 } : undefined
   // A terminal provider refusal with zero retries is already in the
@@ -2498,6 +2538,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                   <div className="neo-queued" key={s.steerId}>
                     <span>
                       {s.status === 'pending' ? '等待引導' : '引導未納入'} · {s.text}
+                      {s.images?.length ? ' · ' + uiText('圖片：{count}', { count: s.images.length }) : null}
                     </span>
                     {s.status === 'pending' && active?.start === s.start ? (
                       <button
@@ -2514,13 +2555,10 @@ function Workbench({ location, tree, videoFor, images, side }) {
                         <button
                           type="button"
                           className="neo-action"
-                          disabled={Boolean(draft.text) || sending || offline}
-                          onClick={() => {
-                            changeDraft({ ...draftRef.current, ...messageDraft(s.text) })
-                            editor.current?.focus()
-                          }}
+                          disabled={!canTakeSteer}
+                          onClick={() => restoreSteer(s)}
                         >
-                          取回原文
+                          {s.images?.length ? '取回圖文' : '取回原文'}
                         </button>
                       )
                     )}
@@ -2605,28 +2643,29 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     )}
                   </section>
                 )}
-                {delivery && view && !pendingAttempt && (
+                {view && !pendingAttempt && !goalRequested && (delivery || (active && hasReadyDraft && !recording)) && (
                   <div className="neo-delivery-hint">
                     <span role="status">
                       {routing.needsTurn
                         ? (delivery === 'aside' ? '旁問' : delivery === 'steer' ? '引導' : '排隊') +
                           '需要進行中的回合。原文已保留。'
-                        : delivery === 'aside'
+                        : routing.kind === 'aside'
                           ? '旁問 · 使用獨立模型請求'
-                          : delivery === 'steer'
+                          : routing.kind === 'steer'
                             ? '這筆引導目前回合'
                             : active
                               ? '這筆排入下一回合'
                               : '這筆送出為一般訊息'}
+                      {attachments.length ? ' · ' + uiText('圖片：{count}', { count: attachments.length }) : null}
                     </span>
-                    <button
+                    {delivery && <button
                       type="button"
                       aria-label="取消這次投遞方式"
                       disabled={sending || offline || !view}
                       onClick={clearDelivery}
                     >
                       ×
-                    </button>
+                    </button>}
                   </div>
                 )}
                 {view && (

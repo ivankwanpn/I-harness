@@ -26,7 +26,7 @@ export function FollowUpSetting() {
   return (
     <label className="neo-setting-row">
       <span>
-        回合進行中按送出<small>引導會在當前回合的下一步生效。閒置時一律開始一般對話。</small>
+        回合進行中按送出<small>引導在當前回合的下一步生效。圖片需目前模型支援；含引用的訊息會排隊。閒置時開始一般對話。</small>
       </span>
       <select
         aria-label="回合進行中按送出"

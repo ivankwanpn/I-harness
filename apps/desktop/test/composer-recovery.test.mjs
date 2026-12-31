@@ -275,3 +275,14 @@ it('uses the existing workspace preference namespace for the scoped key', () => 
   expect(composerRecoveryKey('', session)).toBeNull()
   expect(composerRecoveryKey(scope, '')).toBeNull()
 })
+
+it('never persists the image-bearing steering payload, even if a receipt is still pending', () => {
+  const storage = memoryStorage()
+  const draft = { text: 'review', delivery: 'steer' }
+  const attempt = { kind: 'steer', id: 'private-id', payload: {
+    steerId: 'private-id', text: draft.text, images: [{ name: 'private.png' }], imageData: ['private pixels'],
+  } }
+  writeComposerRecovery(storage, scope, session, { draft, attempt, omitted: true })
+  expect(storage.getItem(key)).not.toContain('private')
+  expect(takeComposerRecovery(storage, scope, session)).toMatchObject({ draft, attempt: null, omitted: true })
+})

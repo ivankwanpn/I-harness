@@ -63,6 +63,7 @@ export function steeringAfter(previous, { revision, fact: f }) {
       {
         steerId: f.steerId,
         inputId: f.inputId,
+        ...(f.images && { images: f.images }),
         ...(f.origin && { origin: f.origin }),
         start: f.start,
         text: f.text,

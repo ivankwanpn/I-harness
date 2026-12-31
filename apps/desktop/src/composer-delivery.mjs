@@ -45,6 +45,13 @@ const refused = {
     'STEER_TARGET_CLOSED',
     'JOURNAL_STEERING_UNAVAILABLE',
     'INVALID_STEER',
+    'INVALID_IMAGE_REFERENCE',
+    'IMAGE_ATTACHMENT_CHANGED',
+    'IMAGE_INPUT_UNSUPPORTED',
+    'IMAGE_BATCH_TOO_LARGE',
+    'IMAGE_DATA_REQUIRED',
+    'IMAGE_VALIDATION_UNAVAILABLE',
+    'JOURNAL_IMAGE_SUPPORT_REQUIRED',
   ]),
 }
 
@@ -66,15 +73,22 @@ export function messageDraft(text, references) {
   return { text, ...(references && { references }), ...(/^\s*\//u.test(text) && { delivery: 'queue' }) }
 }
 
-export function resolveDelivery(draft, active, preference, hasMedia = false) {
+// Even an image-only steer replaces the text. Whitespace counts as an edit,
+// and typing then clearing while images load still invalidates the request.
+export function canRestoreSteer(target, started = target) {
+  const { birth, draft, ready, hasMedia, missingAttachments } = target
+  return Boolean(ready && birth && birth === started.birth && draft === started.draft &&
+    draft.text === '' && !draft.delivery && !draft.references?.length && !hasMedia && !missingAttachments)
+}
+
+export function resolveDelivery(draft, active, preference, hasVideo = false, imageCount = 0) {
   const known = draftDelivery(draft)
   const command = !known && /^\/(btw|steer|queue)(?:\s+([\s\S]*))?$/u.exec(draft.text)
   const explicit = command ? slashDelivery(command[1]) : known
-  // Only a plain follow-up can steer. Use one decision for the button, Enter and
-  // its one-shot alternative. Explicit slash commands keep their own semantics.
-  const plain = active && !hasMedia && !draft.references?.length
-  const kind = explicit ?? (plain ? preference : 'queue')
-  const alternate = plain && !explicit && draft.text.trim() && !/^\s*\//u.test(draft.text)
+  // An image is part of the same user message, not a request to queue.
+  const steerable = active && !hasVideo && !draft.references?.length
+  const kind = explicit ?? (steerable ? preference : 'queue')
+  const alternate = steerable && !explicit && (draft.text.trim() || imageCount > 0) && !/^\s*\//u.test(draft.text)
     ? kind === 'queue' ? 'steer' : 'queue'
     : undefined
   const control = kind !== 'queue'
@@ -123,6 +137,7 @@ export function admissionMatches(attempt, receipt) {
     if (!sameReferences(receipt.references, payload.references)) return false
     return !payload.selection || sameSelection(payload.selection, receipt.selection ?? receipt.binding)
   }
+  if (attempt.kind === 'steer' && !sameImages(receipt.images, payload.images)) return false
   if (!receipt.inputId || !Number.isSafeInteger(receipt.start)) return false
   return payload.ifStartedAt === undefined || receipt.start === payload.ifStartedAt
 }

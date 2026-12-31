@@ -206,8 +206,31 @@ it.each(['first', 'after-tool'])('rechecks a human steer before sending a prepar
   expect(replayTextHistory(log)).toEqual(session.snapshot())
 })
 
-it('discards a late successful provider result before checking the stale batch or charging the next step', async () => {
+const images = [{ sha256: 'a'.repeat(64), mediaType: 'image/png', bytes: 69, width: 1, height: 1 }]
+
+it('never converts an image-bearing host input into a text-only steering notice', async () => {
+  const reading = Promise.withResolvers(), release = Promise.withResolvers()
+  const read = tool('read', { async execute() {
+    reading.resolve()
+    await release.promise
+    return { content: 'done' }
+  } })
+  const { session, facts } = await open([], {
+    tools: [read],
+    inlineHostInputs: (_, notices) => new Set(notices.map(n => n.inputId)),
+  }, batch('read'))
+  await session.submit('run', 'read', { origin: human })
+  await reading.promise
+  try {
+    await session.submit('notice', 'report', { origin: host, images })
+  } finally { release.resolve() }
+  expect(await session.settled('notice')).toMatchObject({ status: 'completed', images })
+  expect(facts('steer/admitted')).toEqual([])
+})
+
+it.each(['text', 'image'])('discards a stale provider batch overtaken by a %s steer before charging it', async kind => {
   const begun = Promise.withResolvers(), drain = Promise.withResolvers()
+  const content = kind === 'text' ? 'review only' : ''
   const writer = tool('write', { effect: 'write' })
   const calls = []
   const { session, facts } = await open([], { maxToolCalls: 1, tools: [writer], yieldToSteering: { waits: [], sampling: true } },
@@ -225,14 +248,17 @@ it('discards a late successful provider result before checking the stale batch o
   await session.submit('run', 'write', { origin: human })
   await begun.promise
   try {
-    await session.steer('detail', 'review only', { origin: human })
+    await session.steer('detail', content, { origin: human, ...(kind === 'image' && { images }) })
     expect(calls[0].signal.aborted).toBe(true)
     expect(calls[0].turnSignal.aborted).toBe(false)
   } finally { drain.resolve() }
   expect(await session.settled('run')).toMatchObject({ status: 'completed', answer: 'used new input' })
   expect(calls).toHaveLength(2)
   expect(calls[1].continuation).toBeUndefined()
-  expect(calls[1].messages.map(m => m.content)).toEqual(['write', 'review only'])
+  expect(calls[1].messages).toEqual([
+    { role: 'user', content: 'write' },
+    { role: 'user', content, ...(kind === 'image' && { images, imageInputId: 'run' }) },
+  ])
   expect(facts('tool/request')).toEqual([])
   expect(writer.execute).not.toHaveBeenCalled()
 })

@@ -11,7 +11,7 @@ Neo 的輸入佇列、回合推進及本次引導程式在獨立專案內撰寫�
 | OpenCode | 在會話輸入指定 `delivery: "steer"` 或 `"queue"`。工作中的步驟和閒置時選取輸入的邊界不同。 |
 | DSH | `agent.steer(message)` 直接作用於該 agent。其客戶端說明包含引導視窗關閉時轉成下一筆佇列輸入的策略。 |
 
-GitHub 原始碼已按 2026-12-03 香港時間 10:11 查詢的預設分支 HEAD 取回並核對。Neo 的一般插話只需指定會話與文字。客戶端產生引導訊息本身的 ID 用來核對重送，使用者無須提供目標回合 ID。[Codex](https://github.com/openai/codex/blob/c32c14c4a745f1cfe5ff4b654ceb051f71eab5ec/codex-rs/app-server-protocol/src/protocol/v2/turn.rs#L359) · [Pi](https://github.com/earendil-works/pi/blob/9a2a1dec10098e4fa6aa4e542c58a7a1e91feefa/packages/coding-agent/src/modes/rpc/rpc-client.ts#L210) · [OpenCode](https://github.com/anomalyco/opencode/blob/3bc182ce5491f0b7210999c1a59b2c0ffea2e4a4/packages/core/src/session/inbox.ts#L67) · [DSH](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-conversation/src/client/input/submission-policy.ts#L20) · [參考專案版本](upstream-2026-12-02.md)
+GitHub 原始碼已按 2026-12-03 香港時間 10:11 查詢的預設分支 HEAD 取回並核對。Neo 的引導可包含文字、圖片或兩者。客戶端用引導 ID 核對重送，使用者無須手填目標回合 ID。[Codex](https://github.com/openai/codex/blob/c32c14c4a745f1cfe5ff4b654ceb051f71eab5ec/codex-rs/app-server-protocol/src/protocol/v2/turn.rs#L359) · [Pi](https://github.com/earendil-works/pi/blob/9a2a1dec10098e4fa6aa4e542c58a7a1e91feefa/packages/coding-agent/src/modes/rpc/rpc-client.ts#L210) · [OpenCode](https://github.com/anomalyco/opencode/blob/3bc182ce5491f0b7210999c1a59b2c0ffea2e4a4/packages/core/src/session/inbox.ts#L67) · [DSH](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-conversation/src/client/input/submission-policy.ts#L20) · [參考專案版本](upstream-2026-12-02.md)
 
 ## 接收與投遞
 
@@ -19,10 +19,12 @@ GitHub 原始碼已按 2026-12-03 香港時間 10:11 查詢的預設分支 HEAD 
 - 在一般工作區送出 [`/goal`、`/目標` 或 `/目标`](../apps/desktop/src/SlashMenu.jsx)加上空格和正文即可啟動。指令選單、「＋」和「工具」可把前綴填入主輸入框。只送指令會顯示狀態或用法。目標僅接受文字，有附件或引用時會提示並保留草稿。一般句子裡的 `/goal` 和明確指定投遞方式後的內容按原文傳送。Git 提案也使用[同一個輸入框與目標列](../apps/desktop/test/goal-command.test.jsx)。不支援目標時會保留原文並提示。
 - 重開 Neo 能查回原訊息與工具收據。新問題可以直接送出，原本休眠的文字、圖片和未讀通知仍保留。選擇「繼續處理排隊訊息」才會恢復這些輸入，沿用原有順序、模型及當前仍有效的權限。
 - **引導本回合**只送往使用者按下送出時的回合。原回合已換成另一輪時，不會改送新輪。重送相同指示只能查回原收據。
-- `steer/admitted` 保存引導文字與實際接手的 input 及 start revision。`steer/applied` 表示原文已進入下一步的已提交上下文。主機先結算原批次。唯讀等候可提前返回，已執行的工作保留原收據，尚未派送的舊操作則停止。若上一段模型恰好已完成，該段回答與待納入的引導在同一筆提交銜接。新的模型步驟由這筆收據觸發。
+- **圖文一起投遞。** 忙碌時，純圖或圖文跟隨「回合進行中按送出」的設定。輸入框顯示方向及圖片張數；一般訊息可按 Ctrl+Enter 改用另一種方式。也可以用 `/steer` 明確引導，或用 `/queue` 排入下一回合。含引用的訊息不能引導，影片仍須等回合結束。
+- 引導看正在執行的模型是否支援圖片，排隊看下拉選單的模型。原回合已結束或不支援時，不自動排隊或改送文字。送出前主機核對會話版本、回合起點及有序圖片參照；同一引導 ID 若更換圖片或次序會遭拒。
+- `steer/admitted` 保存文字、圖片參照與實際接手的 input 及 start revision，不將圖片原始資料寫入事件。`steer/applied` 表示原文已進入下一步的已提交上下文。主機先結算原批次。唯讀等候可提前返回，已執行的工作保留原收據，尚未派送的舊操作則停止。若上一段模型恰好已完成，該段回答與待納入的引導在同一筆提交銜接。新的模型步驟由這筆收據觸發。
 - 若插話促成建立或恢復目標，主機以該次工具請求為分界。已在請求前套用的指示仍是驗收依據，不會再次攔截首個自動回合。較晚才套用的停止、改向或新的暫緩要求仍優先。詳見[引導與首次派送測試](../apps/desktop/test/goal-live-steering.test.mjs)。
 - [v3 自動續輪](../apps/desktop/test/goal-round-display.test.mjs)依提交的 `origin.kind === 'goal'` 在時間線標示「繼續執行目標」。內部提示仍供模型使用並保留在日誌，不作為使用者氣泡、對話標題、搜尋結果或會話引用。工具收據和助理回覆保留原位置。
-- 待處理的引導可以取消。原任務停止、失敗或中斷時，尚未納入的引導保留原文。工作台可將它放回輸入框，送出時取得新的輸入身分。重送已受理的引導只取得原來的收據。
+- 待處理的引導可以取消。原任務停止、失敗或中斷時，尚未納入的引導保留原文與圖片參照。輸入框空白時，可選「取回原文」或「取回圖文」恢復草稿；送出時取得新的輸入身分。重送已受理的引導只取得原來的收據。
 - **側邊對話**在一般工作區使用獨立會話，和主對話共用同一套輸入框，兩邊可各自使用工具與核准模式。見[進度和側邊對話](workbench-interactions.md#進度和側邊對話)。
 - **唯讀旁問**在 Git 提案與受限會話使用。這筆請求以原模型或另選的模型讀取有限的公開進度快照，使用自己的 AbortSignal，沒有工具或寫入能力。問題與回答在獨立的旁問事件中保存。前景模型的上下文不會收到旁問內容。若主機關閉時旁問尚未收到答案，重開後顯示「未取得結果」。即使之後再開主回合，原問題也不會自動轉送。旁問仍會使用所選供應商的額度與容量。
 

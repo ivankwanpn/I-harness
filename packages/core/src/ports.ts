@@ -76,6 +76,8 @@ export type TurnFact =
       readonly start: number
       readonly steerId: string
       readonly text: string
+      /** Validated references only, requiring a host-attested human origin. */
+      readonly images?: readonly InputImage[]
       readonly origin?: TurnOrigin
     }
   | {
@@ -244,6 +246,7 @@ export interface SteeringState {
   readonly inputId: string
   readonly start: number
   readonly text: string
+  readonly images?: readonly InputImage[]
   readonly origin?: TurnOrigin
   readonly admitted: number
   readonly status: 'pending' | 'applied' | 'cancelled' | 'unapplied'

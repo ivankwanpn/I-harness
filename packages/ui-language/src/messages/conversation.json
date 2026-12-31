@@ -230,6 +230,8 @@
   "等待引導": ["等待引导", "Steer pending"],
   "引導未納入": ["引导未纳入", "Steer not applied"],
   "取消引導": ["取消引导", "Cancel steer"],
+  "取回圖文": ["取回图文","Retrieve message and images"],
+  "圖片：{count}": ["图片：{count}","Images: {count}"],
   "取回原文": ["取回原文", "Retrieve original text"],
   "正在套用核准方式…": ["正在应用批准方式…", "Applying approval mode…"],
   "正在驗證圖片…": ["正在验证图片…", "Verifying images…"],

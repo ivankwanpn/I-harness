@@ -358,3 +358,33 @@ it('respects reference-only tool results and never sends pixels for forged error
   })
   expect(wire.messages[6].content[1]).toMatchObject({ type: 'image', image: { name: 'fresh.png' } })
 })
+
+it('gives the original turn and later image steering priority over history across prepare retries', async () => {
+  const load = vi.fn(async value => wireImage(value.name))
+  const { model: adapter, wires } = model({ vision: true, prepare: true, load })
+  const a = ref(), b = ref({ sha256: 'b'.repeat(64), name: 'second.png' })
+  const req = request([question([b], 'old'), question([a]), { role: 'user', content: 'plain' },
+    { ...question([a, b]), content: '' }])
+  for (let n = 0; n < 2; n++) {
+    const prepared = await adapter.prepare(req)
+    expect(prepared.measurement.imageInputs).toEqual({ sent: 2, references: 2, unavailable: 0 })
+    const messages = wires.at(-1).messages
+    expect(JSON.stringify(messages[0])).not.toContain('dataBase64')
+    expect(JSON.stringify(messages[1])).toContain(wireImage(a.name).dataBase64)
+    expect(JSON.stringify(messages[3])).toContain(wireImage(b.name).dataBase64)
+  }
+  expect(load).toHaveBeenCalledTimes(2)
+  const noVision = model({ load })
+  await expect(noVision.model.generate(req, () => {})).rejects.toMatchObject({ code: 'IMAGE_INPUT_UNSUPPORTED' })
+})
+
+it.each([[201, 100], [21, 10 * 1024 * 1024]])('refuses to silently drop a current steer when %i images exhaust the request', async (count, bytes) => {
+  const load = vi.fn(async value => wireImage(value.name))
+  const { model: adapter, wires } = model({ vision: true, prepare: true, load })
+  const messages = Array.from({ length: count }, (_, i) => question([
+    ref({ sha256: i.toString(16).padStart(64, '0'), bytes }),
+  ]))
+  await expect(adapter.prepare(request(messages))).rejects.toMatchObject({ code: 'IMAGE_INPUT_UNSUPPORTED' })
+  expect(load).not.toHaveBeenCalled()
+  expect(wires).toHaveLength(0)
+})

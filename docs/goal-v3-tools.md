@@ -172,6 +172,7 @@ interface GoalArmRequest {
 - 只有原命令生效後的目標 ID、修訂號與目前 `active` 目標完全相符，才會呼叫 `arm(request)`。回傳 `true` 表示指示獲接受。其他回傳值或例外會保留已提交狀態，回報 `disarmed` 和 `GOAL_TOOL_ACTIVATION_FAILED`。
 - 完全相同的重試可補做未完成的啟用。協調器會沿用相同的待處理指示，已完成的啟用不會再派工。新程序不能透過重播已完成的命令取得執行權。查看實際狀態請用 `coordinator.inspect()` 或 `goal-v3/read`。
 - `change(request, commit)` 以同一協調器處理確認過的修訂及交接。`get_goal` 只讀。模型在本輪清除或替換後，原輪可回讀剛提交的結果、交付最後文字。替換目標等舊輪結束才派送。
+- Desktop 依工具的 `applied` 收據更新目標列，不以續輪狀態改變為前提。即使目標已受阻、未啟用，模型在一般人類回合修改或清除後，協調器仍透過 `host.notice` 通知該會話。若新修訂已即時啟用，沿用 `goal-v3/armed`；否則送出 `goal-v3/tool-applied`。工作台收到 `goal-v3/changed` 後重讀 `goal-v3/read`，不輪詢、不派送模型請求。讀取、重送同一命令、遭拒或未提交的操作不發工具變更通知；面板命令沿用原有通知。
 
 ## 穩定錯誤碼
 

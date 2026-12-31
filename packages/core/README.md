@@ -35,6 +35,22 @@ try {
 
 核心只向模型顯示路徑或名稱與引用 ID。外部附件內文和對話定位資訊保存在本機日誌，主機可透過 `toolsForInput` 提供本次訊息專用的讀取工具。重試同一輸入 ID 時，引用的內容與順序必須相同。
 
+## 圖片引導
+
+在回合執行期間，主機可用 `session.steer(steerId, text, options)` 插話。`SteerOptions.images?: readonly InputImage[]` 與一般輸入共用 `inputImages`、`imageLimits` 的校驗規則。附圖時必須由主機確認 `origin: { kind: 'human' }`，且日誌須支援引導、圖片（`supportsToolFacts: true`）與來源（`supportsTurnOrigin: true`，Neo schema 4）。舊的純文字引導不需要補欄位。
+
+```js
+// image 是主機已保存的 InputImage 參照。純圖用空字串；圖文則傳入原文。
+const receipt = await session.steer('correction-1', '', {
+  origin: { kind: 'human' },
+  images: [image],
+})
+```
+
+`steer/admitted` 與 `SteeringState.images` 只保存經複製、凍結的參照，不接受空清單、原始圖檔或 base64 欄位。主機負責保存與載入圖檔。`steerId` 用於重送核對，不是目標回合；同 ID、原文、來源與有序參照只會取得原收據，換圖或換順序會得到 `STEER_ID_CONFLICT`。核心在呼叫時捕捉執行中的回合，不會改送下一輪。
+
+只有 `steer/applied` 會把引導加入模型上下文。對應的 `user` 訊息保留原文和 `images`，`imageInputId` 指向原回合的 `inputId`。完成後的歷史與回放沿用這組參照及引導受理時的修訂號。`cancelSteer(steerId)` 撤回的引導，以及回合停止、失敗或中斷時仍未套用的引導，只在收據保留圖片，不會進入後續模型訊息。
+
 ## 僅供當前回合使用的通知
 
 主機可以透過 `completedContext.inputText(source)` 同步辨認暫時通知。回合完成時，核心依每筆訊息的原始修訂號，將輸入或已套用的引導交給這個函式。回傳非空文字會替換後續回合看見的內容，回傳 `undefined` 則保留原文。請用主機分配的輸入或引導 ID 辨認通知，避免比對使用者撰寫的文字。函式應保持純粹，同一份日誌重開時要得到相同的結果。

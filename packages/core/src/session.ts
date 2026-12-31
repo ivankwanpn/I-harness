@@ -221,6 +221,8 @@ export interface AdmissionOptions {
 }
 
 export interface SteerOptions {
+  /** Nonempty, ordered image references. Requires a human origin; text may then be empty. */
+  readonly images?: readonly InputImage[]
   /** Host-only attribution. Never taken from the steering text. */
   readonly origin?: TurnOrigin
 }
@@ -721,27 +723,36 @@ class Session implements TextSession {
   }
 
   steer(steerId: string, text: string, options: SteerOptions = {}): Promise<SteeringState> {
-    // Address the live owner at ingress. A command delayed in our mailbox cannot bind to its successor.
+    // Capture the owner and own the payload before waiting in the mailbox. Never retarget a delayed steer.
     const target = this.flight
+    let images: readonly InputImage[] | undefined
+    let origin: TurnOrigin | undefined
+    try {
+      const supplied = options.images
+      if (supplied !== undefined) images = inputImages(supplied)
+    } catch (cause) {
+      return Promise.reject(cause)
+    }
+    try {
+      const supplied = options.origin
+      if (supplied !== undefined) origin = copyTurnOrigin(supplied)
+    } catch {
+      return Promise.reject(this.problem('INVALID_TURN_ORIGIN'))
+    }
     return this.serial(async () => {
       this.assertAvailable()
-      if (typeof steerId !== 'string' || !steerId.trim() || typeof text !== 'string' || !text.trim())
+      if (typeof steerId !== 'string' || !steerId.trim() || typeof text !== 'string' || (!text.trim() && !images))
         throw this.problem('INVALID_STEER')
-      let origin: TurnOrigin | undefined
-      if (options.origin !== undefined) {
-        try {
-          origin = copyTurnOrigin(options.origin)
-        } catch {
-          throw this.problem('INVALID_TURN_ORIGIN')
-        }
-      }
       const known = this.history.steerState(steerId)
       if (known) {
-        if (known.text !== text || !sameTurnOrigin(known.origin, origin))
+        if (known.text !== text || !sameImages(known.images, images) || !sameTurnOrigin(known.origin, origin))
           throw this.problem('STEER_ID_CONFLICT', known.inputId)
         return known
       }
+      if (images && origin?.kind !== 'human') throw this.problem('INVALID_TURN_ORIGIN', target?.id)
       if (this.journal.supportsSteering === false) throw this.problem('JOURNAL_STEERING_UNAVAILABLE')
+      if (images && this.journal.supportsToolFacts !== true)
+        throw this.problem('JOURNAL_IMAGE_SUPPORT_REQUIRED', target?.id)
       if (origin && this.journal.supportsTurnOrigin !== true)
         throw this.problem('JOURNAL_TURN_ORIGIN_REQUIRED', target?.id)
       if (
@@ -757,6 +768,7 @@ class Session implements TextSession {
         start: target.start,
         steerId,
         text,
+        ...(images && { images }),
         ...(origin && { origin }),
       })
       if (origin?.kind === 'human' && this.steeringWaits) {
@@ -1230,7 +1242,7 @@ class Session implements TextSession {
       const input = this.history.input(id)
       if (input?.status !== 'queued' || input.admitted <= through) continue
       if (input.origin?.kind === 'human') return
-      if (input.origin?.kind === 'host' && !this.history.steerState(id)) notices.push(input)
+      if (input.origin?.kind === 'host' && !input.images && !this.history.steerState(id)) notices.push(input)
     }
     if (!notices.length) return
     const selected = this.inlineHostInputs(active, notices)

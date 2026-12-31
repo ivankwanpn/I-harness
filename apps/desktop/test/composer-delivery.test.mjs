@@ -3,6 +3,7 @@ import {
   draftDelivery,
   editDraft,
   messageDraft,
+  canRestoreSteer,
   resolveDelivery,
   refusedBeforeAdmission,
   admissionMatches,
@@ -34,6 +35,35 @@ it('retains literal slash text in editable forks without requiring side referenc
       typed: false, control: false, needsTurn: false, text: text + ' amended',
     })
   }
+})
+
+it('requires an empty composer even for an image-only steer and preserves whitespace', () => {
+  const empty = { birth: 'a', ready: true, draft: { text: '' } }
+  expect(canRestoreSteer(empty)).toBe(true)
+  for (const draft of [
+    { text: 'unsent text' },
+    { text: ' \t\n' },
+    { text: '', references: [{ name: 'file' }] },
+    { text: '', delivery: 'queue' },
+  ])
+    expect(canRestoreSteer({ ...empty, draft })).toBe(false)
+  for (const blocked of [{ hasMedia: true }, { missingAttachments: true }, { ready: false }, { birth: undefined }])
+    expect(canRestoreSteer({ ...empty, ...blocked })).toBe(false)
+})
+
+it('rechecks the same empty draft and session when steer images return', () => {
+  const started = { birth: 'a', ready: true, draft: { text: '' } }
+  const edited = editDraft(started.draft, 'new text')
+  expect(canRestoreSteer({ ...started }, started)).toBe(true)
+  for (const change of [
+    { draft: edited },
+    { draft: editDraft(edited, '') },
+    { birth: 'b' },
+    { ready: false },
+    { hasMedia: true },
+    { missingAttachments: true },
+  ])
+    expect(canRestoreSteer({ ...started, ...change }, started)).toBe(false)
 })
 
 it('keeps an explicit delivery choice with the edited text', () => {
@@ -163,4 +193,25 @@ it.each(['steer', 'aside'])('matches a %s receipt with its start and admission',
   expect(admissionMatches(attempt, { ...accepted, text: 'other' })).toBe(false)
   expect(admissionMatches(attempt, { ...accepted, start: 7 })).toBe(false)
   expect(admissionMatches(attempt, { ...accepted, inputId: undefined })).toBe(false)
+})
+
+it.each(['', 'look at these'])('keeps pictures on the chosen route and checks their ordered receipt for %j', text => {
+  for (const [primary, other] of [['steer', 'queue'], ['queue', 'steer']]) {
+    const draft = { text }
+    expect(resolveDelivery(draft, true, primary, false, 2)).toMatchObject({ kind: primary, alternate: other })
+    expect(resolveDelivery(draft, false, primary, false, 2)).toMatchObject({ kind: 'queue', needsTurn: false })
+    expect(resolveDelivery({ text: '/' + primary + ' ' + text }, true, other, false, 2))
+      .toMatchObject({ kind: primary, typed: true, alternate: undefined })
+    for (const [content, video] of [[{ text, references: [{ name: 'file' }] }, false], [draft, true]])
+      expect(resolveDelivery(content, true, primary, video, 2)).toMatchObject({ kind: 'queue', alternate: undefined })
+  }
+  const refs = ['a', 'b'].map(id => ({ sha256: id.repeat(64), mediaType: 'image/png', bytes: 9, width: 1, height: 2 }))
+  const payload = { steerId: 's', text, images: refs, ifStartedAt: 3 }
+  const item = { kind: 'steer', id: 's', payload }
+  const reply = { inputId: 'turn', steerId: 's', start: 3, text, images: refs }
+  expect(admissionMatches(item, reply)).toBe(true)
+  for (const images of [undefined, refs.slice(1), [...refs].reverse()])
+    expect(admissionMatches(item, { ...reply, images })).toBe(false)
+  expect(refusedBeforeAdmission('steer', { ok: false, error: { code: 'IMAGE_INPUT_UNSUPPORTED' } })).toBe(true)
+  expect(refusedBeforeAdmission('steer', { ok: false, error: { code: 'STEER_ID_CONFLICT' } })).toBe(false)
 })

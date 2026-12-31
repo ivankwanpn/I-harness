@@ -56,6 +56,7 @@ export function allowsMissingToolApproval(code: unknown): boolean {
 
 export interface SessionOptions {
   /** Render a transient input or steering notice for subsequent turns only.
+   * Only text is replaced: image references remain bound to the target input.
    * The active model and the original facts always retain the admitted text. */
   readonly completedContext?: {
     readonly inputText: (
@@ -103,8 +104,9 @@ export interface SessionOptions {
   /** Retire the pending wake of a verified, already handled or report-only
    * host input, leaving its original admission on record. */
   readonly handledHostInput?: (input: import('./ports.ts').InputState) => boolean
-  /** Select fresh host notices for the next normal model step. No new turn,
-   * tool grant or change to an in-flight provider request is implied. */
+  /** Select fresh host notices for the next normal model step. Image-bearing inputs
+   * stay queued: host notices cannot become image steers. No new turn, tool grant
+   * or change to an in-flight provider request is implied. */
   readonly inlineHostInputs?: (
     active: import('./ports.ts').InputState,
     notices: readonly import('./ports.ts').InputState[],

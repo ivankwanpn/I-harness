@@ -312,6 +312,7 @@ export function applyNotice(view, notice) {
       if (Number.isSafeInteger(r.startedAt) && r.startedAt >= 0) next.live.startedAt = r.startedAt
       const original = next.pending.find((i) => i.inputId === f.inputId)
       if (original?.selection) next.live.selection = original.selection
+      if (typeof r.imageInput === 'boolean') next.live.imageInput = r.imageInput
       next.live.approval = original?.approval ?? 'scoped'
       next.live.approvalRevision = r.revision
     }
@@ -359,6 +360,7 @@ export function applyNotice(view, notice) {
       step: notice.step,
       phase: notice.phase,
       text,
+      ...(typeof notice.imageInput === 'boolean' && { imageInput: notice.imageInput }),
       ...(same && view.live.startedAt !== undefined && { startedAt: view.live.startedAt }),
       ...(same && view.live.changeRevision && { changeRevision: view.live.changeRevision }),
       approval: (same ? view.live.approval : undefined) ?? original?.approval ?? 'scoped',
@@ -592,7 +594,8 @@ export function timelineRows(records, steering = [], historical = false, pending
         label: 'steer',
         title: steerLabels[statuses.get(f.steerId)] ?? '回合引導',
       })
-      rows.push(message('user', f.text))
+      rows.push({ ...message('user', f.text),
+        ...(f.images && { imageRefs: f.images, imageSteerId: f.steerId }) })
     }
     if (f.type === 'steer/applied') {
       if (f.priorAnswer) rows.push(message('assistant', f.priorAnswer))

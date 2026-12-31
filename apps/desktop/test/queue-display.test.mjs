@@ -143,3 +143,15 @@ it('keeps an adjacent opening, progress, human steering and goal trigger in thei
   expect(workStages(reasoningRows(rows, new Map()), new Map()).map(r => r.id))
     .toEqual(['message:1', 'work:A', 'steer:5', 'message:5', 'message:7', 'goal-input:8'])
 })
+
+it('keeps image-only steering separate from the original input in the pending dock and timeline', () => {
+  const images = [{ name: 'screen.png', sha256: 'a'.repeat(64), mediaType: 'image/png', width: 1, height: 2, bytes: 16 }]
+  const records = events(admit('A', 'First'), start('A'),
+    { type: 'steer/admitted', inputId: 'A', start: 2, origin: { kind: 'human' }, steerId: 's', text: '', images })
+  let view = initialView({ sessionId: 's', events: [], headRevision: 0, sequence: 0, pending: [] })
+  for (const record of records) view = applyNotice(view, { sessionId: 's', sequence: record.revision, type: 'committed', record })
+  expect(composerPending(view).steering[0]).toMatchObject({ images, steerId: 's', status: 'pending' })
+  const row = project(records).find(r => r.imageSteerId === 's')
+  expect(row).toMatchObject({ imageRefs: images, kind: 'message' })
+  expect(row).not.toHaveProperty('imageInputId')
+})

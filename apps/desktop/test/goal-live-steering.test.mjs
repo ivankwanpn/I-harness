@@ -23,7 +23,7 @@ function create(program) {
     : { tool: 'create_goal', id: 'create', args }
 }
 
-async function fixture(program, scenario) {
+async function fixture(program, scenario, update) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-goal-steering-'))
   const workspace = join(root.path, 'project')
   await mkdir(workspace)
@@ -39,6 +39,15 @@ async function fixture(program, scenario) {
     usage: () => ({ prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 }),
     async handleTool({ body, result, offered }) {
       const text = body.messages.at(-1).content
+      if (update) {
+        if (result) {
+          calls.push(result.id + '-receipt')
+          return { text: 'Recorded.' }
+        }
+        const args = update()
+        calls.push(args.action)
+        return { tool: 'update_goal', id: args.action, args }
+      }
       if (text === initial) {
         calls.push('initial')
         await gates.initial.promise
@@ -119,6 +128,39 @@ async function fixture(program, scenario) {
   }
   return { gates, rpc, calls, events, until, ledger, workspace }
 }
+
+it('notifies the open session after model edits and clears a disarmed blocked goal without a new round', async () => {
+  let args
+  const { rpc, calls, events, until } = await fixture(false, 'disarmed', () => args)
+  const saved = await rpc('goal-v3/control', {
+    birth: null, expectedSeq: 0, command: { type: 'create', expected: null, commandId: 'invoice', objective: task },
+  })
+  let view = await rpc('goal-v3/control', {
+    birth: saved.birth, command: { type: 'blocked', expected: saved.ref, commandId: 'hold', blockedReason: 'Missing invoice' },
+  })
+  expect(view).toMatchObject({ activation: 'disarmed', goal: { status: 'blocked' } })
+  const objective = 'Review the revised invoice.'
+  for (const action of ['edit', 'clear']) {
+    const start = events.length
+    const inputId = 'foreground-' + action
+    args = { action, goal_id: view.ref.id, revision: view.ref.revision, ...(action === 'edit' && { objective }) }
+    await rpc('submit', {
+      inputId, text: action === 'edit' ? 'Edit the goal to review the revised invoice.' : 'Clear the current goal.',
+      mode: 'workspace', approval: 'ask-changes', attemptBirth: view.birth, goalAtSend: view.ref,
+    })
+    await until(() => events.some(e => e.record?.fact.type === 'turn/end' && e.record.fact.inputId === inputId))
+    // No manual refresh, wake or second input to uncover the new state.
+    const notices = events.slice(start).filter(e => e.type === 'goal-v3/changed')
+    expect(notices).toMatchObject([{ sessionId, event: 'goal-v3/tool-applied' }])
+    const next = await rpc('goal-v3/read')
+    expect(next).toMatchObject({ sessionId, seq: view.seq + 1, activation: 'disarmed',
+      goal: action === 'edit' ? { status: 'blocked', objective, revision: view.ref.revision + 1 } : null })
+    view = next
+  }
+  expect(calls).toEqual(['edit', 'edit-receipt', 'clear', 'clear-receipt'])
+  expect(events.filter(e => e.record?.fact.type === 'turn/start').map(e => e.record.fact.inputId))
+    .toEqual(['foreground-edit', 'foreground-clear'])
+}, 25000)
 
 it.each([
   ['direct', false], ['steered', false], ['direct', true], ['steered', true],

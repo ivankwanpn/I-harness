@@ -844,7 +844,13 @@ function publicText(fact: TurnFact) {
           '',
       }
     case 'steer/admitted':
-      return { role: 'steer', text: fact.text }
+      // Keep image-only steering searchable at its admission, not at the later application.
+      return {
+        role: 'steer',
+        text: fact.text.trim()
+          ? fact.text
+          : fact.images?.map((image) => image.name ?? 'image').join(' ') ?? '',
+      }
     case 'aside/admitted':
       return { role: 'aside', text: fact.text }
     case 'aside/end':

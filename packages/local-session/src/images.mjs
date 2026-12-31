@@ -196,7 +196,7 @@ export function sessionImageStore(directory, ownsWriter) {
     const retained = new Set()
     for (const record of readTextJournal(log)) {
       const fact = record.fact
-      if (fact.type !== 'input/admitted' && fact.type !== 'tool/result') continue
+      if (fact.type !== 'input/admitted' && fact.type !== 'steer/admitted' && fact.type !== 'tool/result') continue
       for (const ref of fact.images ?? []) retained.add(ref.sha256 + '.bin')
     }
     for (const item of files)

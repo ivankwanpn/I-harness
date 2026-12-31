@@ -150,6 +150,28 @@ it('projects complete batches in dialogue order and keeps operator material and 
   expect(await service.execute(read(10, 'assistant'))).toMatchObject({ batch: 1, text: 'first prompt' })
 })
 
+it('keeps image-only and ordered multi-image steers on their original turn through every reduction', () => {
+  const image = (id) => ({ sha256: id.repeat(64), mediaType: 'image/png', bytes: 42, width: 2, height: 2 })
+  const first = user(2, 'review the screen')
+  const photo = user(7, '', { images: [image('a')], imageInputId: 'input' })
+  const pair = user(15, 'compare', { images: [image('c'), image('b')], imageInputId: 'input' })
+  // A steer can be admitted while a tool is running and applied only after the batch.
+  const entries = [
+    first,
+    request(6, [call('one')]), result(8, 'one', long), photo,
+    request(14, [call('two')]), result(16, 'two', long), pair,
+  ]
+  const service = live()
+  const expected = structuredClone([first.message, photo.message, pair.message])
+  const prepared = service.prepare({ step: 17, entries })
+  for (const mode of ['outputs', 'exchanges', 'detached']) {
+    const reduced = prepared.project(2, mode)
+    expect(reduced.messages.filter(m => m.role === 'user'), mode).toEqual(expected)
+    expect(reduced.projectedBytes).toBe(bytes(reduced.messages))
+    expect(reduced.savedBytes).toBeGreaterThan(0)
+  }
+})
+
 it('uses one range marker for hundreds of contiguous batches and pages indexed records within that range', async () => {
   const service = live()
   const entries = [user(3, 'operator')]

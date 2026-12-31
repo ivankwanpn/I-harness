@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const releaseVersion = '0.2.2-neo-rc.12'
+const releaseVersion = '0.2.2-neo-rc.13'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -491,14 +491,24 @@ it('keeps published release candidate docs on the unrestricted overlay policy an
   const stable = await readFile(new URL('../../../docs/releases/v0.2.1.md', import.meta.url), 'utf8')
   expect(sha(stable.replace(/\r\n/g, '\n'))).toBe('f8db802901e3a46af2edc85f854148b6050d7b1824c7e192f5aec08f8a7f3eee')
   expect(current).toContain('/releases/tag/v0.2.1')
+  const download = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + releaseVersion + '/'
   for (const name of [
     'I-Harness-Setup-' + releaseVersion + '.exe',
     'I-Harness-' + releaseVersion + '-windows-x64-portable.zip',
     'release-manifest.json',
     'SHA256SUMS.txt',
   ]) {
-    const link = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + releaseVersion + '/' + name
+    const link = download + name
     expect(current.split('](' + link + ')')).toHaveLength(3)
+  }
+  const [zh, en] = current.split('## English')
+  for (const [section, label, name] of [
+    [zh, 'SHA-256 校驗碼', 'SHA256SUMS.txt'],
+    [zh, '發行清單', 'release-manifest.json'],
+    [en, 'SHA-256 checksums', 'SHA256SUMS.txt'],
+    [en, 'Release manifest', 'release-manifest.json'],
+  ]) {
+    expect(section).toContain(`[${label}](${download}${name})`)
   }
   for (const item of ['未簽章', '## English', 'unsigned', 'unrestricted', 'obsolete', 'upgradeBaselines', 'PTC', 'Team'])
     expect(current).toContain(item)

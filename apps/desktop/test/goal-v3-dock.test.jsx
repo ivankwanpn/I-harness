@@ -180,6 +180,31 @@ describe('GoalV3Dock compact human controls', () => {
     expect(bridge.request.mock.calls.map(([method]) => method)).toEqual(['goal-v3/read'])
   })
 
+  it('rereads only this session on a tool edit and removes the blocked strip and editor on clear', async () => {
+    let current = viewOf({ seq: 7, goal: { revision: 2, status: 'blocked',
+      blockedReason: { code: 'model-reported', message: '等待核准' } } })
+    const bridge = bridgeFor({ 'goal-v3/read': () => current })
+    const notify = id => act(async () => {
+      for (const receive of bridge.listeners)
+        receive({ sessionId: id, type: 'goal-v3/changed', event: 'goal-v3/tool-applied' })
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} choice={{ profile: null, model: 'model-a' }} approval="scoped" />)
+    compact('受阻的目標', '恢復目標')
+    current = viewOf({ seq: 8, goal: { ...current.goal, revision: 3, objective: '等待新版發票' } })
+    await notify('other-session')
+    expect(bridge.request).toHaveBeenCalledTimes(1)
+    expect(overview().textContent).not.toContain(current.goal.objective)
+    await notify(sessionId)
+    expect(overview().textContent).toContain(current.goal.objective)
+    await click('修改目標')
+    expect(textOnlyForm().value).toBe(current.goal.objective)
+    current = { ...emptyView(), birth, seq: 9, preparable: false }
+    await notify(sessionId)
+    expect(strip()).toBeNull()
+    expect(form()).toBeNull()
+    expect(bridge.request.mock.calls).toEqual(Array(3).fill(['goal-v3/read', { sessionId }]))
+  })
+
   it('edits only the objective, preserves existing limits and hides the strip on model completion', async () => {
     const entryRef = { current: null }
     let current = viewOf({ goal: { usedTokens: 12, budgetTokens: 100 } })

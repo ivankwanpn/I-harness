@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { DEFAULT_MAX_GOAL_ROUNDS, goalRoundStateV3 } from '@ih-neo/session-goal'
 import { completionEvidence } from './goal-v3-evidence.mjs'
+import { noticeGoalV3ToolResult } from './goal-v3-coordinator.mjs'
 
 /**
  * Isolated, model-facing get_goal/create_goal/update_goal tools over the
@@ -818,7 +819,15 @@ export function goalV3Tools(options) {
     )
   }
 
-  async function finish(result, action, origin, coordinate, commandId, creator) {
+  function finish(result, action, ...args) {
+    const output = readAfterWrite(result, action, ...args)
+    // change() already reports its own commits. For direct writes wait for
+    // any arm attempt, even if the post-commit read or activation fails.
+    if (CHANGE_ACTIONS.includes(action) || result.status !== 'applied') return output
+    return output.finally(() => noticeGoalV3ToolResult(activation, result))
+  }
+
+  async function readAfterWrite(result, action, origin, coordinate, commandId, creator) {
     const state = await store.state()
     const goal = state?.goal ?? null
     if (!goal) return valueResult({ goal: null })

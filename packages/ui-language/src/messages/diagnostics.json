@@ -141,6 +141,8 @@
   "請先開啟提問所屬的會話。": ["请先打开此问题所属的会话。", "Open the session containing this question first."],
   "請先開啟提出核準的會話。": ["请先打开发起批准请求的会话。", "Open the session that requested approval first."],
   "請提供引導訊息的身分與原文。": ["请提供引导消息的 ID 和原文。", "Provide the ID and original text of the steer message."],
+  "目前回合不支援圖片，請保留附件或選擇排隊。": ["当前回合不支持图片，请保留附件或选择排队。","This turn does not support images. Keep the attachment or choose to queue it."],
+  "圖片引導需要原會話和回合的識別。": ["图片引导需要原会话和回合的标识。","Image steering requires the original session and turn identifiers."],
   "引導只接受目前會話與引導訊息。": ["引导请求仅接受当前会话和引导消息。", "Steer requests accept only the current session and the steer message."],
   "送出時的回合已結束，未改送下一輪。": ["发送消息时所在的回合已结束，消息未转发到下一回合。", "The turn you sent this to has ended. The message wasn’t sent to the next turn."],
   "原引導收據不同。": ["原引导回执不符。", "The original steer receipt doesn’t match."],

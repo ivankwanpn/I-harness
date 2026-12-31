@@ -58,7 +58,8 @@ export function AttachmentTimeline({
         active++
         item.started = true
         void bridge
-          .request('inputImages', { sessionId, inputId: item.inputId, images: item.refs })
+          .request('inputImages', { sessionId, images: item.refs,
+            ...(item.steerId ? { steerId: item.steerId } : { inputId: item.inputId }) })
           .then((images) => {
             if (alive && entries.get(key) === item) item.images = images
           })
@@ -86,8 +87,8 @@ export function AttachmentTimeline({
         if (rect.bottom < area.top - 48 || rect.top > area.bottom + 48) continue
         wanted.add(key)
         const old = entries.get(key)
-        if (!old || old.inputId !== row.imageInputId || !sameImages(old.refs, row.imageRefs))
-          entries.set(key, { inputId: row.imageInputId, refs: row.imageRefs })
+        if (!old || old.inputId !== row.imageInputId || old.steerId !== row.imageSteerId || !sameImages(old.refs, row.imageRefs))
+          entries.set(key, { inputId: row.imageInputId, steerId: row.imageSteerId, refs: row.imageRefs })
       }
       let removed = false
       for (const key of entries.keys())
@@ -127,7 +128,7 @@ export function AttachmentTimeline({
         if (!row.imageRefs?.length) return row
         const cached = loaded.get(row.id)
         const data =
-          cached && cached.inputId === row.imageInputId && sameImages(cached.refs, row.imageRefs)
+          cached && cached.inputId === row.imageInputId && cached.steerId === row.imageSteerId && sameImages(cached.refs, row.imageRefs)
             ? cached
             : null
         if (data?.images) return { ...row, images: data.images }

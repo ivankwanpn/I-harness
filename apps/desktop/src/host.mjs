@@ -2307,6 +2307,7 @@ async function hostForWorkspace(
         actor.live = {
           inputId: fact.inputId,
           selection: choiceOf(actor.session.input(fact.inputId)?.binding),
+          imageInput: actor.execution.imageInputFor(fact.inputId),
           approval: actor.session.input(fact.inputId)?.approval ?? 'scoped',
           approvalRevision: notice.record.revision,
           start: notice.record.revision,
@@ -2347,6 +2348,8 @@ async function hostForWorkspace(
       if (currentPane.view?.id === id && currentPane.view.timelineFirst > 1 &&
           (fact.type === 'turn/start' || fact.type === 'input/cancelled'))
         attachEarlierPrompt(displayed, actor.entryAt, actor.session.input(fact.inputId), currentPane.view.timelineFirst)
+      if (fact.type === 'turn/start' && actor.live.imageInput !== undefined)
+        displayed.imageInput = actor.live.imageInput
       if (fact.type === 'turn/start' && displayed.startedAt !== undefined)
         actor.live.startedAt = displayed.startedAt
       if (isGoalV3RoundInput(fact.inputId))
@@ -2470,7 +2473,8 @@ async function hostForWorkspace(
           approvalRevision: actor.session.approvalState()?.revision ?? notice.start,
         }
       actor.live.phase = notice.phase
-      post(id, notice)
+      actor.live.imageInput = actor.execution.imageInputFor(notice.inputId)
+      post(id, { ...notice, imageInput: actor.live.imageInput })
     }
     if (notice.type === 'assistant/chunk' && actor.live?.step === notice.step) {
       const offset = actor.live.text.length
@@ -3970,7 +3974,7 @@ async function hostForWorkspace(
         draftReceipt = {
           steerId: known.steerId,
           matched:
-            known.text === draft.text &&
+            known.text === draft.text && sameImages(known.images, draft.images) &&
             (draft.ifStartedAt === undefined || known.start === draft.ifStartedAt),
         }
     }
@@ -4426,14 +4430,20 @@ async function hostForWorkspace(
       }
       case 'inputImages': {
         const selectedView = pane.view
-        if (selectedView?.id !== id || typeof p.inputId !== 'string')
+        const steer = typeof p.steerId === 'string' && p.steerId.trim()
+        if (selectedView?.id !== id || (steer ? p.inputId !== undefined :
+            p.steerId !== undefined || typeof p.inputId !== 'string'))
           reject('VIEW_REPLACED', '請先開啟圖片所在的會話。')
-        let input =
-          actors.get(id)?.session.input(p.inputId) ??
-          selectedView.snapshot?.inputs.find((i) => i.inputId === p.inputId)
+        if (steer && p.attemptBirth !== undefined && selectedView.birth !== p.attemptBirth)
+          reject('DRAFT_SESSION_CHANGED', '送出嘗試所屬的會話紀錄已變更。未送出訊息。')
+        const findSteer = list => list?.find(s => s.steerId === p.steerId && s.origin?.kind === 'human')
+        let input = steer
+          ? actors.get(id)?.session.steerState(p.steerId) ?? findSteer(selectedView.snapshot?.steering)
+          : actors.get(id)?.session.input(p.inputId) ?? selectedView.snapshot?.inputs.find(i => i.inputId === p.inputId)
         if (!input) {
           const reader = await ws.location(id).read(true)
-          if (reader) input = await withResource(reader, (log) => findTextJournalInput(log, p.inputId))
+          if (reader) input = await withResource(reader, log => steer
+            ? findSteer(openTextEventHistory(log).steering) : findTextJournalInput(log, p.inputId))
         }
         if (!input?.images?.length) reject('IMAGE_ATTACHMENT_MISSING', '找不到該筆訊息的圖片。')
         if (p.images !== undefined && !sameImages(input.images, inputImages(p.images)))
@@ -5584,7 +5594,7 @@ async function hostForWorkspace(
           !p.steerId.trim() ||
           p.steerId.length > 200 ||
           p.steerId.startsWith('goal-edit:') ||
-          (kind === 'steer' && (typeof p.text !== 'string' || !p.text.trim()))
+          (kind === 'steer' && (typeof p.text !== 'string' || (!p.text.trim() && p.images === undefined)))
         )
           reject('INVALID_STEER', '請提供引導訊息的身分與原文。')
         if (
@@ -5593,20 +5603,59 @@ async function hostForWorkspace(
               ![
                 'sessionId',
                 'steerId',
-                ...(kind === 'steer' ? ['text', 'attemptBirth', 'ifStartedAt'] : []),
+                ...(kind === 'steer' ? ['text', 'attemptBirth', 'ifStartedAt', 'images', 'imageData'] : []),
               ].includes(k),
           )
         )
           reject('INVALID_STEER', '引導只接受目前會話與引導訊息。')
+        const refs = p.images === undefined ? undefined : inputImages(p.images)
+        if (refs && (!Number.isSafeInteger(p.ifStartedAt) || p.ifStartedAt < 1 ||
+            typeof p.attemptBirth !== 'string' || !/^[a-f0-9]{64}$/.test(p.attemptBirth)))
+          reject('INVALID_STEER', '圖片引導需要原會話和回合的識別。')
+        checkImagePayloads(refs, p.imageData)
         const actor = actors.get(id)
         if (actor) checkDraftBirth(actor.log, p.attemptBirth)
-        if (actor && kind === 'steer' && p.ifStartedAt !== undefined &&
-            (actor.live?.start !== p.ifStartedAt || actor.session.steerState(p.steerId))) {
-          const earlier = actor.session.steerState(p.steerId)
-          if (!earlier) reject('STEER_TARGET_CLOSED', '送出時的回合已結束，未改送下一輪。')
-          if (earlier.text !== p.text || earlier.start !== p.ifStartedAt)
+        const matchSteer = known => {
+          if (known && (known.text !== p.text || !sameImages(known.images, refs) ||
+              (p.ifStartedAt !== undefined && p.ifStartedAt !== known.start)))
             reject('STEER_ID_CONFLICT', '原引導收據不同。')
-          return earlier
+          return known
+        }
+        if (actor && kind === 'steer' && p.ifStartedAt !== undefined) {
+          const earlier = matchSteer(actor.session.steerState(p.steerId))
+          if (earlier) return earlier
+          if (actor.live?.start !== p.ifStartedAt)
+            reject('STEER_TARGET_CLOSED', '送出時的回合已結束，未改送下一輪。')
+        }
+        if (actor && refs) {
+          const targetId = actor.live.inputId
+          const validateOwner = () => {
+            if (closed || actors.get(id) !== actor || actor.live?.start !== p.ifStartedAt ||
+                actor.live.inputId !== targetId || actor.session.input(targetId)?.status !== 'started')
+              reject('STEER_TARGET_CLOSED', '送出時的回合已結束，未改送下一輪。')
+            checkDraftBirth(actor.log, p.attemptBirth)
+            if (actor.execution.imageInputFor(targetId) !== true)
+              reject('IMAGE_INPUT_UNSUPPORTED', '目前回合不支援圖片，請保留附件或選擇排隊。')
+          }
+          validateOwner()
+          if (!p.imageData) reject('IMAGE_DATA_REQUIRED', '請重新選取要送出的原圖。')
+          try {
+            const checked = await ws.inspectImages(p.imageData)
+            if (!sameImages(refs, checked.map(item => item.ref)))
+              reject('IMAGE_ATTACHMENT_CHANGED', '圖片與送出收據不符。')
+            const admitted = matchSteer(actor.session.steerState(p.steerId))
+            if (admitted) return admitted
+            validateOwner()
+            await ws.images(id).publish(actor.log, checked)
+            validateOwner()
+          } catch (error) {
+            // A competing attempt can commit while we decode or publish and
+            // the original turn may already be gone. Only query its owner.
+            const saved = await actor.session.controlReceipt('steer', p.steerId)
+            if (saved) return matchSteer(saved)
+            throw error
+          }
+          return actor.session.steer(p.steerId, p.text, { images: refs, origin: TURN_ORIGIN_HUMAN })
         }
         if (actor)
           return kind === 'steer'
@@ -5621,9 +5670,7 @@ async function hostForWorkspace(
             return openTextEventHistory(log).steering?.find((s) => s.steerId === p.steerId)
           }))
         if (!known) reject('STEER_TARGET_CLOSED', '原回合已結束或無法接收引導。')
-        if (kind === 'steer' && (known.text !== p.text ||
-            (p.ifStartedAt !== undefined && p.ifStartedAt !== known.start)))
-          reject('STEER_ID_CONFLICT', '原引導收據不同。')
+        if (kind === 'steer') return matchSteer(known)
         if (kind === 'cancelSteer' && known.status === 'applied')
           reject('STEER_ALREADY_APPLIED', '這筆引導已納入上下文。')
         if (kind === 'cancelSteer' && known.status === 'pending')

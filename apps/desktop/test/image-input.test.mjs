@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { createDesktopHost } from '../src/host.mjs'
 import { localWorkspace } from '@ih-neo/local-session'
+import * as sessions from '@ih-neo/local-session'
 import { GIF, JPEG, PNG, WEBP, startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
@@ -395,4 +396,136 @@ it.skipIf(!runtime).each([false, true])(
     }
   },
   25000,
+)
+
+it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
+  'steers a live %s turn with ordered images, restores by steer ID and rejects changed retries',
+  async protocol => {
+    const f = await setup(protocol, { hold: true })
+    try {
+      const raw = [png, gif], images = await f.refs(raw)
+      await f.submit('root', 'Review.', choice)
+      await f.entered.promise
+      const state = await f.request('open')
+      const stamp = { attemptBirth: state.birth, ifStartedAt: state.live.start }
+      const draft = { ...stamp, steerId: 'shot', text: 'Check these', images, imageData: raw }
+      expect(state.live.imageInput).toBe(true)
+      await expect(f.request('steer', { ...draft, ifStartedAt: undefined })).rejects.toMatchObject({ code: 'INVALID_STEER' })
+      await expect(f.request('steer', { ...draft, attemptBirth: 'e'.repeat(64) })).rejects.toMatchObject({ code: 'DRAFT_SESSION_CHANGED' })
+      await expect(f.request('steer', { ...draft, ifStartedAt: stamp.ifStartedAt + 1 })).rejects.toMatchObject({ code: 'STEER_TARGET_CLOSED' })
+      await expect(f.request('steer', { ...draft, imageData: undefined })).rejects.toMatchObject({ code: 'IMAGE_DATA_REQUIRED' })
+      await expect(f.request('steer', { ...draft, imageData: [gif, png] })).rejects.toMatchObject({ code: 'IMAGE_ATTACHMENT_CHANGED' })
+      expect((await f.request('steer', draft)).images).toEqual(images)
+      f.gate.resolve()
+      expect((await f.settled('root')).type).toBe('turn/end')
+      expect(f.packets.at(-1).images).toEqual([PNG, GIF])
+      const livePackets = f.packets.length
+      const reopened = await f.reopen()
+      const steers = reopened.events.filter(e => e.fact.type === 'steer/admitted')
+      expect(steers.map(e => e.fact.images)).toEqual([images])
+      expect(JSON.stringify(reopened)).not.toContain(PNG)
+      expect(await f.request('inputImages', { steerId: draft.steerId, images })).toEqual(raw)
+      await expect(f.request('inputImages', { steerId: draft.steerId, images: images.slice(0, 1) }))
+        .rejects.toMatchObject({ code: 'IMAGE_ATTACHMENT_CHANGED' })
+      expect(await f.request('steer', { ...draft, imageData: undefined })).toMatchObject({ inputId: 'root', status: 'applied', images })
+      await expect(f.request('steer', { ...draft, images: images.slice(0, 1), imageData: [png] }))
+        .rejects.toMatchObject({ code: 'STEER_ID_CONFLICT' })
+      expect(f.packets).toHaveLength(livePackets)
+      await f.submit('after-open', 'Follow up', choice)
+      expect((await f.settled('after-open')).type).toBe('turn/end')
+      expect(await f.request('inputImages', { steerId: draft.steerId, images })).toEqual(raw)
+    } finally { await f.close() }
+  }, 30000,
+)
+
+it.skipIf(!runtime).each([true, false])('uses the active model, not the queued model, for image-only steering (vision %s)', async vision => {
+  const f = await setup('chat', { hold: true })
+  try {
+    const images = await f.refs([png])
+    await f.submit('original', 'Read.', vision ? choice : plain)
+    await f.entered.promise
+    await f.submit('queued', 'Later', vision ? plain : choice)
+    const state = await f.request('open')
+    const draft = { steerId: 'img', text: '', images, imageData: [png], ifStartedAt: state.live.start, attemptBirth: state.birth }
+    expect(state.live.imageInput).toBe(vision)
+    if (vision) await expect(f.request('steer', draft)).resolves.toMatchObject({ inputId: 'original', images, text: '' })
+    else await expect(f.request('steer', draft)).rejects.toMatchObject({ code: 'IMAGE_INPUT_UNSUPPORTED' })
+    f.gate.resolve()
+    await f.settled('queued')
+    const delivered = f.events.filter(e => e.record?.fact.type === 'steer/admitted')
+    expect(delivered).toHaveLength(vision ? 1 : 0)
+    expect(f.packets.some(p => p.images.includes(PNG))).toBe(vision)
+    if (vision) expect(f.packets.at(-1).images).toEqual([])
+    await expect(f.request('steer', { ...draft, steerId: 'late' })).rejects.toMatchObject({ code: 'STEER_TARGET_CLOSED' })
+  } finally { await f.close() }
+}, 30000)
+
+it.skipIf(!runtime).each([
+  ['decode', 'retry'], ['decode', 'conflict'], ['decode', 'closed'],
+  ['publish', 'retry'], ['publish', 'conflict'], ['publish', 'closed'],
+])(
+  'checks the committed receipt when delayed %s finishes after turn close (%s)',
+  async (stage, scenario) => {
+    const inspectStarted = Promise.withResolvers(), resume = Promise.withResolvers()
+    let delayNext = false
+    const pauseOnce = async where => {
+      if (!delayNext || where !== stage) return
+      delayNext = false
+      inspectStarted.resolve()
+      await resume.promise
+    }
+    const create = sessions.localWorkspace
+    const stub = vi.spyOn(sessions, 'localWorkspace').mockImplementation(async (...args) => {
+      const ws = await create(...args)
+      return {
+        ...ws,
+        async inspectImages(payloads, signal) {
+          const checked = await ws.inspectImages(payloads, signal)
+          await pauseOnce('decode')
+          return checked
+        },
+        images(id) {
+          const store = ws.images(id)
+          return { ...store, async publish(...args) {
+            await store.publish(...args)
+            await pauseOnce('publish')
+          } }
+        },
+      }
+    })
+    let f
+    try {
+      f = await setup('chat', { hold: true })
+      const images = await f.refs([png]), changed = await f.refs([gif])
+      await f.submit('original', 'Review.', choice)
+      await f.entered.promise
+      const state = await f.request('open')
+      const draft = { attemptBirth: state.birth, ifStartedAt: state.live.start,
+        steerId: 'same', text: '', images, imageData: [png] }
+      delayNext = true
+      const waiting = f.request('steer', draft)
+      await inspectStarted.promise
+      if (scenario !== 'closed') {
+        const other = scenario === 'conflict' ? { ...draft, images: changed, imageData: [gif] } : draft
+        await expect(f.request('steer', other)).resolves.toMatchObject({ inputId: 'original', images: other.images })
+      }
+      f.gate.resolve()
+      expect((await f.settled('original')).type).toBe('turn/end')
+      const count = f.packets.length
+      resume.resolve()
+      if (scenario === 'retry') {
+        await expect(waiting).resolves.toMatchObject({ inputId: 'original', steerId: 'same', status: 'applied', images })
+      } else {
+        await expect(waiting).rejects.toMatchObject({
+          code: scenario === 'conflict' ? 'STEER_ID_CONFLICT' : 'STEER_TARGET_CLOSED',
+        })
+      }
+      expect(f.packets).toHaveLength(count)
+      expect(f.events.filter(e => e.record?.fact.type === 'steer/admitted')).toHaveLength(scenario === 'closed' ? 0 : 1)
+    } finally {
+      resume.resolve()
+      stub.mockRestore()
+      await f?.close()
+    }
+  }, 20000,
 )

@@ -300,6 +300,100 @@ function change(f, type, expected, inputId, commandId = type, request = 11) {
 }
 
 describe('changes to a live Goal', () => {
+  it('notifies only committed human-turn tool edits and clears after a block has already disarmed the run', async () => {
+    const f = await setup()
+    const { world, store } = f
+    const created = await f.createViaTools('lead')
+    const goal_id = created.value.goal.id
+    const blocked = await f.run('update_goal', {
+      action: 'blocked', goal_id, revision: 1, blocked_reason: 'Waiting for the invoice',
+    }, 'lead', 'block')
+    expect(blocked.result.errorCode).toBeUndefined()
+    f.finishHuman('lead')
+    await f.wake()
+    expect(await world.coordinator.inspect()).toMatchObject({ state: 'blocked', activation: 'disarmed' })
+    const { seq } = await store.state()
+    const start = world.notices.length
+    const inputId = f.beginHuman('foreground')
+    const update = (args, id) => f.run('update_goal', { goal_id, ...args }, inputId, id)
+    expect((await f.run('get_goal', {}, inputId)).value.goal.phase).toBe('blocked')
+    expect((await update({ action: 'edit', revision: 2 }, 'empty')).result.errorCode).toBe('GOAL_TOOL_INVALID_UPDATE')
+    expect((await update({ action: 'clear', revision: 1 }, 'stale')).result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+    await world.coordinator.change({ inputId, action: 'clear' }, () => store.command('skip', () => undefined))
+    expect(world.notices.slice(start)).toEqual([])
+
+    // A limit edit has actor:user in the journal, but is still a model tool.
+    const edit = { action: 'edit', revision: 2, objective: 'Check the revised invoice', max_goal_rounds: 5 }
+    for (let i = 0; i < 2; i++) {
+      const edited = await update(edit, 'edit')
+      expect(edited.result.errorCode).toBeUndefined()
+      expect(edited.value.goal).toMatchObject({ revision: 3, phase: 'blocked', objective: edit.objective })
+    }
+    expect((await update({ ...edit, objective: 'Conflict' }, 'edit')).result.errorCode).toBe('GOAL_TOOL_COMMAND_CONFLICT')
+    await f.wake()
+    const notice = { type: 'goal-v3/tool-applied', sessionId: SESSION }
+    expect(world.notices.slice(start)).toEqual([{ ...notice, action: 'edit', seq: seq + 1 }])
+    for (let i = 0; i < 2; i++) {
+      const cleared = await update({ action: 'clear', revision: 3 }, 'clear')
+      expect(cleared.result.errorCode).toBeUndefined()
+      expect(cleared.value).toEqual({ goal: null })
+    }
+    f.finishHuman(inputId)
+    await f.wake()
+    expect(await store.state()).toMatchObject({ goal: null, seq: seq + 2 })
+    expect(world.notices.slice(start)).toEqual([
+      { ...notice, action: 'edit', seq: seq + 1 }, { ...notice, action: 'clear', seq: seq + 2 },
+    ])
+    expect(world.coordinator.activation()).toBe('disarmed')
+    expect(world.dispatches).toEqual([])
+  })
+
+  it.each([
+    ['pause', false], ['blocked', false], ['complete', false], ['resume', false], ['replace', false],
+    ['resume', true], ['replace', true],
+  ])('refreshes on create and %s even without an activation ledger (verified=%s)', async (action, verified) => {
+    const f = await setup()
+    const { world, store } = f
+    const inputId = f.beginHuman('operator', { verified })
+    const [, create, update] = goalV3Tools({ sessionId: SESSION, store, activation: world.coordinator,
+      originFor: id => world.origins.get(id) })
+    const ctx = { inputId, sessionId: SESSION, start: 1, request: 2, callId: 'create', signal: new AbortController().signal }
+    const notice = verified ? 'goal-v3/armed' : 'goal-v3/tool-applied'
+    const createArgs = { objective: 'Review the invoice' }
+    const saved = await create.execute(createArgs, ctx)
+    expect(saved.errorCode).toBe(verified ? undefined : 'GOAL_TOOL_ACTIVATION_FAILED')
+    const goal_id = JSON.parse(saved.content).goal.id
+    expect(world.notices).toMatchObject([{ type: notice, action: 'create' }])
+    const replay = await create.execute(createArgs, ctx)
+    expect(JSON.parse(replay.content).goal).toMatchObject({ id: goal_id, revision: 1 })
+    // Drain create's queued wake at revision 1: resume commits outside the coordinator lock before rearming.
+    await f.wake()
+    expect(world.notices).toMatchObject([{ type: notice, action: 'create' }])
+
+    const args = { goal_id, revision: 1, action,
+      ...(action === 'blocked' && { blocked_reason: 'Missing invoice' }),
+      ...(action === 'replace' && { objective: 'Review the summary instead' }) }
+    for (let i = 0; i < 2; i++) {
+      const response = await update.execute(args, { ...ctx, request: 3, callId: action })
+      expect(response.errorCode).toBe(!verified && action === 'resume' ? 'GOAL_TOOL_ACTIVATION_FAILED' : undefined)
+      await f.wake()
+      expect(world.notices).toMatchObject([{ type: notice, action: 'create' }, { type: notice, action }])
+    }
+    expect((await store.state()).seq).toBe(2)
+    expect(world.dispatches).toEqual([])
+  })
+
+  it.each(['edit', 'clear', 'replace'])('reports the automatic %s before the old round closes', async action => {
+    const f = await running()
+    const { world } = f
+    expect((await automaticUpdates(f)(action)).errorCode).toBeUndefined()
+    expect(world.notices.filter(e => e.type === 'goal-v3/tool-applied')).toEqual([
+      { type: 'goal-v3/tool-applied', sessionId: SESSION, action, seq: (await f.store.state()).seq },
+    ])
+    expect(world.dispatches).toHaveLength(1)
+    expect(world.cancels).toEqual([])
+  })
+
   it.each(['panel', 'model'])('continues a %s edit on the admitted ticket and accounts it once', async source => {
     const f = await running()
     const { coordinator, ticket, world } = f
