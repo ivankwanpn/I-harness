@@ -2,6 +2,8 @@ import type { Worker } from 'node:worker_threads'
 
 /** A host-owned lease for one agent's in-memory guest. It cannot be re-created from JSON. */
 export interface QuickJsPtcScope {
+  /** Host snapshot only; never a promise that a binding exists. */
+  status?(): 'retained' | 'cleared' | 'unknown'
   dispose(): Promise<void>
 }
 
@@ -21,6 +23,11 @@ function terminate(worker: Worker) {
 export function createQuickJsPtcScope(): QuickJsPtcScope {
   const state: State = { busy: false, closed: false }
   const scope = Object.freeze({
+    status(): 'retained' | 'cleared' | 'unknown' {
+      if (state.closed) return 'cleared'
+      if (state.busy || state.limits === undefined) return 'unknown'
+      return state.worker ? 'retained' : 'cleared'
+    },
     async dispose() {
       state.closed = true
       if (state.worker) {

@@ -44,6 +44,7 @@ import {
   allowGoalRetry,
 } from './goal-run-model.mjs'
 import { goalRoundTools, verifiedGoalObservation } from './goal-round-evidence.mjs'
+import { activeProgress } from './active-progress.mjs'
 import { localToolBatchPolicy } from './tool-repetition.mjs'
 // Host contract boundary for the experimental computer-use policy core. This
 // package is a static re-export only: no native port, approval port or tool is
@@ -2072,7 +2073,8 @@ export async function localWorkspace(directory, options = {}) {
                   }
                 : undefined,
             ),
-          openActiveTurnWindow,
+          openActiveTurnWindow: owner => openActiveTurnWindow(owner,
+            input => activeProgress(input, ptcMemory?.status(owner))),
           restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
           maxRequestBytes,
           maxParallelToolCalls,

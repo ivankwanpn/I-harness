@@ -15,7 +15,7 @@ import {
   type TurnOrigin,
 } from '@ih-neo/contracts'
 import { fitActiveStep } from './active-step.ts'
-import { narrowerHistory } from './expanded-history.ts'
+import { activeHistoryBudget, narrowerHistory } from './expanded-history.ts'
 import { inputImages, sameImages, type InputImage } from './images.ts'
 import { inputReferences, sameReferences, type InputReference } from './references.ts'
 import {
@@ -1639,11 +1639,12 @@ class Session implements TextSession {
               activeView: makeView(result.pick.candidate, result.pick.epoch),
             }
         }
-        const pick = await fit(initial)
-        if (pick && !overEstimate(pick.measurement)) return pick
-        // If completed history still prevents recovery, retry preparation against its minimum admissible view.
-        // This does not remove current operator messages or sent-but-unsettled effects.
-        if (selector) {
+        // On local pressure, give back speculative history before dropping
+        // the active tail. Never rebase the prefix for an ordinary short turn.
+        const target = !retry && selector && activeHistoryBudget(initial.window,
+          plan.project(plan.maxCoveredBatches, 'exchanges')?.originalBytes ?? 0)
+        const narrow = async (budget: number) => {
+          if (!selector) return
           const completed = this.history.completedPrefix()
           if (completed.length) {
             const narrowed = await selector(completed, {
@@ -1652,7 +1653,7 @@ class Session implements TextSession {
               start,
               text: this.history.input(id)!.text,
               signal: controller.signal,
-              maxHistoryBytes: 2,
+              maxHistoryBytes: budget,
               fitReason: reason === 'request-bytes' ? 'request-bytes' : 'estimated-input',
             })
             if (
@@ -1661,22 +1662,22 @@ class Session implements TextSession {
             ) {
               const names = new Set(tools.definitions.map((t) => t.name))
               const additions = narrowed.tools.filter((t) => !names.has(t.definition.name))
-              const smaller = await fit(
+              return fit(
                 { ...initial, prior: narrowed.messages, window: narrowed.window },
                 additions.length ? new SessionTools({ tools: additions }, tools) : tools,
               )
-              if (
-                smaller &&
-                (!pick ||
-                  !overEstimate(smaller.measurement) ||
-                  (smaller.measurement?.estimatedInputTokens ?? Infinity) <
-                    (pick.measurement?.estimatedInputTokens ?? Infinity))
-              )
-                return smaller
             }
           }
         }
-        return pick && { ...pick, preparations: probes }
+        const reclaimed = target ? await narrow(target) : undefined
+        if (reclaimed && !overEstimate(reclaimed.measurement)) return reclaimed
+        const pick = await fit(initial)
+        if (pick && !overEstimate(pick.measurement)) return pick
+        const minimum = await narrow(2)
+        const best = [pick, reclaimed, minimum].filter((c): c is NonNullable<typeof c> => !!c)
+          .sort((a, b) => (a.measurement?.estimatedInputTokens ?? Infinity) -
+            (b.measurement?.estimatedInputTokens ?? Infinity))[0]
+        return best && { ...best, preparations: probes }
       }
       const prepare = async (): Promise<ChosenStep> => {
         try {

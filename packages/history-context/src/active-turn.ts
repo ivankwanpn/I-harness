@@ -201,7 +201,10 @@ function prepareProjection(snapshot: ActiveTurnSnapshot): PreparedActiveTurn | u
 }
 
 /** One service per live input. The host supplies authoritative native messages and committed coordinates. */
-export function openActiveTurnWindow(owner: ResultOwner): ActiveTurnWindow {
+export function openActiveTurnWindow(
+  owner: ResultOwner,
+  progress?: (input: ActiveTurnInput) => string | undefined,
+): ActiveTurnWindow {
   let snapshot: ActiveTurnSnapshot | undefined
   let newestStep = owner.start
   const reader = openEvidenceReader(owner, () => snapshot)
@@ -220,7 +223,31 @@ export function openActiveTurnWindow(owner: ResultOwner): ActiveTurnWindow {
       newestStep = input.step
       snapshot = undefined
       snapshot = captureActiveTurn(input, owner.start)
-      if (snapshot) return prepareProjection(snapshot)
+      if (!snapshot) return
+      const plan = prepareProjection(snapshot)
+      if (!plan || !progress || plan.batchCount !== plan.maxCoveredBatches) return plan
+      const last = snapshot.batches.at(-1)!
+      const trailing = snapshot.messages.length - last.toIndex + (snapshot.messages.at(-1)?.role === 'user' ? 0 : 1)
+      const handoff = progress(input)
+      if (!handoff || Buffer.byteLength(handoff) > 4096) return plan
+      return Object.freeze({
+        ...plan,
+        withProgress() {
+          const base = plan.project(plan.batchCount, 'detached')
+          if (!base) return
+          // Append only to the final evidence marker, never to an operator
+          // message. The slim candidate remains available under tight limits.
+          const messages = [...base.messages]
+          const index = messages.length - trailing - 1
+          const prior = messages[index]!
+          const enriched = Object.freeze({ ...prior, content: JSON.stringify({ ...JSON.parse(prior.content), progress: handoff }) })
+          const extra = messageBytes(enriched) - messageBytes(prior)
+          if (extra >= base.savedBytes) return
+          messages[index] = enriched
+          return Object.freeze({ ...base, messages: Object.freeze(messages),
+            savedBytes: base.savedBytes - extra, projectedBytes: base.projectedBytes + extra })
+        },
+      })
     },
   })
 }

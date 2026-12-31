@@ -54,11 +54,11 @@ export async function fitActiveStep(o: Options): Promise<{ pick?: Pick; preparat
       ? (p.ready.measurement?.estimatedInputTokens ?? Infinity)
       : (p.ready.measurement?.bodyBytes ?? p.ready.measurement?.estimatedInputTokens ?? Infinity)
   }
-  async function probe(n: number, mode: ActiveTurnMode) {
+  async function probe(n: number, mode: ActiveTurnMode, progress = false) {
     o.signal.throwIfAborted()
-    const k = mode + '/' + n
+    const k = mode + '/' + n + (progress ? '/progress' : '')
     if (cache.has(k)) return cache.get(k)
-    const candidate = o.plan.project(n, mode)
+    const candidate = progress ? o.plan.withProgress?.() : o.plan.project(n, mode)
     if (!candidate) {
       cache.set(k, undefined)
       return
@@ -97,6 +97,10 @@ export async function fitActiveStep(o: Options): Promise<{ pick?: Pick; preparat
     ? ['detached']
     : ['outputs', 'exchanges', ...(max === o.plan.batchCount ? ['detached' as const] : [])]
   for (const mode of modes) {
+    if (!remote && mode === 'detached' && o.plan.withProgress) {
+      const rich = await probe(max, mode, true)
+      if (rich && !overEstimate(rich.ready.measurement)) return { pick: rich, preparations }
+    }
     const floor = await probe(max, mode)
     if (!floor) continue
     if (remote) continue

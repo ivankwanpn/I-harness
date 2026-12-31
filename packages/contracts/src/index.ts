@@ -165,6 +165,7 @@ export interface SessionTool {
 
 export type ActiveTurnMode = 'outputs' | 'exchanges' | 'detached'
 export interface ActiveTurnOriginalResult {
+  readonly outcomeUnknown?: true
   readonly request: number
   readonly callId: string
   readonly content: string
@@ -198,6 +199,8 @@ export interface PreparedActiveTurn {
   readonly batchCount: number
   readonly maxCoveredBatches: number
   project(count: number, mode: ActiveTurnMode): ActiveTurnCandidate | undefined
+  /** An optional richer text-only reset; must be priced separately from the minimum view. */
+  withProgress?(): ActiveTurnCandidate | undefined
 }
 export interface ActiveTurnWindow {
   readonly reader: SessionTool

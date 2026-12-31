@@ -629,6 +629,7 @@ export class TextHistory {
               request: fact.request,
               callId: fact.callId,
               content: fact.content,
+              ...(fact.outcomeUnknown && { outcomeUnknown: true as const }),
               ...(fact.errorCode && { errorCode: fact.errorCode }),
               ...(fact.images?.length && { images: fact.images }),
             },

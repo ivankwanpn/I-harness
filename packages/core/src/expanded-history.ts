@@ -1,6 +1,16 @@
 import type { ModelSize } from './ports.ts'
 import type { Candidate, StepHistory } from './prepare-step.ts'
 
+// Reclaim only opportunistically expanded history on local pressure. Reserve
+// one observed window of active work (not a percentage of the model limit).
+// This is a selector hint in bytes; fitActiveStep prices the actual packet.
+export function activeHistoryBudget(window: StepHistory['window'], workBytes: number) {
+  if (!window || window.budgetSource !== 'default' || !window.configuredBytes) return
+  const floor = window.configuredBytes
+  if (window.selectedBytes <= floor || window.budgetBytes <= floor) return
+  return Math.max(floor, window.selectedBytes - Math.max(floor, workBytes))
+}
+
 type Expand = (bytes: number) => Promise<StepHistory>
 type Price = (history: StepHistory) => Promise<Candidate>
 

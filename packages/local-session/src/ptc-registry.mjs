@@ -21,6 +21,11 @@ export async function programMemory(readRevision) {
     return closing
   }
   return {
+    status(ctx) {
+      if (!active || active.inputId !== ctx.inputId || active.start !== ctx.start) return 'unknown'
+      if (active.revision !== readRevision()) return 'invalidated:policy-change'
+      return active.scope.status?.() ?? 'unknown'
+    },
     async acquire(ctx) {
       if (active && (active.start !== ctx.start || active.inputId !== ctx.inputId ||
           active.revision !== readRevision())) await retire()
