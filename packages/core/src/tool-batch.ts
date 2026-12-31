@@ -11,6 +11,7 @@ export interface ToolBatchSample {
   readonly effect: ToolEffect
   readonly content: string
   readonly errorCode?: string
+  readonly outcomeUnknown?: true
 }
 export interface ToolBatchAssessment {
   /** A small host-produced JSON object. Original tool content and prior supplements stay distinct. */
@@ -68,6 +69,7 @@ export class BatchObserver {
       argumentsJson: call.argumentsJson,
       effect,
       content: result.content,
+      ...(result.outcomeUnknown && { outcomeUnknown: true as const }),
       ...(result.errorCode && { errorCode: result.errorCode }),
     }
     const last = at + 1 === batch.calls.length,

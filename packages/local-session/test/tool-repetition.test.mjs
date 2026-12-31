@@ -122,3 +122,51 @@ it('never normalizes runs with effects, unconfirmed receipts, waiting or incorre
     { tool: 'read_job' }, { tool: 'ask_user_questions' },
   ]) expect(repeated(i => [program(i, [read, { ...read, ...patch, callId: 'c2' }])])).toEqual([])
 })
+
+const saved = (offset, revision = 9, sourceSessionId = 's') => ({
+  kind: 'read', sessionId: 's', birth: 'b', offset, fieldSha256: 'field', text: 'x'.repeat(100),
+  record: { request: 1, revision, sourceSessionId, sourceBirth: 'b', ref: 'stable' },
+})
+function varying(i, name, value, args = {}, failure) {
+  const source = `// sample ${i}\n` + code
+  const step = { ...read, tool: name, args, outcome: { kind: 'success', value } }
+  if (failure) Object.assign(step, { errorCode: failure, outcome: { kind: 'error', error: { code: 'tool-error' } } })
+  return { ...program(i, [step], { scriptBytes: Buffer.byteLength(source),
+    scriptDigest: 'sha256:' + createHash('sha256').update(source).digest('hex') }), argumentsJson: JSON.stringify({ code: source }) }
+}
+
+it('warns on verified overlapping nested evidence across distinct programs without stopping', () => {
+  const run = i => [varying(i, 'read_saved_output', { ...saved(i), headAnchor: i }, { offset: i })]
+  const notices = repeated(run, 10)
+  expect(notices.map(n => n.count)).toEqual([3, 5, 8])
+  expect(notices[0]).toMatchObject({ level: 'remind', stop: undefined, tools: ['read_saved_output'] })
+  expect(notices[0].message).toContain('previous lookup')
+  const policy = localToolBatchPolicy(true)
+  const stage = request => policy.prepare({ request, results: run(request) })
+  stage(1).commit()
+  const abandoned = stage(2)
+  const committed = stage(3)
+  expect(committed.notice).toBeUndefined()
+  committed.commit()
+  expect(abandoned.commit()).toBe(false)
+  expect(stage(4).notice).toBeTruthy()
+  policy.reset()
+  expect(stage(5).notice).toBeUndefined()
+})
+
+it('separates pages, revisions, sources, changed snapshots and effective work', () => {
+  for (const page of [i => saved(i * 100), i => saved(0, i), i => saved(0, 1, String(i))])
+    expect(repeated(i => [varying(i, 'read_saved_output', page(i))])).toEqual([])
+  for (const name of ['get_goal', 'team_task_list', 'list_agents', 'read_git_changes']) {
+    expect(repeated(i => [varying(i, name, { revision: i })])).toEqual([])
+    expect(repeated(i => [varying(i, name, { revision: 1 })])[0].tools).toEqual([name])
+  }
+  const file = (i, version, offset = 0) => varying(i, 'read_file', { version, path: 'a', bytesRead: 100, offset })
+  expect(repeated(i => [file(i, 'v1')])[0].level).toBe('remind')
+  expect(repeated(i => [file(i, String(i))])).toEqual([])
+  expect(repeated(i => [file(i, 'v1', 100 * i)])).toEqual([])
+  expect(repeated(i => [i === 3 ? { ...file(i, 'v1'), effect: 'execute' } : file(i, 'v1')])).toEqual([])
+  expect(repeated(i => [varying(i, 'check_local_command', { status: 'running' })])).toEqual([])
+  expect(repeated(i => [varying(i, 'read_history', null, { previous: true }, 'HISTORY_REF_UNAVAILABLE')])[0].message)
+    .toContain('unavailable history')
+})

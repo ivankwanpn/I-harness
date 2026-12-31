@@ -1,3 +1,4 @@
+import { evidencePreview } from './repeated-evidence.mjs'
 import { createRepeatToolGuard } from '@ih-neo/repeat-tool-guard'
 import { readToolContext } from '@ih-neo/contracts'
 import { programReceipts } from './ptc-receipts.mjs'
@@ -82,14 +83,21 @@ export function localToolBatchPolicy(automatic) {
     mode: automatic ? 'pause' : 'remind',
     restartOnSuccess,
   })
+  let evidence
   return {
-    reset: () => guard.reset(),
+    reset() { guard.reset(); evidence = undefined },
     prepare(batch) {
       const results = batch.results.map(repeatSample)
       // A committed empty sample clears the streak. A discarded preview
       // must leave it intact, just like a normal batch.
       const planned = guard.prepare({ ...batch, results: results.every(Boolean) ? results : [] })
-      if (!planned.notice) return { commit: planned.commit }
+      const preview = evidencePreview(evidence, batch)
+      const commit = () => {
+        if (!planned.commit()) return false
+        evidence = preview.next
+        return true
+      }
+      if (!planned.notice) return preview.notice ? { commit, notice: JSON.stringify(preview.notice) } : { commit }
       const advisory = results.some((r, i) => r !== batch.results[i])
       const n = advisory ? { ...planned.notice, level: 'remind' } : planned.notice
       const message =
@@ -105,7 +113,7 @@ export function localToolBatchPolicy(automatic) {
               ? ' Matching output does not prove a write or other effect was harmless to repeat.'
               : '')
       return {
-        commit: planned.commit,
+        commit,
         notice: JSON.stringify({ ...n, message }),
         ...(n.level === 'pause' && { stopCode: 'TOOL_REPEAT_NO_PROGRESS' }),
       }
