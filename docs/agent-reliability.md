@@ -1,5 +1,19 @@
 # 長回合驗證 · Long-running Agent Reliability
 
+## RC.12 · 縮減後的 Team 完成通知
+
+在已安裝鎖定依賴的工作樹使用 Node 24 執行：
+
+```sh
+node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 packages/local-session/test/teammates-delivery.test.mjs apps/desktop/test/teammates-notice-interruption.test.mjs
+```
+
+合成長回合採用真正的 Session Core、縮減和模型呈現流程，模型與工具均為本機夾具。在一次 detached 縮減後送入五筆不同的完成通知。應確認引導全文可見、只啟動一個主回合、七次合成模型步驟、五個等待喚醒均取消。再取結束時尚未取消的紀錄模擬冷啟動，仍須能分辨五筆已呈現訊息。不要以實際使用者的對話建立測試檔。
+
+另測缺少縮減紀錄、非唯一讀數、投影邊界、路由或內容不符、只看過部分名單及未完成的後續步驟等反例。只有能驗證其完整呈現的通知才可退列。這是避免不必要的喚醒，不是保證模型讀懂了報告，也不是保證某個 Token 節省比例。
+
+**English.** In a synthetic session with a real detached cut, five later Team completions should be visible in the lead's requests without starting five more turns. The live and restored paths must agree. A retry, partial report or unverifiable presentation must leave the notification available. These tests use local fixtures, not a paid model.
+
 ## RC.11 · 混合回查與實際驗收入口
 
 在安裝鎖定依賴的 RC.11 工作樹執行 `node --no-experimental-sqlite packages/local-session/test/agent-reliability.mjs --mixed`。對照 RC.10 時，在對應提交 `2f996913` 的獨立工作樹中只複製該測試，另加 `--rc10`；基準旗標只用於驗證舊結果。原始不帶旗標的案例仍測試單純回查。

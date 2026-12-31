@@ -92,21 +92,21 @@ async function completionReads(history, source, ctx) {
   const position = { anchor: entry.anchor, at: entry.at, callIndex: batch.calls.length - 1,
     sequence: history.headRevision + 1, sentRead: source.programReads?.get(ctx.callId) }
   const reads = []
-  for (const call of program.calls.slice(0, -1)) {
+  for (const [i, call] of program.calls.slice(0, -1).entries()) {
     if (todoTools.has(call.tool)) {
       if (!settledTodo(call, source.isSessionLocalWrite?.(call.tool))) return false
       continue
     }
     if (call.effect !== 'read' || canChangeFiles.has(call.tool) || progressTools.has(call.tool)) return false
     const read = programRead(call, program.runId, ctx, position)
-    if (read) reads.push(read)
+    if (read) reads.push({ ...read, partialIndex: i + 1 })
   }
   return reads
 }
 
 // Only tool requests and their own native results have standing. Inspected
 // program values, replay tools, model prose and summaries are never receipts.
-function operations(history, turn, owner = {}) {
+function operations(history, turn, { assignmentIndex, ...owner } = {}) {
   const items = []
   if (!turn.start) return items
   const pending = new Map()
@@ -145,7 +145,8 @@ function operations(history, turn, owner = {}) {
     if (fact.type !== 'tool/result') continue
     pending.delete(fact.request + ':' + fact.callId)
     const request = history.entryAt(fact.request)?.record.fact
-    const original = request?.calls?.find(call => call.id === fact.callId)
+    const callIndex = request?.calls?.findIndex(call => call.id === fact.callId)
+    const original = request?.calls?.[callIndex]
     if (!original || request.start !== fact.start || request.inputId !== fact.inputId) continue
     const entries = original.name === 'run_code'
       ? programReceipts(original, fact)
@@ -156,7 +157,7 @@ function operations(history, turn, owner = {}) {
       // Never use a reference project or an unknown result for workspace evidence.
       if (call.name === 'read_file' && (args?.sourceId != null || value?.sourceId != null || result.outcomeUnknown)) continue
       items.push({
-        name: call.name, args, result, value, at, sequence: i,
+        name: call.name, args, result, value, at, sequence: i, callIndex, assignmentIndex,
         ...(index && { outerCallId: fact.callId }),
         ref: { ...owner, anchor, ...(index && { index }) },
       })
@@ -347,14 +348,14 @@ async function childOperations(source, root, items, signal) {
     } else if ((name === 'subagent' || name === 'send_message') && value?.accepted === true) {
       const member = name === 'subagent' ? value.member : value.target
       if (member?.parentId !== root.sessionId || !member.id) continue
-      assignments.push({ memberId: member.id, assignment: ref.anchor,
+      assignments.push({ memberId: member.id, assignment: ref.anchor, assignmentIndex: ref.index,
         message: name === 'subagent' ? args?.prompt : args?.message,
         turnId: name === 'subagent' ? null : value.messageId })
     }
   }
   const snapshots = new Map()
   const rows = []
-  for (const { memberId, turnId, message, assignment } of assignments) {
+  for (const { memberId, turnId, message, assignment, assignmentIndex } of assignments) {
     const id = teammateChildSessionId(root, memberId)
     if (!snapshots.has(id)) {
       const child = await source.activityGeneration(id, signal)
@@ -369,7 +370,7 @@ async function childOperations(source, root, items, signal) {
     // message id links it independently of the earlier delivery.
     if (turnId === null && received.has(memberId) && !received.get(memberId).has(turn.inputId) &&
         !assignments.some(a => a.memberId === memberId && received.get(memberId).has(a.turnId))) return
-    rows.push(...operations(history, turn, { memberId, turnId: turn.inputId, assignment }))
+    rows.push(...operations(history, turn, { memberId, turnId: turn.inputId, assignment, assignmentIndex }))
   }
   return rows
 }
@@ -399,10 +400,55 @@ const stableVersion = /版本\s*(?:未(?:改)?[變变]|不[變变]|一致)|\bver
 const crossTurn = /(?:跨|不同的?)\s*(?:回合|[輪轮]次?)|\b(?:across|between|different|separate)\s+(?:(?:two|different|separate)\s+)?(?:turns|rounds)\b/iu
 
 function fileFailure(path, reason) {
+  if (!path) return missing('An unnamed file ' + reason)
   const name = fileKey(path)
   const safe = name.length <= 180 && name.split('/').every(part =>
-    /^[\p{L}\p{N}\p{M}_. -]+$/u.test(part) && part !== '.' && part !== '..')
+    /^[\p{L}\p{N}\p{M}_. -]+$/u.test(part) && part === part.trim() && !part.startsWith('.') && !part.endsWith('.') &&
+    !/^(?:con|prn|aux|nul|com\d|lpt\d) *(?:\.|$)/i.test(part.normalize('NFKC')))
   return missing((safe ? 'File "' + name + '"' : 'The requested file') + ' ' + reason)
+}
+
+// Only journal coordinates and host-enumerated slots. Never print IDs, tool
+// arguments, guest output or a ref copied from a file/check result payload.
+const receiptAnchor = value => typeof value === 'string' && /^[1-9]\d{0,15}\.[a-f0-9]{64}$/.test(value)
+  ? value : 'unavailable'
+
+function receiptLocation({ name, ref, callIndex, assignmentIndex, partialIndex, pinIndex, pending }) {
+  const kind = writes.has(name) ? 'write' : name === 'read_file' ? 'read' : name === 'script-result' ? name : 'check'
+  const liveRead = name === 'read_file' && partialIndex !== undefined
+  const fields = [ref.memberId ? 'child' : 'lead', kind]
+  if (ref.memberId) {
+    fields.push('assignment=' + receiptAnchor(ref.assignment))
+    if (assignmentIndex) fields.push('assignmentIndex=' + assignmentIndex)
+  }
+  fields.push((liveRead || pending ? 'requestAnchor=' : 'anchor=') + receiptAnchor(ref.anchor))
+  if (ref.index) fields.push('index=' + ref.index)
+  else fields.push('callIndex=' + (callIndex ?? ref.callIndex))
+  if (liveRead) fields.push('partialIndex=' + partialIndex)
+  if (pinIndex !== undefined) fields.push('pinIndex=' + pinIndex)
+  return fields.join(' ')
+}
+
+function pinReason(error) {
+  switch (error?.code) {
+    case 'ENOENT': return 'is missing at readback (ENOENT).'
+    case 'FILE_NOT_FOUND': return 'is missing at readback (FILE_NOT_FOUND).'
+    case 'FILE_CHANGED':
+    case 'STALE_PROPOSAL': return 'changed since the recorded version. Read it again.'
+    default: return 'could not be read back at the recorded version.'
+  }
+}
+
+function pinFailure({ path, version: expected }, need, row, reason, read) {
+  const receipts = [receiptLocation(row)]
+  if (read && read !== row) receipts.push(receiptLocation(read))
+  if (version(expected)) receipts.push('version=' + expected.slice(0, 12))
+  return {
+    ...fileFailure(need ? path : '', reason + ' [' + receipts.join('; ') + ']'),
+    // Compare the actual pin, not the redacted label, the latest request,
+    // the set of other receipts or a possibly changing filesystem error.
+    missingFile: digest(JSON.stringify(['pin', path, expected])),
+  }
 }
 
 // Inside a list, "read.js" is a filename. A Chinese verb or negation can
@@ -738,7 +784,7 @@ function reportRead(items, write, limit) {
       continue
     hash.update(data.subarray(offset - file.offset, wanted - file.offset))
     offset = Math.min(end, wanted)
-    if (offset === wanted) return { read: row.ref, sha256: hash.digest('hex') }
+    if (offset === wanted) return { read: row.ref, receipt: row, sha256: hash.digest('hex') }
   }
 }
 
@@ -924,7 +970,7 @@ function scriptOutcome(items, path, { from, to }, ctx) {
   if (!count || prior.text.length + count * (to.length - from.length) !== final.text.length ||
       prior.text.replaceAll(from, to) !== final.text) return
   return {
-    ...after[0], name: 'script-result', ref: op.ref, sequence: op.sequence,
+    ...after[0], name: 'script-result', ref: op.ref, sequence: op.sequence, callIndex: op.callIndex,
     baseline: { ...prior.ref, version: prior.first.version, sha256: digest(prior.text) },
   }
 }
@@ -1109,10 +1155,17 @@ async function inspect(source, goal, ctx, events) {
     requestedReads.set(read.value.path, read)
   }
   let read
-  const pin = async (path, version, offset = 0, maxBytes = 4) => {
-    if (source.proposal) return source.proposal.readFilePage({ path, version, revision, offset, maxBytes }, ctx.signal)
-    read ??= await workspaceFileReader(source.workspace, source.info)
-    return read({ path, version, offset, maxBytes }, ctx.signal)
+  const pin = async (path, expected, offset = 0, maxBytes = 4) => {
+    if (!source.proposal) read ??= await workspaceFileReader(source.workspace, source.info)
+    const args = { path, version: expected, offset, maxBytes }
+    const page = source.proposal
+      ? await source.proposal.readFilePage({ ...args, revision }, ctx.signal) : await read(args, ctx.signal)
+    // A host may return a different version rather than throwing on a stale pin.
+    if (page?.version !== expected) {
+      if (!version(page?.version)) throw Error('Unconfirmed file version')
+      throw Object.assign(Error('Changed file version'), { code: 'FILE_CHANGED' })
+    }
+    return page
   }
   const tested = new Set()
   for (const { tool, id, status, files: pins, row, failure, revision, project, jobId, runner, terminal } of checks.values()) {
@@ -1134,10 +1187,11 @@ async function inspect(source, goal, ctx, events) {
           return missing('The workspace check did not verify every final file version. Read the changed files and verify again.')
       }
     }
-    for (const { path, version } of pins ?? []) {
-      if (!/^[a-f0-9]{64}$/.test(version) || source.proposal) return missing('Invalid workspace evidence.')
+    for (const [pinIndex, { path, version }] of (pins ?? []).entries()) {
+      if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version) || source.proposal) return missing('Invalid workspace evidence.')
       const target = fileKey(path)
-      const ceiling = required.targets.get(target)?.readCeiling
+      const need = required.targets.get(target)
+      const ceiling = need?.readCeiling
       if (ceiling && ceiling < 4) {
         // The smallest native page is safe only for a pinned file known to fit.
         const file = [...files.values(), ...requestedReads.values()].find(row =>
@@ -1146,7 +1200,19 @@ async function inspect(source, goal, ctx, events) {
         if (!Number.isSafeInteger(size) || size < 0 || size > ceiling)
           return fileFailure(path, 'cannot be verified within the requested prefix.')
       }
-      await pin(path, version)
+      try {
+        await pin(path, version)
+      } catch (error) {
+        ctx.signal.throwIfAborted()
+        // This pin can fail before the final file loop. If there is no
+        // matching operation, locate only the check and its own pin slot.
+        const write = files.get(path)
+        const read = items.findLast(item => item.name === 'read_file' && !item.result.errorCode &&
+          item.args?.path === path && item.value?.path === path && item.value.version === version &&
+          item.ref.memberId === ref.memberId && precedes(item, row))
+        const receipt = write?.value.version === version ? write : read ?? { ...row, pinIndex }
+        return pinFailure({ path, version }, need, receipt, pinReason(error), read)
+      }
       tested.add(path)
       versions.push(version)
     }
@@ -1164,7 +1230,8 @@ async function inspect(source, goal, ctx, events) {
     const report = comparisons.get(fileKey(path)) ?? reportRead(items, write, limit)
     const covered = tested.has(path) || (revision && checks.size)
     const named = need || objectives.some(text => text.includes(path))
-    const label = named ? path : ''
+    // An incidental substring can still demand a read, not disclose a name.
+    const label = need ? path : ''
     if (named && write.name !== 'read_file') {
       const empty = totalBytes === 0
       if (empty !== !!need?.empty) return fileFailure(label, empty ? 'is empty.' : 'was requested empty.')
@@ -1178,11 +1245,10 @@ async function inspect(source, goal, ctx, events) {
       sha256 = await deliveredDigest(pin, write, limit)
     } catch (error) {
       ctx.signal.throwIfAborted()
-      return fileFailure(label, error?.code === 'FILE_CHANGED' ? 'changed since the recorded version. Read it again.' :
-        'could not be read back at the recorded version.')
+      return pinFailure(write.value, need, write, pinReason(error), report?.receipt)
     }
     if (!sha256 || (report && report.sha256 !== sha256))
-      return fileFailure(label, 'does not match the recorded contents at that version.')
+      return pinFailure(write.value, need, write, 'does not match the recorded contents at that version.', report?.receipt)
     proof.push({ kind: write.name === 'script-result' ? 'script-result' : 'file', ...write.ref, version, sha256,
       ...(write.name === 'script-result' && { baseline: write.baseline }), ...(report && { read: report.read }),
       ...(limit && limit < totalBytes && { readBytes: limit, totalBytes }),

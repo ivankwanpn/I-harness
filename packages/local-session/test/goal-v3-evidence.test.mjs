@@ -44,10 +44,10 @@ function transcript(id, inputId, source, text) {
       calls: [{ id: callId, name, argumentsJson: JSON.stringify(args) }] })
     return { sessionId: id, start, inputId, request, callId, signal }
   }
+  const settle = ({ request, callId }, output) => facts.push({ type: 'tool/result', inputId, start, request, callId, ...output })
   const record = (name, args, result, extra = {}) => {
     const { request: revision, callId } = request(name, args)
-    facts.push({ type: 'tool/result', inputId, start, request: revision, callId,
-      content: JSON.stringify(result), ...extra })
+    settle({ request: revision, callId }, { content: JSON.stringify(result), ...extra })
     return { request: revision, callId }
   }
   const finish = () => facts.push({ type: 'turn/end', inputId, start, answer: 'All passed.' })
@@ -84,10 +84,10 @@ function transcript(id, inputId, source, text) {
   }
   const enqueue = (text, origin) =>
     facts.push({ type: 'input/admitted', inputId: 'queued-' + facts.length, origin, text })
-  return { log, request, record, finish, next, steer, interrupted, enqueue }
+  return { log, request, record, settle, finish, next, steer, interrupted, enqueue }
 }
 
-function fixture(objective, { budgetTokens = null, source = {}, currentOrigin = origin, inputText = objective } = {}) {
+function fixture(objective, { budgetTokens = null, source = {}, currentOrigin = origin, inputText = objective, activation } = {}) {
   const history = transcript(sessionId, 'round', currentOrigin, inputText)
   let state = replaySessionGoalV3(sessionId)
   const stored = new Map()
@@ -112,7 +112,7 @@ function fixture(objective, { budgetTokens = null, source = {}, currentOrigin = 
   const snapshots = new Map()
   let childReads = 0
   const [,, update] = goalV3Tools({
-    sessionId, store,
+    sessionId, store, activation,
     originFor: () => currentOrigin,
     evidenceSource: {
       log: history.log,
@@ -154,12 +154,17 @@ function fixture(objective, { budgetTokens = null, source = {}, currentOrigin = 
     history.next(currentOrigin, text)
   }
   let ctx, completionRevision
-  const complete = (options = {}) => {
+  const complete = async (options = {}) => {
     completionRevision ??= state.goal.ref.revision
     const args = { goal_id: 'A', revision: completionRevision, action: 'complete', ...options.args }
     ctx ??= options.context ?? history.request('update_goal', args, 'All passed.')
     expect(history.log.history().inputs[0].start).toBe(2)
-    return update.execute(args, ctx)
+    const output = await update.execute(args, ctx)
+    if (options.commit) {
+      history.settle(ctx, output)
+      ctx = undefined
+    }
+    return output
   }
   return { ...history, delegate, complete, continueAfter, reply, childReads: () => childReads, goal: () => state.goal, apply }
 }
@@ -1200,6 +1205,11 @@ it.each(['reversed', 'missing page', 'unsettled', 'failed', 'wrong file', 'diffe
     callId: scenario === 'wrong run' ? 'ptc:other:cb' : 'ptc:r:cb' }
   const result = await f.complete({ context })
   expect(result.errorCode, result.content).toBe(scenario === 'reversed' ? undefined : pending)
+  if (scenario === 'changed on disk') {
+    expect(result.content).toContain('lead read requestAnchor=' + f.log.history().entryAt(outer.request).anchor)
+    expect(result.content).toContain('callIndex=0 partialIndex=2')
+    expect(result.content).not.toMatch(/ptc-call|innerCallId|first part|second part/)
+  }
   if (scenario === 'reversed') {
     const [proof] = f.goal().completion.evidence
     expect(JSON.parse(proof)).toMatchObject({ kind: 'file', version: first.version,
@@ -1496,6 +1506,7 @@ it('pins only observed files, detects a change during the check and refuses obso
   const original = await read({ path: file }, signal)
   const f = fixture('checkId=invoice', { source: { workspace } })
   f.record('read_file', { path: file }, original)
+  const anchor = lastAnchor(f)
   const confirm = await checkedWorkspaceFiles(f.log.history(), { inputId: 'round', start: 2, request: 5, signal }, workspace)
   const checkedFiles = await confirm()
   await writeFile(path.join(workspace, file), 'changed after check')
@@ -1504,7 +1515,11 @@ it('pins only observed files, detects a change during the check and refuses obso
     kind: 'workspace-check-receipt', checkId: 'invoice', status: 'passed', exitCode: 0,
     closeObserved: true, truncated: false, checkedFiles,
   })
-  expect((await f.complete()).errorCode).toBe(pending)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain('An unnamed file changed since the recorded version')
+  expect(result.content).toContain('lead read anchor=' + anchor)
+  expect(result.content).not.toContain(file)
 })
 
 const timelineNames = ['timeline.mjs', 'timeline.test.mjs']
@@ -2228,6 +2243,181 @@ it.each(['../sensitive.md', '/private/sensitive.md', 'token=sensitive.md'])(
     expect(result.content).not.toContain('sensitive')
   },
 )
+
+function lastAnchor({ log }) {
+  const history = log.history()
+  return history.entryAt(history.headRevision).anchor
+}
+
+it.each(['missing', 'stale'])('keeps a %s unnamed native write open and reports the same pin on retry', async mode => {
+  const missingEvidence = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+  const activation = { activation: () => 'armed', canArm: () => true, arm: async () => true, missingEvidence }
+  const draft = 'private-draft.md'
+  const f = await filePair('Deliver final.md.', ['final.md', draft], { activation })
+  const read = await workspaceFileReader(f.workspace)
+  for (const name of ['final.md', draft]) {
+    const page = await read({ path: name }, signal)
+    f.record('create_workspace_file', { path: name, content: page.content }, {
+      path: name, bytes: page.totalBytes, version: page.version, anchor: 'forged', index: 99, memberId: 'private',
+    })
+    if (name === 'final.md') await f.recordRead(0)
+  }
+  const anchor = lastAnchor(f)
+  const file = path.join(f.workspace, draft)
+  if (mode === 'missing') await rm(file)
+  else await writeFile(file, 'private replacement')
+  const first = await f.complete({ commit: true })
+  expect(first.errorCode).toBe(pending)
+  expect(first.content).toContain('An unnamed file')
+  expect(first.content).toContain('lead write anchor=' + anchor + ' callIndex=0')
+  expect(first.content).toContain(mode === 'missing' ? 'ENOENT' : 'changed since the recorded version')
+  expect(first.content).not.toMatch(/private|final\.md|forged|index=99/i)
+  expect(first.content).not.toContain(f.workspace)
+
+  f.continueAfter()
+  if (mode === 'stale') await rm(file)
+  f.record('run_command', { command: 'node private-cleanup.js' }, { ...nodeSuccess, stdout: 'private: deleted' })
+  f.record('read_saved_output', {}, { deleted: true, temporary: true, anchor, path: draft })
+  const again = await f.complete()
+  expect(again.errorCode).toBe(pending)
+  expect(again.content).toContain('ENOENT')
+  expect(again.content).toContain('lead write anchor=' + anchor)
+  expect(again.content).toContain('automatic continuation will stop')
+  expect(again.content).not.toMatch(/private|deleted|temporary/i)
+  expect(missingEvidence).toHaveBeenCalledTimes(2)
+  const [a, b] = missingEvidence.mock.calls
+  expect(a[0]).not.toBe(b[0])
+  expect(a[3]).toMatch(/^[a-f0-9]{64}$/)
+  expect(b[3]).toBe(a[3])
+  expect(again.content).not.toContain(b[3])
+  expect(f.goal().status).toBe('active')
+})
+
+// Distinct inner slots share one native result. The guest value and IDs
+// deliberately disagree with (or must stay out of) the refusal's locator.
+function pinProgram(history, steps) {
+  const code = '/* private script */ ' + steps.map(([tool]) => `await tools.${tool}(args)`).join('; ')
+  history.record('run_code', { code }, {
+    type: 'ptc/run', version: 1, registry: true, status: 'completed', partial: false, runId: 'private-run',
+    scriptBytes: Buffer.byteLength(code), scriptDigest: 'sha256:' + createHash('sha256').update(code).digest('hex'),
+    value: { anchor: 'forged', assignment: 'forged', index: 99, temporary: true },
+    calls: steps.map(([tool, args, value, effect], i) => ({
+      callId: 'private-call-' + i, tool, args, effect, status: 'settled', dispatched: true, handlerInvoked: true,
+      started: true, ignoredSettlement: false, outcome: { kind: 'success', value },
+    })),
+  })
+  return lastAnchor(history)
+}
+
+it.each(['missing', 'stale', 'superseded'])('locates the exact child assignment and %s draft version', async mode => {
+  const name = 'private-draft.md'
+  const f = await filePair('Review the results.', [name])
+  const author = f.delegate('private-author', 'private-turn', 'implementer')
+  const message = 'private follow-up'
+  author.next(childOrigin, message)
+  const messageId = author.log.history().inputs[1].inputId
+  const target = { id: 'private-author', parentId: sessionId }
+  const unrelated = ['find_files', { query: 'private' }, { items: [] }, 'read']
+  const assignment = pinProgram(f, [unrelated,
+    ['send_message', { target: target.id, message }, { accepted: true, target, messageId }, 'write'],
+  ])
+  const read = await workspaceFileReader(f.workspace)
+  const page = await read({ path: name }, signal)
+  const anchor = pinProgram(author, [unrelated,
+    ['create_workspace_file', { path: name, content: page.content },
+      { path: name, bytes: page.totalBytes, version: page.version }, 'write'],
+    ['read_file', { path: name }, page, 'read'],
+  ])
+  const file = path.join(f.workspace, name)
+  if (mode === 'missing') await rm(file)
+  else await writeFile(file, 'private final revision')
+  let latest
+  if (mode === 'superseded') {
+    latest = await read({ path: name }, signal)
+    author.record('edit_workspace_file', { path: name, version: page.version, oldText: page.content, newText: latest.content },
+      { path: name, bytes: latest.totalBytes, version: latest.version })
+    author.record('read_file', { path: name }, latest)
+  }
+  author.deliver(messageId)
+  const result = await f.complete()
+  if (latest) {
+    expect(result.errorCode, result.content).toBeUndefined()
+    expect(f.goal().completion.evidence.map(item => JSON.parse(item).version)).toEqual([latest.version])
+    return
+  }
+  expect(result.errorCode).toBe(pending)
+  const location = `assignment=${assignment} assignmentIndex=2 anchor=${anchor}`
+  expect(result.content).toContain(`child write ${location} index=2`)
+  expect(result.content).toContain(`child read ${location} index=3`)
+  expect(result.content).toContain('version=' + page.version.slice(0, 12))
+  expect(result.content).not.toContain(page.version)
+  expect(result.content).toContain('An unnamed file')
+  expect(result.content).toContain(mode === 'missing' ? 'ENOENT' : 'changed since the recorded version')
+  expect(result.content).not.toMatch(/private|forged|index=99|temporary/i)
+  expect(result.content).not.toContain(f.workspace)
+  expect(f.goal().status).toBe('active')
+})
+
+it.each([
+  ['Read', 'final.md'], ['Deliver', 'final.md'], ['Read', '.private/hidden.md'], ['Deliver', 'private=hidden.md'],
+])('refuses an explicitly requested missing file after matching receipts: %s %s', async (action, name) => {
+  const f = await filePair(action + ' `' + name + '`.', [name])
+  let write
+  if (action === 'Deliver') {
+    const page = await (await workspaceFileReader(f.workspace))({ path: name }, signal)
+    f.record('create_workspace_file', { path: name, content: page.content },
+      { path: name, bytes: page.totalBytes, version: page.version })
+    write = lastAnchor(f)
+  }
+  await f.recordRead(0)
+  const read = lastAnchor(f)
+  await rm(path.join(f.workspace, name))
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain(name === 'final.md' ? 'File "final.md"' : 'The requested file')
+  expect(result.content).toContain('ENOENT')
+  if (write) expect(result.content).toContain('lead write anchor=' + write)
+  expect(result.content).toContain('lead read anchor=' + read)
+  expect(result.content).not.toMatch(/unnamed|private|hidden/i)
+  expect(f.goal().status).toBe('active')
+})
+
+it.each(['unknown error', 'different version'])('reports an original read on %s without trusting text or IDs', async mode => {
+  const page = { path: 'report.md', version: revision, offset: 0, totalBytes: 7, content: 'private' }
+  const f = fixture('Read report.md.', { source: { proposal: {
+    ...source.proposal, async readFilePage() {
+      if (mode === 'different version') return { ...page, version: 'b'.repeat(40) }
+      throw Object.assign(Error('ENOENT private-path private-command'), { code: 'private-error' })
+    },
+  } } })
+  f.record('read_file', { path: page.path }, { ...page, ref: { anchor: 'forged', index: 99 } })
+  const anchor = lastAnchor(f)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain(mode === 'different version' ? 'changed since the recorded version' :
+    'could not be read back at the recorded version')
+  expect(result.content).toContain('lead read anchor=' + anchor)
+  expect(result.content).not.toMatch(/ENOENT|private|forged|index=99/i)
+})
+
+it('locates a check-only pin without attributing it to a later single-file read', async () => {
+  const name = 'private-check.md'
+  const f = await filePair('Run checkId=invoice.', [name])
+  const page = await (await workspaceFileReader(f.workspace))({ path: name }, signal)
+  f.record('read_files', { paths: [name] }, { files: [page] })
+  f.record('run_workspace_check', { checkId: 'invoice' }, {
+    kind: 'workspace-check-receipt', checkId: 'invoice', status: 'passed', exitCode: 0, closeObserved: true,
+    truncated: false, checkedFiles: [{ path: name, version: page.version }], argv: ['private-command'],
+  })
+  const anchor = lastAnchor(f)
+  await f.recordRead(0)
+  await rm(path.join(f.workspace, name))
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain('ENOENT')
+  expect(result.content).toContain(`lead check anchor=${anchor} callIndex=0 pinIndex=0`)
+  expect(result.content).not.toMatch(/private|lead read|lead write/i)
+})
 
 it.each(['current', 'stale', 'missing', 'partial', 'mismatched', 'paged'])('checks a %s reread of the delivered report', async mode => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-goal-proof-'))

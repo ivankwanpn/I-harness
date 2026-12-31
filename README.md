@@ -4,7 +4,7 @@
 
 > **Windows x64 正式版 v0.2.1**　[更新內容與下載](docs/releases/v0.2.1.md)。Windows 執行檔未簽章，安裝前請核對 SHA-256。
 
-> [試用 v0.2.2-neo-rc.11 候選版](docs/releases/v0.2.2-neo-rc.11.md)　批次讀取也能辨識重讀，明確的專案指示與版號替換可核對成果。
+> [v0.2.2-neo-rc.12 開發版說明](docs/releases/v0.2.2-neo-rc.12.md)　改善長回合的 Team 報告投遞與 Goal 收據診斷。
 
 I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理查找程式碼、解釋行為或修改檔案，並在右側查看原文和工具結果。
 

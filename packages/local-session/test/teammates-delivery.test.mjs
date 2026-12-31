@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { commitLogJournal, openTextEventHistory, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { acknowledgeInterruptedTurn, cancelQueuedInput, openTextSession } from '@ih-neo/core'
-import { isPageableToolOutput, openToolResultPages } from '@ih-neo/history-context'
+import { isPageableToolOutput, openActiveTurnWindow, openToolResultPages } from '@ih-neo/history-context'
 import { makeCompletionMessageId } from '@ih-neo/teammates'
 import { completedContext } from '../src/completed-inputs.mjs'
 import { presentModel } from '../src/model-presentation.mjs'
@@ -708,4 +708,177 @@ it.each([false, true])('requires a successful nested observation and its complet
   expect(await program({ scriptDigest: 'sha256:' + '0'.repeat(64) })).toEqual([])
   expect(await program({ status: 'failed' })).toEqual([])
   expect(await program({ partial: true })).toEqual([])
+})
+
+// Use real committed steering and model coordinates. The input is queued once;
+// delivering it during the lead's flight must not cause a second model turn.
+function carriedReports({ count = 1, textOverride, seen = true, fromHuman = false, otherBinding = false } = {}) {
+  const inputId = 'long-task', start = 2
+  const binding = { version: 1, profile: 'p', model: 'main', fingerprint: 'd'.repeat(64) }
+  const facts = [
+    { type: 'input/admitted', inputId, text: 'Review.', origin: { kind: 'human' }, binding },
+    { type: 'turn/start', inputId },
+  ]
+  const next = (id, name = 'read_file', data = 'ok') => {
+    const request = facts.push({ type: 'tool/request', inputId, start, text: '', calls: [{ id, name, argumentsJson: '{}' }] })
+    return facts.push({ type: 'tool/result', inputId, start, request, callId: id, content: data })
+  }
+  const step = next('archived')
+  const cut = { step, epoch: 1, throughRevision: step, mode: 'detached', coveredBatches: 1,
+    coveredCalls: 1, coveredErrors: 0, reason: 'estimated-input', originalBytes: 9800, projectedBytes: 800, savedBytes: 9000 }
+  const presented = (at, outcome) => ({ inputId, start, step: at, status: 'completed',
+    inputMeter: { outcome, attempts: 1 }, activeContext: { ...cut } })
+  const rows = [presented(step, 'tools')], ids = []
+  for (let i = 0; i < count; i++) {
+    const after = next('observe-' + i, i === 0 ? 'wait_agent' : 'read_file', JSON.stringify(i === 0 ? wait : {}))
+    const key = 'teammate:' + id(i === 0 ? 'shown' : 'shown-' + i)
+    ids.push(key)
+    facts.push({ ...notice, inputId: key, binding: otherBinding ? { ...binding, fingerprint: 'a'.repeat(64) } : binding })
+    if (seen) {
+      facts.push({ type: 'steer/admitted', inputId, start, steerId: key, text: textOverride ?? text,
+        origin: fromHuman ? { kind: 'human' } : notice.origin })
+      facts.push({ type: 'steer/applied', inputId, start, after, steerIds: [key] })
+    }
+    rows.push(presented(facts.length, i === count - 1 ? 'end' : 'tools'))
+  }
+  // This wait result has identical text, but was not an applied host steer.
+  facts.push({ ...notice, binding }, { type: 'turn/end', inputId, start, answer: 'Done.' })
+  return { log: journal(facts)(), inputId, ids, rows, facts }
+}
+
+async function deliveryPaths({ log, facts, rows }) {
+  const history = openTextEventHistory(log)
+  const live = createTeamPresentationIndex()
+  for (const reading of rows) live.observe({ type: 'model/presentation', reading })
+  const cold = await settledTeamNoticeIds(log, root, teamId, { read: async () => rows })
+  const handled = history.inputs.filter(q => handledTeamNotice(log, root, teamId, q, 0, live)).map(q => q.inputId)
+  // The next human input overtakes the mailbox before its queued turns run.
+  const overtaken = journal([...facts.slice(0, -1), { ...facts[0], inputId: 'overtake' }, facts.at(-1),
+    { type: 'turn/start', inputId: 'overtake', beforeQueued: history.inputs[1].admitted }])()
+  const current = openTextEventHistory(overtaken).inputs.at(-1)
+  const inline = [...inlineTeamInputs(overtaken, root, teamId, current, history.inputs, live)]
+  return { cold, handled, inline }
+}
+
+it('retires exactly the five applied completions after a detached cut, live and cold', async () => {
+  const sample = carriedReports({ count: 5 })
+  const { ids, rows, facts, inputId } = sample
+  expect(await deliveryPaths(sample)).toEqual({ cold: ids, handled: ids, inline: [notice.inputId] })
+  const cancelled = journal([...facts, ...ids.map(inputId => ({ type: 'input/cancelled', inputId }))])()
+  const display = await retiredTeamReports(openTextEventHistory(cancelled), root, teamId).read({ read: async () => rows })
+  for (const key of ids) expect(display.get(key)).toEqual({ text, parent: inputId })
+})
+
+it.each([
+  ['missing cut', ([, row]) => [row]],
+  ['duplicate cut', ([c, row]) => [c, c, row]],
+  ['duplicate presentation with conflicting start', ([c, row]) => [c, row, { ...row, start: row.start + 1 }]],
+  ['duplicate cut with conflicting start', ([c, row]) => [c, { ...c, start: c.start + 1 }, row]],
+  ['duplicate presentation with conflicting input', ([c, row]) => [c, row, { ...row, inputId: 'elsewhere' }]],
+  ['request revision as cut', ([c, row]) => [c, row].map((r, i) => ({ ...r,
+    step: i === 0 ? c.step + 1 : r.step, activeContext: { ...r.activeContext, step: c.step + 1 } }))],
+  ['request revision as coverage', xs => xs.map(r => ({ ...r, activeContext: { ...r.activeContext, throughRevision: 3 } }))],
+  ['duplicate presentation', ([c, row]) => [c, row, row]],
+  ['rejected cut', ([c, row]) => [{ ...c, status: 'failed' }, row]],
+  ['mismatched owner', ([c, row]) => [{ ...c, inputId: 'other' }, row]],
+  ['mismatched epoch', ([c, row]) => [c, { ...row, activeContext: { ...row.activeContext, epoch: 2 } }]],
+  ['different coverage', ([c, row]) => [c, { ...row, activeContext: { ...row.activeContext, throughRevision: 3 } }]],
+  ['invalid coverage', xs => xs.map(r => ({ ...r, activeContext: { ...r.activeContext, throughRevision: 10 } }))],
+  ['no epoch', xs => xs.map(r => ({ ...r, activeContext: { ...r.activeContext, epoch: 0 } }))],
+  ['same-step reduction', ([c, row]) => [c, { ...row, activeContext: { ...row.activeContext, step: row.step } }]],
+  ['retry', ([c, row]) => [c, { ...row, contextRetry: 1 }]],
+  ['retried view', xs => xs.map(r => ({ ...r, activeContext: { ...r.activeContext, contextRetry: 1 } }))],
+  ['cancelled', ([c, row]) => [c, { ...row, status: 'stopped' }]],
+  ['unconfirmed', ([c, row]) => [c, { ...row, inputMeter: { ...row.inputMeter, unconfirmed: true } }]],
+  ['wrong outcome', ([c, row]) => [c, { ...row, inputMeter: { outcome: 'tools', attempts: 1 } }]],
+  ['extra attempt', ([c, row]) => [c, { ...row, inputMeter: { outcome: 'end', attempts: 2 } }]],
+])('does not consume steering under a detached projection with %s', async (_case, mutate) => {
+  const sample = carriedReports()
+  const outcome = await deliveryPaths({ ...sample, rows: mutate(sample.rows) })
+  expect(outcome).toEqual({ cold: [], handled: [], inline: [...sample.ids, notice.inputId] })
+})
+
+it.each([{ textOverride: 'not the same report' }, { fromHuman: true }, { seen: false }])(
+  'requires the host completion identity and entire applied body after a cut (%o)', async options => {
+    const sample = carriedReports(options)
+    expect(await deliveryPaths(sample)).toEqual({ cold: [], handled: [], inline: [...sample.ids, notice.inputId] })
+  },
+)
+
+it('distinguishes a superseded route from a witnessed delivery after a cut', async () => {
+  const sample = carriedReports({ otherBinding: true })
+  // A cold reopen must not re-route this stale input, but must not present
+  // it as already read by this lead either.
+  const { inputs } = openTextEventHistory(sample.log)
+  expect(supersededTeamNotice(inputs[1], inputs)).toBe(true)
+  const result = await deliveryPaths(sample)
+  expect(result.handled).toEqual([])
+  expect(result.cold).toEqual(sample.ids)
+  const closed = journal([...sample.facts, { type: 'input/cancelled', inputId: sample.ids[0] }])()
+  const display = await retiredTeamReports(openTextEventHistory(closed), root, teamId).read({ read: async () => sample.rows })
+  expect(display.get(sample.ids[0])?.parent).toBeUndefined()
+})
+
+it('retires only the arrivals with their own post-cut model presentation', async () => {
+  const sample = carriedReports({ count: 5 })
+  const rows = sample.rows.filter((_, i) => i !== 3)
+  const keep = sample.ids[2]
+  const read = sample.ids.filter(id => id !== keep)
+  expect(await deliveryPaths({ ...sample, rows })).toEqual({ cold: read, handled: read, inline: [keep, notice.inputId] })
+})
+
+it('a real detached reset before five arrivals does not start five more model turns', async () => {
+  const log = journal([])(), live = createTeamPresentationIndex()
+  const readings = [], messages = [], lead = 'primary'
+  const arrivals = Array.from({ length: 5 }, (_, i) => ({ ...notice, inputId: 'teammate:' + id('turn-' + i),
+    text: JSON.stringify({ status: 'completed', answer: 'Verified sample ' + i }) }))
+  const read = { effect: 'read', definition: { name: 'sample', description: 'in memory',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+    async execute() { return { content: messages.length === 1 ? 'x'.repeat(24000) : 'short' } } }
+  const model = presentModel({
+    activeContextReset: 'request-scope', generate() { throw Error('unexpected dispatch') },
+    async prepare(req) {
+      const bytes = Buffer.byteLength(JSON.stringify(req.messages))
+      return { measurement: { coverage: 'complete', bodyBytes: bytes, estimatedInputTokens: Math.ceil(bytes / 4),
+        inputCeilingTokens: 3500 }, async generate(emit) {
+        messages.push(req.messages)
+        if (req.inputId !== lead) { emit('Unnecessary wake'); return { type: 'end' } }
+        const index = messages.length - 2
+        if (index === arrivals.length) { emit('Finished'); return { type: 'end' } }
+        if (index >= 0) {
+          const item = arrivals[index]
+          await session.submit(item.inputId, item.text, { origin: item.origin })
+        }
+        return { type: 'tools', calls: [{ id: 'sample-' + messages.length, name: 'sample', argumentsJson: '{}' }] }
+      } }
+    },
+  }, { record: row => readings.push(row) }, undefined, live.observe,
+    () => ({ attempts: 1, outcome: messages.length < 7 ? 'tools' : 'end' }))
+  const session = await openTextSession(commitLogJournal(log), model, {
+    tools: [read], openActiveTurnWindow, maxRequestBytes: 14000,
+    inlineHostInputs: (active, notices) => inlineTeamInputs(log, root, teamId, active, notices, live),
+    handledHostInput: q => handledTeamNotice(log, root, teamId, q, 0, live),
+  })
+  try {
+    await session.submit(lead, 'Summarize.', { origin: { kind: 'human' } })
+    expect((await session.settled(lead)).status).toBe('completed')
+    const replies = await Promise.all(arrivals.map(a => session.settled(a.inputId)))
+    expect(readings[1].activeContext).toMatchObject({ mode: 'detached', step: readings[1].step })
+    for (const [i, a] of arrivals.entries()) {
+      expect(readings[i + 2].activeContext).toEqual(readings[1].activeContext)
+      expect(messages[i + 2].at(-1)).toMatchObject({ role: 'user', content: a.text })
+    }
+    const { inputs, steering } = openTextEventHistory(log)
+    expect(steering.filter(item => item.status === 'applied')).toHaveLength(5)
+    expect(replies.map(r => r.status)).toEqual(Array(5).fill('cancelled'))
+    expect(inputs.filter(i => i.start)).toHaveLength(1)
+    expect(messages).toHaveLength(7)
+    // Cold restore between lead completion and any mailbox cancellations.
+    const prefix = log.records().slice(1).map(r => r.ops[0].patch.neoTextFact)
+    const atEnd = prefix.findIndex(r => r.type === 'turn/end' && r.inputId === lead)
+    expect(atEnd).toBeGreaterThan(0)
+    const restored = journal(prefix.slice(0, atEnd + 1))()
+    const cold = await settledTeamNoticeIds(restored, root, teamId, { read: () => readings })
+    expect(cold).toEqual(arrivals.map(a => a.inputId))
+  } finally { await session.close() }
 })

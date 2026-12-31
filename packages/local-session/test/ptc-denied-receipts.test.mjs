@@ -8,6 +8,7 @@ import { canonicalPtcRunRecord, recoverCommittedProgram } from '../src/ptc-runs.
 import { programReceipts } from '../src/ptc-receipts.mjs'
 
 const origin = { kind: 'human' }
+const admissionAdvice = 'Check the original receipt and authorization. Do not retry automatically.'
 const config = normalizePtcConfig({ mode: 'registry', execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 })
 const tool = (name, effect, execute = async () => ({ content: 'ok' })) => ({
   effect, execute: vi.fn(execute),
@@ -26,6 +27,7 @@ const script = [
 async function run({ code = script, ask, effectRecovery, mutation, cancel, extraTools = [], storedResult, attestTodo, authorizeEffect, onPresentation } = {}) {
   const sessionId = 'test', birth = 'b'.repeat(64)
   const mutate = tool('mutate', 'write', mutation), observe = tool('observe', 'read')
+  mutate.definition.inputSchema.properties.path = { type: 'string' }
   const independent = tool('independent', 'write')
   const outer = { id: 'outer', name: 'run_code', argumentsJson: JSON.stringify({ code }) }
   const journal = [], requests = []
@@ -108,6 +110,7 @@ it.each([
   expect(result.targets).toEqual([0, 1, 1])
   expect(notices).toEqual([[1, 'observe'], [2, 'independent']])
   expect(result.fact.errorCode).toBeUndefined()
+  expect(result.fact.content).not.toContain(admissionAdvice)
   expect(result.model.value).toEqual([[errorCode === 'TOOL_APPROVAL_DENIED' ? 'denied' : 'tool-error', errorCode]])
   expect(result.saved[0]).toMatchObject({ status: 'not-started', change: 'none', outcome: 'denied', errorCode })
   expect(result.record.calls[0]).toMatchObject({ dispatched: true, handlerInvoked: true, started: false, notStarted: true })
@@ -150,6 +153,7 @@ it.each(['stop', 'withdraw'])('does not dispatch a late grant after %s during ne
   const result = await run({ cancel })
   expect(result.targets).toEqual([0, 0, 0])
   expect(result.status).toBe(cancel === 'stop' ? 'stopped' : 'completed')
+  expect(result.fact.content).not.toContain(admissionAdvice)
   expect(result.record.calls[0]).toMatchObject({ handlerInvoked: true, started: false, notStarted: true })
   expect(result.saved[0]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' })
   expect(result.projected[0]).toMatchObject({ errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', notStarted: true })
@@ -160,7 +164,56 @@ it('keeps an approval audit failure visible even if the program catches it', asy
   expect(result.targets).toEqual([0, 0, 0])
   expect(result.fact.errorCode).toBe('AUDIT_FAILED')
   expect(result.fact.content).not.toContain('private')
+  expect(result.model.value).toEqual([
+    ['tool-error', 'AUDIT_FAILED'],
+    ['tool-error', 'TOOL_CANCELLED_BEFORE_DISPATCH'],
+    ['tool-error', 'TOOL_CANCELLED_BEFORE_DISPATCH'],
+  ])
   expect(result.saved.map(c => c.status)).toEqual(['not-started', 'not-started', 'not-started'])
+})
+
+it('distinguishes a pending host failure from a later cancellation without losing a prior success', async () => {
+  const notices = []
+  const ask = vi.fn(() => { throw Object.assign(Error('private exception'), { code: 'private/code' }) })
+  const result = await run({
+    code: [
+      'await tools.independent({})',
+      'try { await tools.mutate({ path: "private/first" }) } catch {}',
+      'await tools.mutate({ path: "private/next" })',
+    ].join('\n'),
+    ask, onPresentation: n => notices.push([n.index, n.tool]),
+  })
+  expect(ask).toHaveBeenCalledOnce()
+  expect(result.targets).toEqual([0, 0, 1])
+  expect(notices).toEqual([[1, 'independent']])
+  expect(result.fact.errorCode).toBe('TOOL_FAILED')
+  expect(result.fact.content).not.toMatch(/private exception|private\/code/)
+  expect(JSON.stringify(result.model)).not.toContain('private')
+  expect(result.model.recovery).toMatchObject({ succeeded: 1, notStarted: 2, uncertain: 0, failed: 0 })
+  expect(result.record.calls[0]).toMatchObject({ started: true, outcome: { kind: 'success', value: 'ok' } })
+  const cancelled = 'TOOL_CANCELLED_BEFORE_DISPATCH'
+  const skipped = 'Not started: cancelled because an earlier call in this batch failed.'
+  expect(result.model.calls).toEqual([
+    { tool: 'independent', status: 'success' },
+    { tool: 'mutate', status: 'error', errorCode: 'TOOL_FAILED', notStarted: true,
+      error: { code: 'tool-error', message: `TOOL_FAILED: Not started: host failure before dispatch. ${admissionAdvice}` } },
+    { tool: 'mutate', status: 'error', errorCode: cancelled, notStarted: true,
+      error: { code: 'tool-error', message: `${cancelled}: ${skipped} ${admissionAdvice}` } },
+  ])
+  for (const index of [1, 2]) {
+    const { errorCode, error } = result.model.calls[index]
+    expect(result.record.calls[index]).toMatchObject({
+      handlerInvoked: true, started: false, notStarted: true, errorCode, outcome: { kind: 'error', error },
+    })
+    expect(result.projected[index]).toMatchObject({ errorCode, notStarted: true })
+  }
+  for (const calls of [result.partial(), result.recorded(), result.saved, result.committed().calls]) {
+    expect(calls).toMatchObject([
+      { tool: 'independent', status: 'settled', outcome: 'success' },
+      { status: 'not-started', change: 'none', errorCode: 'TOOL_FAILED' },
+      { status: 'not-started', change: 'none', errorCode: cancelled },
+    ])
+  }
 })
 
 it('checks overlapping effects while allowing inspection and unrelated work in the same program', async () => {
@@ -182,6 +235,8 @@ it('checks overlapping effects while allowing inspection and unrelated work in t
   expect(result.record.calls[0]).toMatchObject({ handlerInvoked: true, started: true, outcomeUnknown: true })
   expect(result.record.calls[0]).not.toHaveProperty('notStarted')
   expect(result.model.value).toEqual([['tool-error', 'TOOL_EXECUTION_OUTCOME_UNKNOWN'], ['tool-error', 'TOOL_EFFECT_UNRESOLVED']])
+  expect(result.model.calls[0]).toMatchObject({ errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN', outcomeUnknown: true })
+  expect(result.model.calls[0]).not.toHaveProperty('notStarted')
   expect(result.model.calls[3]).toMatchObject({ status: 'error', errorCode: 'TOOL_EFFECT_UNRESOLVED', notStarted: true })
   expect(result.saved[3]).toMatchObject({ status: 'not-started', change: 'none', errorCode: 'TOOL_EFFECT_UNRESOLVED' })
   expect(result.committed().calls.map(c => c.status)).toEqual(['unknown', 'settled', 'settled', 'not-started'])
@@ -189,7 +244,10 @@ it('checks overlapping effects while allowing inspection and unrelated work in t
   expect(result.fact.content).not.toContain('denied by host policy')
 })
 
-it('keeps a legacy invoker rejection uncertain and records a guarded write without dispatch', async () => {
+it.each([
+  ['without dispatch evidence', null],
+  ['after dispatch', true],
+])('keeps an invoker rejection %s uncertain and guards the next write', async (_phase, started) => {
   const calls = [], receipts = []
   const { tool: program } = createPtcRunCodeTool({
     config, createRuntime: await loadPtcQuickJsRuntime(), tools: [], hasDeferred: false,
@@ -198,17 +256,23 @@ it('keeps a legacy invoker rejection uncertain and records a guarded write witho
   })
   const result = await program.execute({ code: script }, {
     signal: new AbortController().signal,
-    async invokeNestedTool(call) {
+    async invokeNestedTool(call, { onDispatch }) {
       calls.push(call.name)
+      if (started) {
+        onDispatch('pending')
+        onDispatch('started')
+      }
       if (call.name === 'mutate') throw Object.assign(Error('not started'), { ptcPolicyDenied: true })
       return { content: 'observed' }
     },
   })
   expect(calls).toEqual(['mutate', 'observe'])
+  expect(result.errorCode).toBe('TOOL_EXECUTION_OUTCOME_UNKNOWN')
   expect(result.outcomeUnknown).toBe(true)
+  expect(result.content).not.toContain(admissionAdvice)
   const record = JSON.parse(result.content)
   expect(record.value[0]).toEqual(['tool-error', 'TOOL_EXECUTION_OUTCOME_UNKNOWN'])
-  expect(record.calls[0]).toMatchObject({ handlerInvoked: true, started: null, outcomeUnknown: true })
+  expect(record.calls[0]).toMatchObject({ handlerInvoked: true, started, outcomeUnknown: true })
   expect(record.calls[0]).not.toHaveProperty('notStarted')
   expect(record.calls[1]).toMatchObject({ handlerInvoked: true, started: true })
   expect(record.calls[2]).toMatchObject({ handlerInvoked: true, started: false, notStarted: true })

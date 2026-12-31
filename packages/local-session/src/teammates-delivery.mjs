@@ -108,31 +108,42 @@ export function supersededTeamNotice(input, inputs) {
 function observationSteps(history, turn, root, teamId, wanted, pending) {
   const steps = new Map()
   const mail = new Map()
-  let step, ids = new Map()
+  // Record the actual effect cursor that produced each subsequent tools
+  // response. A steer can advance the cursor past the last complete result.
+  const toolSteps = new Map()
+  let step, lastResult, ids = new Map()
   for (let i = turn.start + 1; i <= history.headRevision; i++) {
     const f = history.entryAt(i).record.fact
     if (f.inputId !== turn.inputId || f.start !== turn.start) continue
     if (['turn/interrupted', 'turn/failed', 'turn/stopped'].includes(f.type)) break
     if (f.type === 'tool/result') {
-      step = i
+      lastResult = step = i
       const request = history.entryAt(f.request)?.record.fact
       if (request?.type !== 'tool/request' || request.inputId !== turn.inputId || request.start !== turn.start) continue
       const call = request.calls.find(c => c.id === f.callId)
       if (!['wait_agent', 'list_agents', 'run_code'].includes(call?.name)) continue
       try {
         for (const item of readByModel(call, f, root, teamId)) {
-          if (wanted(item)) ids.set(item.inputId, item.text)
+          if (wanted(item)) ids.set(item.inputId, { text: item.text })
         }
       } catch { /* An invalid observation cannot consume a mailbox entry. */ }
     } else if (f.type === 'steer/admitted' && f.origin?.kind === 'host' && f.origin.purpose === 'teammate') {
-      mail.set(f.steerId, f.text)
+      mail.set(f.steerId, { text: f.text, revision: i })
     } else if (f.type === 'steer/applied') {
       for (const inputId of f.steerIds) {
-        const text = mail.get(inputId)
-        if (text && wanted({ inputId, text })) ids.set(inputId, text)
+        const entry = mail.get(inputId)
+        if (!entry?.text || !wanted({ inputId, text: entry.text })) continue
+        const { text, revision } = entry
+        // The original queued completion must already exist on this route.
+        const queued = history.inputs?.find(q => q.inputId === inputId)
+        const lead = history.inputs?.find(t => t.inputId === turn.inputId && t.start === turn.start)
+        const matched = lead && queued && isTeamCompletion(queued) && queued.admitted < revision &&
+          queued.text === text && queued.binding?.fingerprint === lead.binding?.fingerprint
+        ids.set(inputId, { text, ...(matched && { steer: { admitted: revision, toolSteps } }) })
       }
       step = i
     } else if (f.type === 'tool/request' || f.type === 'turn/end') {
+      if (f.type === 'tool/request' && lastResult) toolSteps.set(step, lastResult)
       if (ids.size) steps.set(step, { ids, outcome: f.type === 'turn/end' ? 'end' : 'tools' })
       if (f.type === 'turn/end') break
       ids = new Map()
@@ -168,7 +179,7 @@ export function inlineTeamInputs(log, root, teamId, active, notices, live, opene
     if (!current && (!turn.start || turn.status === 'started' || turn.start <= openedThrough)) continue
     const observed = observationSteps(history, turn, root, teamId, matches, current ? pending : undefined)
     for (const [step, { ids, outcome }] of observed) {
-      if (live.confirms(turn, step, outcome)) for (const id of ids.keys()) pending.delete(id)
+      for (const [id, item] of ids) if (live.confirms(turn, step, outcome, item.steer)) pending.delete(id)
     }
   }
   return new Set(pending.keys())
@@ -196,13 +207,13 @@ export function retiredTeamReports(history, root, teamId) {
   for (const turn of history.inputs) {
     if (!(turn.start < last) || turn.status === 'started') continue
     const seen = observationSteps(history, turn, root, teamId, item => pending.get(item.inputId) === item.text)
-    for (const [step, { ids, outcome }] of seen) for (const id of ids.keys()) {
-      if (step < retiredAt.get(id)) candidates.push({ id, turn, step, outcome })
+    for (const [step, { ids, outcome }] of seen) for (const [id, item] of ids) {
+      if (step < retiredAt.get(id)) candidates.push({ id, turn, step, outcome, steer: item.steer })
     }
   }
   function resolve(index) {
-    for (const { id, turn, step, outcome } of candidates.sort((a, b) => a.step - b.step)) {
-      if (!pending.has(id) || !index?.confirms(turn, step, outcome)) continue
+    for (const { id, turn, step, outcome, steer } of candidates.sort((a, b) => a.step - b.step)) {
+      if (!pending.has(id) || !index?.confirms(turn, step, outcome, steer)) continue
       pending.delete(id)
       if (turn.status === 'completed') reports.set(id, { text: reports.get(id).text, parent: turn.inputId })
     }
@@ -294,10 +305,21 @@ function heldTeamWakes(history, root, teamId, tracked) {
   return held
 }
 
-function presentedOutcome(row) {
+function presentation(row) {
   const meter = row?.inputMeter
-  if (row?.status === 'completed' && meter?.attempts === 1 && !meter.unconfirmed &&
-      !row.contextRetry && !row.activeContext) return meter.outcome
+  if (row?.status !== 'completed' || meter?.attempts !== 1 || meter.unconfirmed || row.contextRetry ||
+      !['tools', 'end'].includes(meter.outcome)) return null
+  const { inputId, start, activeContext: view } = row
+  const proof = { inputId, start, outcome: meter.outcome }
+  if (view === undefined) return proof
+  // A carried detached view is not a fresh reduction. Never infer visibility
+  // from coverage alone: the complete prefix through view.step was projected.
+  if (view?.mode !== 'detached' || view.contextRetry ||
+      !['estimated-input', 'request-bytes'].includes(view.reason) ||
+      !Number.isSafeInteger(view.epoch) || view.epoch < 1 || !Number.isSafeInteger(view.step) ||
+      !Number.isSafeInteger(view.throughRevision) || !(start < view.throughRevision &&
+        view.throughRevision <= view.step && view.step <= row.step)) return null
+  return { ...proof, cut: view.step, through: view.throughRevision, epoch: view.epoch, reason: view.reason }
 }
 
 // The live queue predicate is synchronous. Keep only coordinates and the
@@ -320,12 +342,21 @@ export function createTeamPresentationIndex() {
       if (!['model/presentation', 'model/presentation-unconfirmed'].includes(notice?.type)) return
       const row = notice.type === 'model/presentation' ? notice.reading : notice
       if (!Number.isSafeInteger(row?.step)) return
-      const outcome = notice.type === 'model/presentation' && !steps.has(row.step) && presentedOutcome(row)
-      steps.set(row.step, outcome ? { inputId: row.inputId, start: row.start, outcome } : null)
+      // Duplicates and unconfirmed readings invalidate their own coordinate.
+      steps.set(row.step, notice.type === 'model/presentation' && !steps.has(row.step) ? presentation(row) : null)
     },
-    confirms(turn, step, outcome) {
+    confirms(turn, step, outcome, steer) {
       const row = steps.get(step)
-      return !!row && row.inputId === turn.inputId && row.start === turn.start && row.outcome === outcome
+      if (!row || row.inputId !== turn.inputId || row.start !== turn.start || row.outcome !== outcome) return false
+      if (row.cut === undefined) return true
+      // Only a matching host steer appended *after* an independently confirmed
+      // cut is intact in the next request. A roster or wait result sharing the
+      // step is not a steer. Never mark the whole step as delivered.
+      if (!steer || !(row.cut < steer.admitted && steer.admitted < step) ||
+          steer.toolSteps.get(row.cut) !== row.through) return false
+      const cut = steps.get(row.cut)
+      return cut?.inputId === row.inputId && cut.start === row.start && cut.outcome === 'tools' &&
+        cut.cut === row.cut && cut.epoch === row.epoch && cut.through === row.through && cut.reason === row.reason
     },
   }
 }
@@ -354,15 +385,14 @@ async function confirmedNotices(log, root, teamId, presentations, onlyTurn, live
     try {
       const steps = observationSteps(history, turn, root, teamId, wanted)
       if (!steps.size) continue
-      for (const row of await presentations.read([turn.inputId])) {
-        if (row.inputId !== turn.inputId || row.start !== turn.start) continue
-        const step = steps.get(row.step)
-        if (!step) continue
-        step.confirmed = step.confirmed === undefined && presentedOutcome(row) === step.outcome
-      }
-      for (const { ids, confirmed } of steps.values()) {
-        if (!confirmed) continue
-        for (const [id, text] of ids) {
+      const index = createTeamPresentationIndex()
+      // As in live delivery, conflicting coordinates invalidate the step.
+      // Check its owner in confirms(), not before detecting duplicates.
+      for (const reading of await presentations.read([turn.inputId]))
+        index.observe({ type: 'model/presentation', reading })
+      for (const [step, { ids, outcome }] of steps) {
+        for (const [id, { text, steer }] of ids) {
+          if (!index.confirms(turn, step, outcome, steer)) continue
           if (live && !admitted.has(id)) late.set(id, text)
           else pending.delete(id)
         }
@@ -441,8 +471,8 @@ export function handledTeamNotice(log, root, teamId, input, openedThrough = 0, l
       if (!['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted'].includes(end?.type)) continue
       const start = history.entryAt(end.start)?.record.fact
       if (start?.type !== 'turn/start' || start.inputId !== end.inputId) continue
-      for (const [step, { outcome }] of observationSteps(history, end, root, teamId, matches))
-        if (live.confirms(end, step, outcome)) return true
+      for (const [step, { outcome, ids }] of observationSteps(history, end, root, teamId, matches))
+        if (live.confirms(end, step, outcome, ids.get(input.inputId)?.steer)) return true
       i = end.start
     }
   } catch {

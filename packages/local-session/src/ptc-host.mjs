@@ -57,6 +57,7 @@ const EXECUTION_KEYS = [
 const PTC_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const FORBIDDEN_NAMES = new Set(['constructor', 'prototype', '__proto__'])
 const MAX_DESCRIPTION_LENGTH = 4096
+const ADMISSION_ADVICE = 'Check the original receipt and authorization. Do not retry automatically.'
 /** The only nested write tools a host may opt in to: real audited workspace built-ins. */
 export const PTC_BUILTIN_WRITE_TOOL_NAMES = Object.freeze(['create_workspace_file', 'edit_workspace_file'])
 
@@ -760,8 +761,11 @@ export function createPtcRunCodeTool({
           // Every effect needs an intent, including a later refusal by the
           // guard. A failed recorder must never permit a new dispatch.
           if (operation && operation.effect !== 'read' && !recordingFailed) await persist(operation)
-          if (signal.aborted || ctx.signal.aborted || recordingFailed || admissionFailure)
+          if (signal.aborted || ctx.signal.aborted || recordingFailed)
             return skip('TOOL_CANCELLED_BEFORE_DISPATCH', 'PTC call cancelled before delivery.')
+          if (admissionFailure)
+            return skip('TOOL_CANCELLED_BEFORE_DISPATCH',
+              `Not started: cancelled because an earlier call in this batch failed. ${ADMISSION_ADVICE}`)
           if (guardEffects && descriptor.effect !== 'read')
             return skip('TOOL_EFFECT_UNRESOLVED', 'A previous operation needs verification. This call was not started.')
           if (failedLaunchers.has(request.tool))
@@ -803,7 +807,7 @@ export function createPtcRunCodeTool({
               // A broken approval/audit service is a host failure. A guest
               // catch cannot conceal it or permit another effect.
               admissionFailure ??= isHostToolCode(error?.code) ? error.code : 'TOOL_FAILED'
-              return skip(admissionFailure, 'Host authorization failed before dispatch.')
+              return skip(admissionFailure, `Not started: host failure before dispatch. ${ADMISSION_ADVICE}`)
             }
             if (descriptor.effect !== 'read') {
               // A thrown exception has no authoritative non-dispatch receipt.
