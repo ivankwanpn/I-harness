@@ -76,7 +76,14 @@ function capture(stream) {
   }
 }
 
-const startFailed = () => ({ errorCode: 'COMMAND_START_FAILED', content: 'Could not start the local shell.' })
+function startFailed(error) {
+  const code = error?.code
+  const spawnErrorCode = ['ENOENT', 'EACCES', 'EPERM', 'E2BIG', 'ENOMEM'].includes(code) ? code : 'UNKNOWN'
+  return {
+    errorCode: 'COMMAND_START_FAILED',
+    content: JSON.stringify({ status: 'not-started', phase: 'spawn', shell: windows ? 'powershell' : 'sh', spawnErrorCode }),
+  }
+}
 const cancelled = () => ({
   errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
   content: 'The local command was cancelled before dispatch.',
@@ -131,7 +138,7 @@ function terminateLocalTree(child) {
 function collect(child, signal, timeoutMs) {
   if (!child.pid) {
     return {
-      done: new Promise((resolve) => child.once('error', () => resolve(startFailed()))),
+      done: new Promise((resolve) => child.once('error', error => resolve(startFailed(error)))),
       stop: async () => {},
       partial: () => ({ exitCode: null, stdout: '', stderr: '', truncated: false }),
       finished: () => true,
@@ -380,13 +387,16 @@ export async function openLocalRunner({ workspace, directoryId }) {
     let child
     try {
       child = spawn(executable, args, options)
-    } catch {
-      return { refusal: startFailed() }
+    } catch (error) {
+      return { refusal: startFailed(error) }
     }
     // Attach pipe and error listeners in the same tick as spawn so an
     // asynchronous spawn failure is never emitted without a listener.
     const handle = collect(child, signal, request.run_in_background === true ? undefined : timeoutMs)
-    admission?.observe(child.pid, handle)
+    if (child.pid) admission?.observe(child.pid, handle)
+    else if (admission) void handle.done.then(result => {
+      if (result.errorCode === 'COMMAND_START_FAILED' && !result.outcomeUnknown) admission.refused()
+    })
     return { handle }
   }
 

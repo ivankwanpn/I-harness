@@ -3,6 +3,9 @@
 import { isDeepStrictEqual } from 'node:util'
 
 const advice = new Map([
+  ['COMMAND_START_FAILED', ['diagnose', 'Check the launch code. The shell did not start; do not bypass policy.']],
+  ['COMMAND_SPAWN_FAILED', ['diagnose', 'Check the launch code before another command.']],
+  ['COMMAND_START_SUPPRESSED', ['stop', 'Not started. Inspect the earlier launch failure in this program.']],
   ['FILE_CHANGED', ['read_file', 'Read the current version and preserve concurrent edits.']],
   ['EDIT_NOT_FOUND', ['read_file', 'Copy the exact current text before constructing another edit.']],
   ['AMBIGUOUS_EDIT', ['read_file', 'Include more surrounding text to match one occurrence.']],

@@ -366,3 +366,12 @@ it('prunes only old or excess owned private run directories before starting a ne
   expect((await readdir(runs)).includes('00000000-0000-4000-8000-000000000001')).toBe(false)
   expect((await readdir(runs)).includes('not-ours.txt')).toBe(true)
 })
+
+it('does not expose arbitrary OS error codes, raw paths or command text on a failed launch', async () => {
+  const broken = { ...options, spawnImpl: () => { throw Object.assign(Error('sensitive path'), { code: 'PRIVATE_TOKEN' }) } }
+  const receipt = await runManagedCommand({ command: 'unexecuted private command' }, broken)
+  expect(receipt).toMatchObject({ status: 'spawn-failed', spawnErrorCode: 'UNKNOWN' })
+  const text = JSON.stringify(receipt)
+  expect(text).not.toMatch(/private|sensitive/i)
+  expect(text).not.toContain(JSON.stringify(workspace))
+})

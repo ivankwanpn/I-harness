@@ -10,6 +10,7 @@ import { registryDescription, registryDescriptors } from './ptc-registry.mjs'
 import { PTC_ERROR_MESSAGE_LIMIT } from './ptc-runs.mjs'
 import { callReceipt, ptcDigest, scriptDigest } from './ptc-call-evidence.mjs'
 import { PTC_WAIT_INTERRUPTED } from './ptc-receipts.mjs'
+import { decoded } from './tool-guidance.mjs'
 import { recoveryFileKey, recoveryOperationKey } from './tool-recovery.mjs'
 
 export const PTC_RUN_RESULT_TYPE = 'ptc/run'
@@ -689,6 +690,9 @@ export function createPtcRunCodeTool({
       // never enters this handler. The outer durable record adds these truthful
       // per-call fields without changing the broker/protocol record shape.
       const attempts = new Map()
+      // Run-local barrier, checked in FIFO order after prior exclusive calls
+      // settle. Never persist it across programs or substitute another runner.
+      const failedLaunchers = new Set()
       let dispatchIndex = 0
       const interruptedWaits = new Set()
       const images = []
@@ -760,6 +764,8 @@ export function createPtcRunCodeTool({
             return skip('TOOL_CANCELLED_BEFORE_DISPATCH', 'PTC call cancelled before delivery.')
           if (guardEffects && descriptor.effect !== 'read')
             return skip('TOOL_EFFECT_UNRESOLVED', 'A previous operation needs verification. This call was not started.')
+          if (failedLaunchers.has(request.tool))
+            return skip('COMMAND_START_SUPPRESSED', 'This launcher failed earlier in this batch. No process was started.')
           const unregisterWait = registerPtcApprovalWait(nestedCallId, () => runtime.pauseTimeout())
           // Native success precedes broker validation and delivery. Only a
           // nested completion needs to look up earlier reads in this run.
@@ -818,6 +824,14 @@ export function createPtcRunCodeTool({
           const receipt = callReceipt({ tool: request.tool, effect: descriptor.effect, args: request.args },
             exit?.status === 'cancelled' ? { content: JSON.stringify(exit) } : output)
           attempt.receipt = receipt
+          if (receipt.status === 'not-started' &&
+              ((request.tool === 'run_local_command' && receipt.errorCode === 'COMMAND_START_FAILED') ||
+               (request.tool === 'run_command' && receipt.errorCode === 'COMMAND_SPAWN_FAILED'))) {
+            const launch = decoded(output.content)
+            if (['not-started', 'spawn-failed'].includes(launch?.status) &&
+                ['ENOENT', 'EACCES', 'EPERM', 'ENOMEM'].includes(launch.spawnErrorCode))
+              failedLaunchers.add(request.tool)
+          }
           if (operation && (operation.effect !== 'read' || !(signal.aborted || ctx.signal.aborted)))
             await persist(operation, receipt)
           // A live job has a confirmed launch. Its final exit stays unresolved

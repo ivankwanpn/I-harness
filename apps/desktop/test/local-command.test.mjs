@@ -434,3 +434,24 @@ it('reports invalid start requests through a settled handle without spawning', a
   expect(handle.partial()).toMatchObject({ exitCode: null, stdout: '', stderr: '', truncated: false })
   expect(spawn.mock.calls.length).toBe(before)
 })
+
+it.each(['ENOENT', 'EPERM', 'EACCES', 'ENOMEM', 'E2BIG', 'PRIVATE_TOKEN'])('keeps only a safe pre-spawn code for %s', async code => {
+  const { runner, signal } = await fixture()
+  const error = Object.assign(new Error('secret/path'), { code, spawnargs: ['private-token'] })
+  for (const asyncError of [false, true]) {
+    spawn.mockImplementationOnce(() => {
+      if (!asyncError) throw error
+      const child = new EventEmitter()
+      queueMicrotask(() => child.emit('error', error))
+      return child
+    })
+    const admission = { refused: vi.fn(), observe: vi.fn(), windowsPrelude: '' }
+    const handle = await runner.start({ command: 'not executed' }, signal, allow, admission)
+    const response = await handle.done
+    expect(response.errorCode).toBe('COMMAND_START_FAILED')
+    expect(admission.refused).toHaveBeenCalledOnce()
+    expect(admission.observe).not.toHaveBeenCalled()
+    expect(JSON.parse(response.content)).toEqual({ status: 'not-started', phase: 'spawn',
+      shell: windows ? 'powershell' : 'sh', spawnErrorCode: code === 'PRIVATE_TOKEN' ? 'UNKNOWN' : code })
+  }
+})

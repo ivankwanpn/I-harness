@@ -283,6 +283,11 @@ async function terminateTree(child, platform, closed, graceMs) {
   return closedInTime
 }
 
+function spawnCode(error) {
+  const code = error?.code
+  return ['ENOENT', 'EACCES', 'EPERM', 'E2BIG', 'ENOMEM'].includes(code) ? code : 'UNKNOWN'
+}
+
 export async function runManagedCommand(args, options) {
   const request = validateManagedCommandRequest(args)
   const config = checkOptions(options)
@@ -364,7 +369,8 @@ export async function runManagedCommand(args, options) {
     const outputError = out.spillError || err.spillError
     return Object.freeze({
       status, environmentMode, ...(errorCode ? { errorCode } : {}), ...(spawnErrorCode ? { spawnErrorCode } : {}),
-      exitCode, signal: exitSignal, timedOut, cancelled, durationMs: Math.max(0, Math.round(performance.now() - startedAt)), cwd: workspace,
+      exitCode, signal: exitSignal, timedOut, cancelled, durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      cwd: status === 'spawn-failed' ? '' : workspace,
       stdout: out.text, stderr: err.text, stdoutTruncated: out.truncated, stderrTruncated: err.truncated, stdoutBytes: out.totalBytes, stderrBytes: err.totalBytes,
       cleanupConfirmed, timeoutMs: request.timeoutMs, authority: 'host-user', sandbox: false,
       ...(outputError ? { outputError: true } : {}),
@@ -377,8 +383,7 @@ export async function runManagedCommand(args, options) {
     try {
       child = spawnImpl(executable, shellArgs, { cwd: workspace, env: base, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: platform !== 'win32' })
     } catch (error) {
-      const code = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : undefined
-      receipt({ status: 'spawn-failed', errorCode: 'COMMAND_SPAWN_FAILED', ...(code ? { spawnErrorCode: code } : {}) }).then(resolve, reject)
+      receipt({ status: 'spawn-failed', errorCode: 'COMMAND_SPAWN_FAILED', spawnErrorCode: spawnCode(error) }).then(resolve, reject)
       return
     }
     let done = false
@@ -425,8 +430,12 @@ export async function runManagedCommand(args, options) {
     if (child.stderr) child.stderr.on('data', (chunk) => { if (!done) stderr.push(chunk) })
     child.once('error', (error) => {
       if (done) return
-      const code = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : undefined
-      void finish({ errorCode: 'COMMAND_SPAWN_FAILED', ...(code ? { spawnErrorCode: code } : {}), spawnFailed: true })
+      // An error after launch can describe a failed kill, not a failed spawn.
+      if (child.pid || exit || stopReason) {
+        if (!stopReason && !exit) void finish()
+        return
+      }
+      void finish({ errorCode: 'COMMAND_SPAWN_FAILED', spawnErrorCode: spawnCode(error), spawnFailed: true })
     })
     child.once('exit', (code, exitSignal) => {
       exit = { code: typeof code === 'number' ? code : null, signal: exitSignal ?? null }

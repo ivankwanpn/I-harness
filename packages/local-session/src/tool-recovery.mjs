@@ -29,6 +29,7 @@ const notStarted = new Set([
 export function toolNotStarted(tool, errorCode, receipt) {
   if (notStarted.has(errorCode)) return true
   if (tool === 'run_code') return errorCode === 'PTC_INVALID_REQUEST'
+  if (errorCode === 'COMMAND_START_SUPPRESSED') return tool === 'run_command' || tool === 'run_local_command'
   if (tool === 'run_local_command')
     return ['COMMAND_START_FAILED', 'COMMAND_REQUEST_INVALID', 'WORKSPACE_CHANGED'].includes(errorCode)
   return tool === 'run_command' && (['COMMAND_INVALID', 'COMMAND_WORKSPACE_CHANGED',
