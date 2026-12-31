@@ -274,7 +274,7 @@ export { automationRunner, occurrenceInput } from './automations.mjs'
 import { observeForegroundInput } from './meter-checkpoint-link.mjs'
 import { workspaceInputMeter, turnInputDetails } from './input-meter.mjs'
 import { legacyPlanAccess } from './plan-mode.mjs'
-import { historyWithSummary } from './summary-window.mjs'
+import { historyWithSummary, scopedTaskHistory } from './summary-window.mjs'
 import { createWorkspaceJobs, jobStatusTool, startVerification } from './jobs.mjs'
 export { publicJobReceipt } from './jobs.mjs'
 import { referenceWork } from './reference-work.mjs'
@@ -1186,7 +1186,7 @@ export async function localWorkspace(directory, options = {}) {
     /**
      * @param {Parameters<typeof commitLogJournal>[0]} log
      * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
-     * @param {{maxToolCalls?:number,historyBytes?:number,teammateReads?:boolean,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],authorizeEffect?:import('@ih-neo/core').SessionOptions['authorizeEffect'],effectRecovery?:import('@ih-neo/core').SessionOptions['effectRecovery'],deferRestoredQueue?:boolean,allowGoalSuggestion?:(inputId:string)=>boolean,canCreateGoal?:(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean,canResumeGoal?:(inputId:string,ref:object)=>boolean,hasCurrentGoalRef?:(inputId:string,ref:object)=>boolean,localReceipt?:(key:object)=>Promise<object|undefined>,recoveryContext?:(inputId:string)=>string|undefined,teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     * @param {{maxToolCalls?:number,historyBytes?:number,teammateReads?:boolean,teammateTaskStart?:(current:{inputId:string,start:number})=>number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],authorizeEffect?:import('@ih-neo/core').SessionOptions['authorizeEffect'],effectRecovery?:import('@ih-neo/core').SessionOptions['effectRecovery'],deferRestoredQueue?:boolean,allowGoalSuggestion?:(inputId:string)=>boolean,canCreateGoal?:(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean,canResumeGoal?:(inputId:string,ref:object)=>boolean,hasCurrentGoalRef?:(inputId:string,ref:object)=>boolean,localReceipt?:(key:object)=>Promise<object|undefined>,recoveryContext?:(inputId:string)=>string|undefined,teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
      */
     async function execute(
       log,
@@ -1196,6 +1196,7 @@ export async function localWorkspace(directory, options = {}) {
         onVerificationStage,
         historyBytes,
         teammateReads = false,
+        teammateTaskStart,
         maxRequestBytes,
         offerProposalTools = propose,
         backgroundJobs,
@@ -1902,11 +1903,17 @@ export async function localWorkspace(directory, options = {}) {
         const selectSavedOutputs = (selector) => {
           const readMode = !proposal && !preset && visibleTools.some(t => t.definition.name === 'read_file')
             ? (teammateReads ? 'teammate' : canReadSavedOutputs ? 'lead' : undefined) : undefined
-          const choose = canReadSavedOutputs || readMode
-            ? withRecordedOutputViews(log, historyBytes, selector, readMode) : selector
+          const project = (pick) => canReadSavedOutputs || readMode
+            ? withRecordedOutputViews(log, historyBytes, pick, readMode) : pick
+          const choose = project(selector)
+          const task = teammateTaskStart && scopedTaskHistory(historyBytes, project)
           return async (turns, current) => {
-            await argumentHistory.prepare(turns, current)
-            return choose(turns, current)
+            const floor = teammateTaskStart?.(current)
+            // Filter before recall, output references, argument history and every
+            // speculative fit probe, not just before transport.
+            const visible = floor ? turns.filter(t => t.start >= floor) : turns
+            await argumentHistory.prepare(visible, current)
+            return floor ? task(visible, current) : choose(visible, current)
           }
         }
         const builtInGoals = goalV3Mounted.filter(tool => visibleTools.includes(tool))

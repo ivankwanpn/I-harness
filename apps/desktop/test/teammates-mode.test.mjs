@@ -47,6 +47,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
       const names = offeredBy(offered)
       const user = lastUserText(body)
       packets.push({
+        ...(scenario === 'independent' && { body: JSON.stringify(body) }),
         offered,
         result,
         user,
@@ -54,6 +55,20 @@ async function fixture(scenario = 'full', hostConfig = {}) {
         effort: body?.reasoning_effort ?? body?.reasoning?.effort,
         maxOutputTokens: body?.max_tokens ?? body?.max_completion_tokens ?? null,
       })
+      if (scenario === 'independent') {
+        if (!names.has('run_code'))
+          return { text: user === 'FIRST_CONTEXT' ? 'first-only-answer' : 'next-only-answer' }
+        if (result || user !== 'Check task contexts') return { text: 'Received.' }
+        return { tool: 'run_code', id: 'board-program', args: { code: [
+          "const target = 'reader'",
+          "await tools.subagent({ role:'reviewer', name:target, description:'Review', prompt:'FIRST_CONTEXT' })",
+          'await tools.wait_agent({ targets:[target] })',
+          "await tools.send_message({ target, message:'NEXT_CONTEXT', newTask:true })",
+          'await tools.wait_agent({ targets:[target] })',
+          "await tools.send_message({ target, message:'FOLLOW_CONTEXT' })",
+          'return await tools.wait_agent({ targets:[target] })',
+        ].join('\n') } }
+      }
       if (scenario === 'board-review' && names.has('run_code')) {
         if (result || !user.includes('Have reviewer inspect')) return { text: 'Board root acknowledged.' }
         return {
@@ -713,6 +728,27 @@ function boardReport(f, program) {
   if (program === 'status-only') expect(delivered.result.content).not.toContain('BOARD_REVIEW_OK')
   return report
 }
+
+it('starts independent work through desktop PTC without copying the first child task or expanding its rights', async () => {
+  const f = await fixture('independent')
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', { birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access' })
+  await rpc('teammates/mode', { enabled: true })
+  await rpc('ptc/mode', { enabled: true })
+  await rpc('submit', { inputId: 'independent-input', text: 'Check task contexts', mode: 'workspace', approval: 'full-access' })
+  await vi.waitFor(() => expect(f.notices.some(n => n.record?.fact.type === 'turn/end' &&
+    n.record.fact.inputId === 'independent-input')).toBe(true), { timeout: 30000 })
+  const children = f.packets.filter(p => !p.offered.includes('run_code'))
+  expect(children.map(p => p.user)).toEqual(['FIRST_CONTEXT', 'NEXT_CONTEXT', 'FOLLOW_CONTEXT'])
+  expect(children[1].body).not.toContain('FIRST_CONTEXT')
+  expect(children[1].body).not.toContain('first-only-answer')
+  expect(children[2].body).not.toContain('FIRST_CONTEXT')
+  expect(children[2].body).toContain('NEXT_CONTEXT')
+  expect(children[2].body).toContain('next-only-answer')
+  expect(children.every(p => !p.offered.includes('edit_workspace_file'))).toBe(true)
+}, 40000)
 
 // A committed wait can reach the lead before the mailbox dispatcher gets
 // to the host. Let the lead finish and release its writer in that interval.

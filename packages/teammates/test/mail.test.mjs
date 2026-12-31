@@ -31,6 +31,38 @@ function inbox() {
 }
 
 describe('durable mail delivery and crash recovery', () => {
+  it('does not use a new task to wake an offline member', () => {
+    const h = driver()
+    const { member } = h.spawnLaunched('worker')
+    h.apply(HOST, { type: 'member-offline', memberId: member.id })
+    const target = { kind: 'id', id: member.id }
+    h.reject(rootActor, { type: 'send', messageId: 'new', target, body: 'next', newTask: true }, 'target-not-ready')
+    expect(h.send('root', target, 'continue').event.command).not.toHaveProperty('newTask')
+  })
+
+  it('replays an explicit root assignment only at an idle boundary; ordinary follow-ups still queue', () => {
+    const h = driver()
+    const { member: alpha } = h.spawnLaunched('alpha', 'implementer', { brief: 'old task' })
+    const command = { type: 'send', target: { kind: 'id', id: alpha.id }, messageId: 'split', body: 'handoff', newTask: true }
+    h.reject(rootActor, command, 'target-not-ready')
+    const first = h.state.messages.find(m => m.to === alpha.id)
+    h.ack(first.id, alpha.id, 'input-old', 'old')
+    h.startTurn(alpha.id, 'old')
+    h.reject(rootActor, command, 'target-not-ready')
+    h.finishTurn(alpha.id, 'old')
+    const { member: peer } = h.spawnLaunched('beta')
+    h.reject(memberActor(peer.id), command, 'root-required')
+    h.reject(rootActor, { ...command, newTask: 'true' })
+    const result = h.apply(rootActor, command)
+    const outbox = state => planTeammates(state).find(e => e.messageId === 'split')
+    expect(outbox(result.state)).toMatchObject({ newTask: true, body: 'handoff', toMemberId: alpha.id })
+    expect(outbox(h.reopen())).toEqual(outbox(result.state))
+    h.reject(rootActor, { ...command, messageId: 'also' }, 'target-not-ready')
+    const follow = h.send('root', command.target, 'newTask: true is only text', 'follow')
+    expect(follow.event.command).not.toHaveProperty('newTask')
+    expect(h.replay()).toEqual(h.state)
+  })
+
   it('redelivers after a crash before target commit and never inserts twice after target commit', () => {
     const h = driver()
     h.spawnLaunched('alpha', 'implementer', { brief: 'initial brief' })

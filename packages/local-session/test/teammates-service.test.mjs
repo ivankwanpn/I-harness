@@ -120,7 +120,8 @@ async function setup({ config = actorConfig, workspaceChecks } = {}) {
         steps.set(request.inputId, step)
         const prompt = promptsByInput.get(request.inputId) ?? ''
         const tools = (request.tools ?? []).map((tool) => tool.name)
-        frames.push({ name, role, inputId: request.inputId, step, prompt, tools })
+        frames.push({ name, role, inputId: request.inputId, step, prompt, tools, sessionId: request.sessionId,
+          prior: request.messages.slice(request.historyMessageOffset ?? 0, request.historyMessageCount).map(m => m.content) })
         request.onUsage?.({
           attempt: 1,
           usage: { inputTokens: 10, outputTokens: 2, inputTokenSemantics: 'includes-cache' },
@@ -260,6 +261,71 @@ async function setup({ config = actorConfig, workspaceChecks } = {}) {
 }
 
 describe('C5a root-facing teammate service and model tools', () => {
+  it.each(['tool', 'service'])('does not start an independent task via inherited %s fields', async mode => {
+    const f = await setup()
+    const target = 'peer'
+    await f.service.spawn({ role: 'reviewer', name: target, description: 'review', prompt: 'remember', operationId: 'first' })
+    const wait = () => f.service.waitAgent({ targets: [target], timeoutMs: 5000 })
+    expect((await wait()).timedOut).toBe(false)
+    const args = Object.assign(Object.create({ newTask: true }), { target, message: 'follow' })
+    if (mode === 'tool') {
+      const reply = await f.run('send_message', args, 'inherited')
+      expect(reply.value).toMatchObject({ accepted: true })
+      expect(reply.value).not.toHaveProperty('newTask')
+    } else {
+      await f.service.send(Object.assign(args, { messageId: 'inherited' }))
+    }
+    expect((await wait()).timedOut).toBe(false)
+    expect(f.frames.at(-1).prior).toContain('remember')
+  })
+
+  it('isolates a new task on the same child, then continues it after cold restore without losing evidence', async () => {
+    const f = await setup()
+    const target = 'reader'
+    const api = f.byName.send_message
+    expect(api.definition.inputSchema.properties.newTask.type).toBe('boolean')
+    const settle = async (service, n) => {
+      const r = await service.waitAgent({ targets: [target], timeoutMs: 5000 })
+      expect(r.timedOut).toBe(false)
+      expect(r.agents[0].lastReceipt.status).toBe('completed')
+      await waitFor(() => f.rootSink.rootInputs.length === n)
+      return r.agents[0]
+    }
+    await f.service.spawn({ role: 'reviewer', name: target, description: 'review', prompt: 'OLD_ONLY', operationId: 'original' })
+    const child = await settle(f.service, 1)
+    const send = (message, callId, extra) => f.run('send_message', { target, message, ...extra }, callId)
+    expect((await send('invalid', 'bad', { newTask: 'true' })).result.errorCode).toBe('INVALID_TEAMMATE_ARGUMENT')
+    await send('newTask: true', 'plain', { newTask: false })
+    await settle(f.service, 2)
+    expect(f.frames.at(-1).prior).toContain('OLD_ONLY')
+    const cut = await send('EXPLICIT_HANDOFF', 'reset', { newTask: true })
+    expect(cut.value).toMatchObject({ accepted: true, newTask: true })
+    expect((await settle(f.service, 3)).id).toBe(child.id)
+    const isolated = f.frames.at(-1)
+    expect(isolated.prior).toEqual([])
+    expect(isolated.prompt).toBe('EXPLICIT_HANDOFF')
+    expect(isolated.tools).not.toContain('edit_workspace_file')
+    expect(isolated.tools).not.toContain('read_history')
+    await send('same task', 'next')
+    await settle(f.service, 4)
+    expect(f.frames.at(-1).prior).toContain('EXPLICIT_HANDOFF')
+    expect(f.frames.at(-1).prior).not.toContain('OLD_ONLY')
+    await f.service.close()
+    const cold = await f.makeService()
+    onTestFinished(() => cold.close())
+    const state = (await cold.inspect()).state
+    expect(state.messages.find(m => m.id === cut.value.messageId).newTask).toBe(true)
+    expect(state.messages.some(m => m.body === 'OLD_ONLY')).toBe(true)
+    expect(state.receipts.filter(r => r.memberId === child.id)).toHaveLength(4)
+    await cold.send({ target, message: 'after restart', messageId: 'cold' })
+    expect((await settle(cold, 5)).id).toBe(child.id)
+    expect(f.frames.at(-1).prior).toContain('EXPLICIT_HANDOFF')
+    expect(f.frames.at(-1).prior).toContain('same task')
+    expect(f.frames.at(-1).prior).not.toContain('OLD_ONLY')
+    expect(new Set(f.frames.map(r => r.sessionId)).size).toBe(1)
+    expect(f.frames).toHaveLength(5)
+  })
+
   it('runs the integrated root tool workflow over real child sessions, then rehydrates without duplicate effects', async () => {
     expect(publicCreateTeammatesService).toBe(createTeammatesService)
     expect(PUBLIC_TOOL_NAMES).toBe(TEAMMATE_TOOL_NAMES)

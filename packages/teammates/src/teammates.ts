@@ -179,6 +179,8 @@ export interface TeammateMessage {
   readonly from: MemberId
   readonly to: MemberId
   readonly body: string
+  /** The root explicitly marked this assignment as a separate work context. */
+  readonly newTask?: true
   readonly status: TeammateMessageStatus
   readonly delivery: TeammateDelivery | null
   readonly completion: TeammateCompletion | null
@@ -251,6 +253,7 @@ export interface SendMessageCommand extends CommandBase {
   readonly messageId: MessageId
   readonly target: TeammateTarget
   readonly body: string
+  readonly newTask?: true
 }
 
 export interface AckMessageCommand extends CommandBase {
@@ -389,6 +392,7 @@ export type TeammateEffect =
       readonly toMemberId: MemberId
       readonly sessionId: SessionId
       readonly body: string
+      readonly newTask?: true
       readonly resume: boolean
     }
   | {
@@ -642,7 +646,8 @@ function readCommand(input: unknown): TeammateCommand | undefined {
 
   if (type === 'send') {
     if (
-      !record(input, ['type', 'expectedRevision', 'messageId', 'target', 'body']) ||
+      !record(input, ['type', 'expectedRevision', 'messageId', 'target', 'body', 'newTask']) ||
+      (Object.hasOwn(input, 'newTask') && input.newTask !== true) ||
       typeof input.messageId !== 'string' ||
       typeof input.body !== 'string'
     )
@@ -655,6 +660,7 @@ function readCommand(input: unknown): TeammateCommand | undefined {
       messageId: input.messageId,
       target,
       body: input.body,
+      ...(Object.hasOwn(input, 'newTask') && { newTask: true as const }),
     })
   }
 
@@ -1163,6 +1169,7 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
         toMemberId: target.id,
         sessionId: target.sessionId,
         body: message.body,
+        ...(message.newTask && { newTask: true as const }),
         resume: target.status === 'offline',
       }),
     )
@@ -1498,13 +1505,19 @@ function decide(
     if (!lookup.ok) return rejected(lookup.code, 'Target does not resolve to a non-dead member')
     const target = lookup.member
     if (target.id === actor.id) return rejected('self-message', 'Members cannot message themselves')
+    if (command.newTask && actor.id !== state.rootId)
+      return rejected('root-required', 'Only the root lead can start a new task on a teammate')
     if (target.recovery !== null)
       return rejected('target-quarantined', 'Target is quarantined and cannot receive new messages')
     if (target.status === 'accepted')
       return rejected('target-not-ready', 'Target has not been launched yet')
     if (target.sessionId === null) return rejected('target-not-ready', 'Target has no session')
+    if (command.newTask && (target.status !== 'idle' || target.wakeId !== null ||
+        target.disposition !== null || turnMail(state, target.id).length > 0))
+      return rejected('target-not-ready', 'New work requires an idle teammate without outstanding work')
     const message = freezeMessage({
       id: command.messageId,
+      ...(command.newTask && { newTask: true as const }),
       kind: 'message',
       from: actor.id,
       to: target.id,

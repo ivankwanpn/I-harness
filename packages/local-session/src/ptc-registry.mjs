@@ -93,7 +93,9 @@ export function registryDescription(descriptors, config, rejected, goalGuidance 
       'To recover prior calls in this turn, search committed batches with tools.read_saved_output({kind:"find",tool:"run_code",query:"..."}) and read the matching ref. Check rows before using one. Do not repeat writes on a miss.',
     has('web_fetch') && has('read_saved_output') &&
       'For independent fetches prefer Promise.allSettled. A long web_fetch can return content, ref and nextOffset. Continue with tools.read_saved_output({kind:"read", ref, offset:nextOffset}) and append .text until nextOffset is null. sourceTruncated describes upstream truncation. After a failed batch read saved refs from offset 0 instead of repeating effects.',
-    has('read_file') && 'Example: const file = await tools.read_file({path:"README.md"}); inspect(file.content)',
+    has('read_file') && (has('subagent')
+      ? 'For routine work, batch reads, check nextOffset and versions, verify writes and inspect only a summary. Stop on conflicts; earlier writes remain.'
+      : 'Example: const file = await tools.read_file({path:"README.md"}); inspect(file.content)'),
     has('edit_workspace_file') && 'Use the read_file version and a unique oldText including surrounding context for exact edits. Preserve existing uncommitted changes.',
     has('report_goal_round') && 'Inspect each source modelContext.goalEvidence.id. Report citations in a later program, after this result is recorded.',
     (has('run_local_command') || has('run_command')) && 'Foreground commands run one at a time, even in Promise.all.',

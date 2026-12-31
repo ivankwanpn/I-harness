@@ -684,6 +684,9 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
         ) : ['send_message', 'interrupt_agent'].includes(item.tool) && typeof args.target === 'string' ? (
           <div className="neo-team-approval">
             <strong>{args.target}</strong>
+            {item.tool === 'send_message' && Object.hasOwn(args, 'newTask') && args.newTask === true && (
+              <small>新工作：保留隊友身分與權限，不帶入先前工作對話。</small>
+            )}
             {typeof args.message === 'string' && <p className="neo-assignment-brief" dir="auto">{args.message}</p>}
           </div>
         ) : ['team_task_create', 'team_task_update'].includes(item.tool) ? (

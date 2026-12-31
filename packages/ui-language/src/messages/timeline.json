@@ -40,6 +40,7 @@
   "無法啟動代理連線。這次請求尚未送出，請檢查系統代理設定和應用程式安裝。": ["无法启动代理连接。本次请求尚未发送，请检查系统代理设置和应用安装。","The proxy connection could not start. This request was not sent. Check your system proxy settings and app installation."],
   "透過代理連線時發生錯誤。請檢查網路和系統代理，並先核對已收到的結果再重試。": ["通过代理连接时出错。请检查网络和系统代理，并在重试前核对已收到的结果。","The request through the proxy failed. Check your network and system proxy, then review any results before retrying."],
   "允許啟動子代理嗎？": ["允许启动子智能体吗？","Allow starting a subagent?"],
+  "新工作：保留隊友身分與權限，不帶入先前工作對話。": ["新任务：保留队友身份和权限，不带入之前的任务对话。","New task: keep the teammate and permissions, without earlier task conversations."],
   "允許傳送訊息給子代理嗎？": ["允许向子智能体发送消息吗？","Allow messaging this subagent?"],
   "允許中斷子代理的工作嗎？": ["允许中断子智能体的工作吗？","Allow interrupting this subagent?"],
   "允許建立共享任務嗎？": ["允许创建共享任务吗？","Create this shared task?"],

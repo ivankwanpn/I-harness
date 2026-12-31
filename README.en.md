@@ -4,7 +4,7 @@
 
 > **Windows x64 · v0.2.1** · [Release notes and downloads](docs/releases/v0.2.1.md#english). The Windows binaries are unsigned. Verify the SHA-256 checksums before installing.
 
-> [Try v0.2.2-neo-rc.8](docs/releases/v0.2.2-neo-rc.8.md#english) for stable context readings, separate safety estimates and visible history reductions.
+> [Try v0.2.2-neo-rc.9](docs/releases/v0.2.2-neo-rc.9.md#english) for independent assignments on existing teammates and verifiable version updates.
 
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 

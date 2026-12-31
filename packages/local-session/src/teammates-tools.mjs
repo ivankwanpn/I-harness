@@ -251,12 +251,13 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'send_message',
       description:
-        'Send a message from the root lead to a current teammate by name or id. Returns durable acceptance only; delivery/completion is reflected in receipts and wait_agent. Task changes alone do not wake a teammate.',
+        'Send by name or id. Returns durable acceptance only; check receipts or wait_agent. Board edits do not wake teammates. Use direct checks or PTC for routine work when available.',
       inputSchema: {
         type: 'object',
         properties: {
           target: { type: 'string', description: 'Current teammate name or member id.' },
           message: { type: 'string', description: 'Message body to deliver to the teammate.' },
+          newTask: { type: 'boolean', description: 'Start unrelated work on an idle teammate without prior dialogue. Include the handoff in message. Omit for follow-ups.' },
           ...approvalProperty,
         },
         required: ['target', 'message'],
@@ -266,7 +267,8 @@ export function createTeammatesTools(service, options = {}) {
     execute(args, ctx) {
       return guarded(ctx, async () => {
         if (
-          !exactly(args, ['target', 'message'], approvalKeys) ||
+          !exactly(args, ['target', 'message'], ['newTask', ...approvalKeys]) ||
+          (Object.hasOwn(args, 'newTask') && typeof args.newTask !== 'boolean') ||
           !validApproval(args) ||
           typeof args.target !== 'string' ||
           !isNonEmpty(args.target) ||
@@ -275,12 +277,16 @@ export function createTeammatesTools(service, options = {}) {
         )
           return fail('INVALID_TEAMMATE_ARGUMENT', 'send_message requires nonblank target and message strings.')
         const messageId = callId('message', ctx)
-        const result = await service.send({ target: args.target, message: args.message, messageId, ...approvalArg(args) }, ctx)
+        const independent = Object.hasOwn(args, 'newTask') && args.newTask === true ? { newTask: true } : {}
+        const result = await service.send({
+          target: args.target, message: args.message, messageId, ...independent, ...approvalArg(args),
+        }, ctx)
         return {
           content: JSON.stringify({
             accepted: true,
             status: result.status,
             messageId,
+            ...independent,
             target: result.targetMember ?? null,
             revision: result.revision,
             eventRevision: result.event?.revision ?? null,

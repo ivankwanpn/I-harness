@@ -139,7 +139,7 @@ function normalizeEffect(value) {
   if (!isRecord(value) || typeof value.type !== 'string' || !Object.hasOwn(EFFECT_KEYS, value.type))
     return undefined
   const type = value.type
-  if (!plain(value, EFFECT_KEYS[type])) return undefined
+  if (!plain(value, EFFECT_KEYS[type], type === 'deliver-message' ? ['newTask'] : [])) return undefined
   if (type === 'launch-member') {
     if (
       !isOpaque(value.operationId) ||
@@ -165,6 +165,7 @@ function normalizeEffect(value) {
   }
   if (type === 'deliver-message') {
     if (
+      (Object.hasOwn(value, 'newTask') && (value.newTask !== true || value.kind !== 'message')) ||
       !isOpaque(value.deliveryKey) ||
       !isOpaque(value.messageId) ||
       !['message', 'initial', 'completion', 'operator-disposition'].includes(value.kind) ||
@@ -184,6 +185,7 @@ function normalizeEffect(value) {
       toMemberId: value.toMemberId,
       sessionId: value.sessionId,
       body: value.body,
+      ...(Object.hasOwn(value, 'newTask') && { newTask: true }),
       resume: value.resume,
     })
   }

@@ -1,4 +1,44 @@
-# RC.6–RC.7 工作記錄：減少多餘操作，不評分模型
+# RC.6–RC.9 工作記錄：減少多餘操作，不評分模型
+
+## RC.9：把隊友身分和對話範圍分開
+
+一般追問、省略選項或傳入 `newTask: false` 會接續目前工作。只有主代理可對 `idle` 且無待處理工作的隊友使用 `newTask: true`。不要用此選項修正還在進行的相同任務。先從 `list_agents` 核對狀態和角色，再用訊息交接目標、範圍、必要決策、限制和驗收條件；不要把舊工具輸出全貼回去。
+
+```js
+const sent = await tools.send_message({
+  target: 'reader', newTask: true,
+  message: '獨立審查 task-42：只看 src/parser.ts 的空輸入。先領取任務，只讀，回報證據。',
+})
+const wait = await tools.wait_agent({ targets: ['reader'] })
+const receipt = wait.agents.find(a => a.name === 'reader')?.lastReceipt
+inspect({ accepted: sent.accepted, status: receipt?.turnId === sent.messageId ? receipt.status : 'unconfirmed' })
+```
+
+選擇跟著已提交的訊息保存。新工作只帶入本次交接；追問、還原及容量探測使用最近一次已開始的新工作之後的歷史。舊資料不會被刪除。這不隔離專案檔案、共用工作板或原始紀錄，不改變模型、角色、工具授權或檢查要求。派送被拒或尚未完成時，先核對任務和收據，不要重送。
+
+### 用相同負載重現
+
+在已安裝依賴的倉庫執行 `node --no-experimental-sqlite audit/check-task-context.mjs`。使用真實隊友服務、臨時目錄和固定本機模型；每輪同樣的交接，讀兩份不同的測試檔，共八輪。每格是 16 次 generate 的累計 UTF-8 bytes（工具定義、指令及訊息），而非 Token、計費或快取節省。prepare 只做本機候選量測，不是額外模型呼叫。
+
+| 測試條件 | 同一人延續 | 每輪新建 | 同一人明確新工作 |
+| --- | ---: | ---: | ---: |
+| 不提供 prepare | 1,316,016 | 311,680 | 311,680 |
+| 模擬 872,000 輸入容量 | 2,046,896 | 311,680 | 311,680 |
+
+大容量對照中，延續模式第 5–8 輪會自動擴展；新工作仍只有一個成員和一個子會話。數值只適用這個固定工作負載，長任務本身仍可使用大容量。參考 OpenCode 的新會話與延續、ZCode 的重開及 DSH 的 cold follow-up；Neo 不自動判斷相關性，也不觸發付費摘要。
+
+### 確定性的工作
+
+優先用已核准的直接檢查或在 PTC 中批讀、依 `nextOffset` 續頁、核對版本並只回報驗證摘要。不要只看第一頁。固定版號更新可從本倉庫執行下列命令，以待發布的同系列版本替換範例：
+
+```sh
+node scripts/update-release-version.mjs 0.2.2-neo-rc.8 0.2.2-neo-rc.9
+# 人工核對預覽後才寫入：
+node scripts/update-release-version.mjs 0.2.2-neo-rc.8 0.2.2-neo-rc.9 --write
+```
+
+只處理通知、安裝說明、桌面 manifest 與升級測試（1、16、1、1 處），不更改歷史版本和發行說明。四檔先全部預檢，逐檔檢查未過期再寫入並回讀。錯誤時核對已完成列表和 Git 差異，已完成的寫入不會自動回滾。此為本地維護工具，不是跨檔交易或通用模型工具。
+
 
 基準是 RC.5（`f52ef286149341b67fbf1fc1b40d1147b69525a4`）。本機參考集為 DSH 0.3.0-rc.2、OpenCode 2.4.2、Pi 1.2.0、Codex 0.166.0、ZCode 3.14.0 及 DSH Superagent 原型。比對上游時另取下列預設分支的淺層快照，連結固定到當時提交，未執行外部專案程式。只對照演算法與測試情境，沒有引入外部套件或搬運測試。
 

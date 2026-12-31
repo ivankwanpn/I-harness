@@ -252,7 +252,7 @@ const tools = goalV3Tools({
 
 [teammates-actor-host.mjs](src/teammates-actor-host.mjs) 另提供 `createTeammateActorHost`：以注入的 `modelFactory` 與 `reportFact`，把 supervisor 的四個 host port 接到真實 `localWorkspace` 子會話、`openTextSession` 模型／工具迴圈與 host-origin 輸入；綁定日誌 `ih-neo/teammates-actor` 持久保存 root `sessionId`／`birth`、member、role、capabilities 與 child session id。implementer 的 `edit` capability 決定 `workspaceEdits` 與真實 `edit_workspace_file` 工具及 host 核準；reviewer 的請求工具清單不含寫入工具，模型嘗試 edit 也不會改檔。真實回合終止、usage 與 `session.cancel` 中斷會回報為 pure host facts。**此切片仍未接入** Desktop／CLI／`localWorkspace` production host、root actor 或重新啟動的 actor rehydration；測試使用 deterministic fake `TextModel` 搭配真實 core 工具迴圈、approval、commit-log 與工作區寫檔，完整 API、證明與確切限制見 [teammates-actor-host.md](teammates-actor-host.md)。
 
-[子代理服務](src/teammates-service.mjs)和[模型工具](src/teammates-tools.mjs)透過 `createTeammatesService`、`createTeammatesTools` 接入主會話。模型可以使用 `subagent`、`list_agents`、`send_message`、`wait_agent` 與 `interrupt_agent`。派工成功表示主機已受理。完成狀態與報告可從子代理的回合紀錄核對。[服務契約](teammates-service.md)列出訊息、回報和復原規則。
+[子代理服務](src/teammates-service.mjs)和[模型工具](src/teammates-tools.mjs)透過 `createTeammatesService`、`createTeammatesTools` 接入主會話。模型可以使用 `subagent`、`list_agents`、`send_message`、`wait_agent` 與 `interrupt_agent`。派工成功表示主機已受理。完成狀態與報告可從子代理的回合紀錄核對。[服務契約](teammates-service.md)列出訊息、回報和復原規則。一般追問延續當前工作；獨立工作可由主代理在 `send_message` 明確指定 `newTask: true`，交接完整任務給空閒隊友，不帶入邊界前的對話。
 
 [桌面 Team](teammates-desktop.md) 預設關閉，開關隨會話保存。開啟後主代理可以直接使用子代理，角色工具由主機按權限提供。主機以 `origin: { kind: "host", purpose: "teammate" }` 傳遞訊息。主代理工作中，通知於下一次正常模型請求前合併。確認已交付的完整報告會消除重複喚醒。閒置子代理自動釋放資源，重啟時沿用原會話與模型。
 

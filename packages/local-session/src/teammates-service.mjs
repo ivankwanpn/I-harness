@@ -312,6 +312,7 @@ export async function createTeammatesService(options) {
           !member.spawnOperationId
         )
           throw localFailure('TEAMMATE_ACTOR_UNKNOWN', '沒有可安全恢復的隊友綁定。')
+        const taskStarts = state.messages.filter(m => m.to === memberId && m.newTask).map(m => m.id)
         await actorHost.ports.launchMember({
           type: 'launch-member',
           operationId: member.spawnOperationId,
@@ -321,7 +322,7 @@ export async function createTeammatesService(options) {
           description: member.description,
           brief: member.brief,
           kind: 'fresh',
-        }, verifiedQueues?.get(memberId))
+        }, verifiedQueues?.get(memberId), taskStarts)
         verifiedQueues?.delete(memberId)
       })().finally(() => activating.delete(memberId))
       activating.set(memberId, pending)
@@ -849,7 +850,10 @@ export async function createTeammatesService(options) {
   }
 
   function send(input, ctx) {
-    assertKeys(input, ['target', 'message', 'messageId'], leadChecks ? ['approveWorkspaceCheck'] : [])
+    assertKeys(input, ['target', 'message', 'messageId'], leadChecks ? ['newTask', 'approveWorkspaceCheck'] : ['newTask'])
+    const newTask = Object.hasOwn(input, 'newTask') && input.newTask
+    if (typeof newTask !== 'boolean')
+      throw localFailure('TEAMMATE_REQUEST_INVALID', 'newTask must be a boolean.')
     if (!isNonEmpty(input.target) || !isNonEmpty(input.message) || !isNonEmpty(input.messageId))
       throw localFailure('TEAMMATE_REQUEST_INVALID', 'send_message 需要有效的 target 與 message。')
     return locked(async () => {
@@ -862,6 +866,7 @@ export async function createTeammatesService(options) {
           messageId: input.messageId,
           target: resolved.command,
           body: input.message,
+          ...(newTask && { newTask: true }),
         }
       })
       if (result.status === 'rejected') throw rejectedError(result)

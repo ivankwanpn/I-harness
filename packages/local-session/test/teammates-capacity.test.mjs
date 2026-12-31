@@ -170,7 +170,21 @@ it('keeps every name, recent receipts and unconsumed mail when the roster outgro
   })
   expect(list.agents.filter(m => m.lastReceipt?.summary)).toHaveLength(8)
   const pending = JSON.parse(all.content)
-  expect(pending.messages.map(m => m.body)).toEqual(Array.from({ length: 9 }, (_, i) => 'Result ' + (i + 1)))
+  // Compact results keep text once: only the oldest agent's omitted
+  // summary must still be inline. Resolve every other entry in this response.
+  expect(pending.messages.map((m, i) => {
+    if (i === 0) {
+      expect(m.bodyRef).toBeUndefined()
+      return m.body
+    }
+    expect(m.body).toBeUndefined()
+    expect(m.bodyRef).toBe(`agents[${i}].lastReceipt.summary`)
+    expect(m.completion.summaryRef).toBe(m.bodyRef)
+    expect(pending.agents[i].id).toBe(m.from)
+    return pending.agents[i].lastReceipt.summary
+  })).toEqual(Array.from({ length: 9 }, (_, i) => 'Result ' + (i + 1)))
+  const full = JSON.parse((await f.run('wait_agent', { timeoutMs: 0, fullDetails: true })).content)
+  expect(full.messages.map(m => m.body)).toEqual(Array.from({ length: 9 }, (_, i) => 'Result ' + (i + 1)))
   expect(pending.agents[0].lastReceipt).toMatchObject({ summaryOmitted: true })
   expect(JSON.parse(selected.content).agents[0].lastReceipt.summary).toBe('Result 1')
   expect((await f.service.listAgents()).agents[1].lastReceipt.summary).toBe('Result 1')

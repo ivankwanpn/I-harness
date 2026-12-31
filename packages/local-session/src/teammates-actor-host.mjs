@@ -752,7 +752,7 @@ export function createTeammateActorHost(options) {
     for (const inputId of inputIds) requests.set(inputId, { runner, tool })
   }
 
-  async function launchMember(effect, verifiedQueue) {
+  async function launchMember(effect, verifiedQueue, taskStarts = []) {
     if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'launch-member')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'launchMember 只接受 launch-member 效果。')
@@ -800,6 +800,8 @@ export function createTeammateActorHost(options) {
       if (log) await log.close().catch(() => {})
       throw cause
     }
+    // IDs come only from committed lead commands, never message text or the board.
+    const newTasks = new Set(taskStarts)
     let run
     let queueController
     try {
@@ -886,6 +888,18 @@ export function createTeammateActorHost(options) {
         claimApproval: () => 'ask-all',
         queueSignal: queueController.signal,
         teammateReads: capabilities.includes('read'),
+        // Include started inputs even if the task failed without a completed turn.
+        // During cold startup core can drain a queued assignment before execute returns.
+        teammateTaskStart(current) {
+          if (!newTasks.size) return 0
+          if (newTasks.has(current.inputId)) return current.start
+          let floor = 0
+          for (const id of newTasks) {
+            const start = (run ? run.session.input(id) : inputs.find(i => i.inputId === id))?.start
+            if (start && start <= current.start && start > floor) floor = start
+          }
+          return floor
+        },
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
         extraInstructions: roleInstructions(effect.role, !!progress, !!checkRequests || workspaceCheckAllowed || confinedSnapshotCheckAllowed || confinedSnapshotCommandAllowed),
         // Never lend the child's private grant to a package tool with the same name.
@@ -963,6 +977,7 @@ export function createTeammateActorHost(options) {
       loc,
       log,
       run,
+      newTasks,
       queueController,
       checkRequests,
       limits: config.limits ?? {},
@@ -982,6 +997,7 @@ export function createTeammateActorHost(options) {
     if (!actor || actor.sessionId !== effect.sessionId)
       throw localFailure('TEAMMATE_ACTOR_UNKNOWN', '沒有符合此會話綁定的活躍隊友 actor。')
     const inputId = effect.messageId
+    if (effect.newTask === true) actor.newTasks.add(inputId)
     if (!actor.run.session.input(inputId)) {
       if (actor.checkRequests) {
         const leadCheck = options.takeLeadCheck?.(effect, actor.spawnOperationId)

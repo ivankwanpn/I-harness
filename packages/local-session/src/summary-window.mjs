@@ -19,6 +19,28 @@ const size = (values) =>
     0,
   )
 
+// A task starts without a session-wide summary. As with ordinary history, allow
+// expansion within the task. Core treats an undefined plan as the entire log,
+// so even an intact (or empty) suffix needs an explicit projection here.
+export function scopedTaskHistory(bytes, project) {
+  const select = project(boundedHistory(bytes, { stablePrefix: true }))
+  return async (turns, current) => {
+    const plan = await select(turns, current)
+    if (plan) return plan
+    const messages = turns.flatMap(turn => turn.messages)
+    const fullBytes = size(messages)
+    return {
+      messages, tools: [],
+      window: {
+        ...historyWindowBudget(bytes, current), fullyRetained: true,
+        completedTurns: turns.length, includedTurns: turns.length, dialogueOnlyTurns: 0,
+        fullBytes, selectedBytes: fullBytes, reason: 'history-budget',
+        firstTurnEnd: turns[0]?.end ?? 0, throughRevision: turns.at(-1)?.end ?? 0,
+      },
+    }
+  }
+}
+
 const totalMessages = (turns) => turns.reduce((count, turn) => count + turn.messages.length, 0)
 
 function coveredPrefixBytes(turns, messageCount) {

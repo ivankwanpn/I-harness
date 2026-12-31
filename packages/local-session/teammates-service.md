@@ -60,7 +60,7 @@ If shutdown wins while a dispatch intent is being committed, its local owner can
 - `service.listAgents() -> {root, agents, revision}` — read-only non-dead member views (`id,name,role,status,parentId,depth,isRoot,description,activeTurnId,blocked,recovery`); root is included as `isRoot:true`. Healthy agents keep their lifecycle status with `blocked:false,recovery:null`; a member with a pure recovery marker is projected as `status:'blocked'`, `blocked:true`, `recovery:{code,turnId}` and is never presented as live/`running`.
 - `service.inspect() -> supervisor.inspect() + {root, agents}` — read-only full state/events/effects/dispatches/ambiguous/unresolved plus views.
 - `service.spawn({role, description, prompt, name?, operationId})` — host-authenticated root `spawn` with `kind:'fresh'`, `brief:prompt`; omitted `name` gets the first unused `<role>-<n>` active name. Returns the supervisor result plus `member` view. Durable acceptance, not completion.
-- `service.send({target, message, messageId})` — resolves `target` against current non-dead names/ids and dispatches root `send`; returns result plus `targetMember`. Durable acceptance, not delivery/completion.
+- `service.send({target, message, messageId, newTask?})` — resolves `target` against current non-dead names/ids and dispatches root `send`; returns result plus `targetMember`. Durable acceptance, not delivery/completion.
 - `service.interrupt({target, requestId})` — dispatches root `interrupt` on a running child; through the actor host this calls real `session.cancel`, the supervisor records the host-attested `interrupt-result`, and the result includes `interrupt` state and `targetMember`.
 - `service.waitAgent({targets?, timeoutMs?}, timing?) -> {timedOut, messages, agents, revision, blocked, blockedAgents}`:
   - The default timeout is 30,000 ms and the maximum is 300,000 ms. A wait registers before reading the ledger. An applied event from this process wakes observers of the same journal immediately after commit, even if root delivery is still pending. Each observer reads the committed state and checks its own targets again. Notifications carry no message content.
@@ -76,6 +76,8 @@ If shutdown wins while a dispatch intent is being committed, its local owner can
 
 Root-target delivery is routed only through `rootSink.deliverMessage`/`startTurn`; no root model or human-approval path is invented by this module. In tests `rootSink` records committed inputs with host input ids; the supervisor's completion message becomes `acknowledged` with that id, and a second `waitAgent` sees no pending mail. A held-delivery test pauses the sink before commit and proves pending completion mail is visible repeatedly without being consumed, then becomes `message-acked` once the sink releases the committed receipt.
 
+An explicit `newTask: true` begins independent work on an idle child. Include the handoff in the message. The same member, child session, workspace, board, model binding, tool limits and receipts remain. A missing or false flag continues the current assignment. An in-flight, offline or blocked target cannot start independent work. Each new boundary is a normal ledger event, not a grant, new session or model summary.
+
 ## Tools
 
 `createTeammatesTools(service, {sleep?, pollMs?, now?})` returns the five frozen `SessionTool`-shaped adapters (`definition`, `effect`, `requiresLiveAdmission`, `execute(args, ctx)`):
@@ -84,7 +86,7 @@ Root-target delivery is routed only through `rootSink.deliverMessage`/`startTurn
 | --- | --- | --- | --- |
 | `subagent` | `execute`, live admission, `confirmEachCall:true` | required `role` (architect\|implementer\|test_engineer\|reviewer\|diagnostician), `description`, `prompt`; optional `name` | `{accepted:true,status,member,revision,eventRevision,note}` — durable acceptance only; note explicitly says not a completion claim. |
 | `list_agents` | `read`, no live admission | optional boolean `includeCapabilities`, `includeUsage` | `{root,agents:[...],revision}` plus requested `roles` and/or `usage`. Role entries include `read`, `search`, `edit` and granted check IDs grouped by `workspace`, `snapshot`, or `snapshotCommands`. Dynamic catalogs include a top-level `workspaceChecks` list of `{id,name,path}` for matching check IDs to test files and scripts. |
-| `send_message` | `execute`, live admission, `confirmEachCall:true` | required `target`, `message` | `{accepted:true,status,messageId,target,revision,eventRevision,note}`; never claims receipt/processing/completion. |
+| `send_message` | `execute`, live admission, `confirmEachCall:true` | required `target`, `message`; optional boolean `newTask` | `{accepted:true,status,messageId,target,revision,eventRevision,note}` plus `newTask:true` when requested; never claims receipt/processing/completion. |
 | `wait_agent` | `read`, no live admission | optional `targets:[string]`, `timeoutMs:integer 0..300000` | JSON `{timedOut,messages,agents,revision}`. Never consumes mail. |
 | `interrupt_agent` | `execute`, live admission, `confirmEachCall:true` | required `target` | `{accepted:true,status,requestId,target,interrupt,revision,eventRevision,note}` durable request; actual interrupted receipt is visible via state/list/wait. |
 
