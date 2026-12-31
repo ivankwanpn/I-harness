@@ -843,10 +843,17 @@ async function resolveGuide(source, targets, items, instructions, human) {
     '(?:\\s+project|\\s*專案|\\s*项目)?[,，:：\\s]+(?:please\\s+|請|请|先)?(?:read|閱讀|阅读|讀取|读取)\\s+AGENTS\\.md(?=$|[\\s.。;；,，])', 'iu')
   // Bare directives must be tied to the actual project, not just accompanied
   // by a mention elsewhere (or by an independent, qualified second request).
-  const scoped = new RegExp('(?:^|[\\n。;；])\\s*(?:專案|项目|Project|Repository)\\s*[:：]\\s*' + project +
-    '(?:\\s+Neo)?(?=\\s|$|[。;；])', 'iu')
-  if (!human.some(text => directive.test(text) || (scoped.test(text) &&
-    /(?:適用的|适用的|applicable)\s*AGENTS\.md/iu.test(text)))) return
+  const bareGuide = /(?<![\w./\\-])AGENTS\.md(?![\w/-])/giu
+  const scoped = new RegExp('^' + project + '(?:\\s+Neo)?$', 'iu')
+  const requests = [...new Set(human)].filter(text => text.match(bareGuide))
+  // The requirement map folds repeated filenames together. Check every
+  // original human scope before allowing a substitution; ambiguity requires
+  // explicit workspace-relative paths rather than a guessed association.
+  if (!requests.length || requests.some(text => text.match(bareGuide).length !== 1)) return
+  const labels = human.flatMap(text => [...text.matchAll(/(?:^|[\n。;；])\s*(?:專案|项目|Project|Repository)\s*[:：]\s*([^\n。;；]+)/giu)])
+  if (labels.some(match => !scoped.test(match[1].trim()))) return
+  if (!requests.every(text => directive.test(text) || (labels.length === 1 &&
+      /(?:適用的|适用的|applicable)\s*AGENTS\.md/iu.test(text)))) return
   if ([...targets.keys()].some(k => k.endsWith('/' + bare) && k !== path)) return
   if (!items.some(r => !r.ref.memberId && r.name === 'read_file' && !r.result.errorCode &&
       !r.result.outcomeUnknown && r.args?.path === path && r.value?.path === path && version(r.value.version))) return

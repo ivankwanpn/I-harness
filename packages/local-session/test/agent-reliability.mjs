@@ -91,7 +91,7 @@ try {
   const cuts = sent.filter(r => r.cut)
   const stats = { steps: sent.length, lookups, launches, suppressed: calls.filter(c => c.errorCode === 'COMMAND_START_SUPPRESSED' && c.notStarted).length,
     historySuccess: calls.filter(c => ['read_history', 'search_history', 'read_turn_evidence'].includes(c.tool) && c.outcome.kind === 'success').length,
-    notices: results.filter(committedRepeatNotice).length, cuts: cuts.length,
+    notices: results.filter(row => committedRepeatNotice(row)?.evidence === true).length, cuts: cuts.length,
     retainedSteers: cuts.filter(c => c.steer).length, handoffs: cuts.filter(c => c.handoff).length,
     historyBytes: [sent[0].prior, cuts[0]?.prior], peakMessageBytes: Math.max(...sent.map(x => x.bytes)),
     totalMessageBytes: sent.reduce((sum, row) => sum + row.bytes, 0) }

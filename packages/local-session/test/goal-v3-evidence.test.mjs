@@ -2154,7 +2154,7 @@ it.each(['current', 'stale', 'missing', 'partial', 'mismatched', 'paged'])('chec
   }
 })
 
-it.each(['unique', 'both', 'root-only', 'unread', 'wrong', 'stale', 'unindexed', 'explicit-root', 'root-prose', 'incidental', 'different-project', 'both-read'])(
+it.each(['unique', 'both', 'root-only', 'unread', 'wrong', 'stale', 'unindexed', 'explicit-root', 'root-prose', 'incidental', 'different-project', 'both-read', 'conflict', 'second-instruction', 'mixed-labels'])(
   'requires applicable, versioned AGENTS.md evidence (%s)', async mode => {
     const workspace = await mkdtemp(path.join(tmpdir(), 'neo-proof-guide-'))
     onTestFinished(() => rm(workspace, { recursive: true, force: true }))
@@ -2162,10 +2162,14 @@ it.each(['unique', 'both', 'root-only', 'unread', 'wrong', 'stale', 'unindexed',
     const read = await workspaceFileReader(workspace)
     const root = ['root-only', 'both', 'both-read'].includes(mode)
     const project = mode === 'different-project' ? 'Another' : 'Project'
-    const f = fixture(mode === 'incidental' ? 'Discuss Project. Read AGENTS.md' :
+    const f = fixture(mode === 'conflict' ? 'For Project, read AGENTS.md; For Beta, read AGENTS.md.' :
+      mode === 'second-instruction' ? 'For Project, read AGENTS.md' :
+      mode === 'mixed-labels' ? 'Project: Project\nProject: Beta\nRead the applicable AGENTS.md' :
+      mode === 'incidental' ? 'Discuss Project. Read AGENTS.md' :
       mode === 'root-prose' ? 'For Project, read AGENTS.md at the root' :
       root ? (mode !== 'root-only' ? `Read AGENTS.md and ${name}` : 'Read AGENTS.md') :
       `For ${project}, read ${mode === 'explicit-root' ? './' : ''}AGENTS.md. Read ${project}/AGENTS.md`, { source: { workspace } })
+    if (mode === 'second-instruction') f.steer('For Beta, read AGENTS.md', { kind: 'human' }, 'applied')
     if (root) await writeFile(path.join(workspace, 'AGENTS.md'), 'root guide')
     if (mode === 'both-read') f.record('read_file', { path: 'AGENTS.md' }, await read({ path: 'AGENTS.md' }, signal))
     if (mode !== 'root-only') {

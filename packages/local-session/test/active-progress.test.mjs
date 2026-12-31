@@ -25,7 +25,7 @@ it('observes live leases, not assumed bindings, and invalidates on policy revisi
   expect(memory.status(ctx)).toBe('cleared')
 })
 
-it('keeps bounded committed checkpoints and drops enrichment before failing a small ceiling', () => {
+it('keeps bounded committed checkpoints separate from the minimum fallback projection', () => {
   const owner = { start: 2, inputId: 'work', sessionId: 's', isActive: () => true, signal: new AbortController().signal }
   const entries = [{ revision: 1, message: { role: 'user', content: 'investigate' } }]
   function add(name, args, output, extra = {}) {
@@ -53,7 +53,7 @@ it('keeps bounded committed checkpoints and drops enrichment before failing a sm
   expect(progress).not.toContain('forged')
 })
 
-it('reclaims expanded history on pressure, re-prices every reset, and never replays a tool', async () => {
+it.each([false, true])('reclaims expanded history and re-prices the handoff (oversize=%s)', async oversize => {
   const records = [], bus = new EventEmitter(), issued = []
   const journal = {
     sessionId: 'synthetic', supportsToolFacts: true, supportsTurnOrigin: true, supportsSteering: true,
@@ -72,10 +72,14 @@ it('reclaims expanded history on pressure, re-prices every reset, and never repl
       await journal.append(records.length, fact)
   }
   const max = 216000
+  let rejectedProgress = 0
   const model = {
     activeContextReset: 'request-scope', generate() { throw Error('unpriced request') },
     async prepare(req) {
-      const bytes = Buffer.byteLength(JSON.stringify(req.messages))
+      // A transport may attach additional wire data to an enriched projection.
+      const tooLarge = oversize && req.messages.some(m => m.content.includes('planReceipts'))
+      if (tooLarge) rejectedProgress++
+      const bytes = tooLarge ? max + 1 : Buffer.byteLength(JSON.stringify(req.messages))
       return { measurement: { coverage: 'complete', bodyBytes: bytes, estimatedInputTokens: Math.ceil(bytes / 4), inputCeilingTokens: 54000 }, async generate(emit) {
         issued.push({ bytes, prior: req.historyWindow?.selectedBytes, cut: req.activeContext?.step === req.step, messages: req.messages })
         if (issued.length <= 24) return { type: 'tools', calls: [{ id: 'step' + issued.length, name: 'lookup', argumentsJson: '{}' }] }
@@ -103,8 +107,9 @@ it('reclaims expanded history on pressure, re-prices every reset, and never repl
   expect(cuts[0].prior).toBeLessThan(issued[0].prior)
   for (const s of cuts) {
     expect(s.messages.map(m => m.content)).toEqual(expect.arrayContaining(['original request', 'latest direction']))
-    expect(s.messages.some(m => m.content.includes('planReceipts'))).toBe(true)
+    expect(s.messages.some(m => m.content.includes('planReceipts'))).toBe(!oversize)
   }
+  if (oversize) expect(rejectedProgress).toBeGreaterThanOrEqual(cuts.length)
   if (process.env.IH_OFFLINE_COMPARISON) console.log('active', { first: issued[0].prior, cuts: cuts.length,
     after: cuts[0].prior, calls: count, maxBytes: Math.max(...issued.map(s => s.bytes)) })
 })
