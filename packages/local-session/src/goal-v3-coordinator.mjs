@@ -233,6 +233,7 @@ export function createGoalV3Coordinator(options) {
   let closingRound = null
   let changing = null
   let acceptanceInput = null
+  let verification
   let checkTimer, retryAt
   let meterPoll = 1500
   let dirty = false
@@ -258,6 +259,7 @@ export function createGoalV3Coordinator(options) {
     checkTimer = retryAt = undefined
     meterPoll = 1500
     acceptanceInput = null
+    verification = undefined
     const was = armed || armedRef !== null
     armed = false
     armedRef = null
@@ -324,6 +326,20 @@ export function createGoalV3Coordinator(options) {
 
   function awaitingAcceptance(inputId) {
     return acceptanceInput === inputId && owns(ledgerCache) && ledgerCache.current?.inputId === inputId
+  }
+
+  // A repeated refusal for a missing file receipt cannot become a successful
+  // delivery by advancing the automatic round counter. Let the owner answer
+  // and settle usage, then disarm only that grant (not the durable goal).
+  function missingEvidence(inputId, ref, request, key) {
+    const ticket = ledgerCache?.current
+    if (!owns(ledgerCache) || ref.sessionId !== sessionId || ref.id !== armedRef.goalId ||
+        ref.revision !== armedRef.revision || !Number.isSafeInteger(request) ||
+        (ticket ? ticket.inputId !== inputId : ledgerCache.originInputId !== inputId)) return false
+    const park = !!ticket && verification?.key === key && verification.revision === ref.revision &&
+      (verification.inputId !== inputId || verification.request !== request)
+    verification = { inputId, revision: ref.revision, key, request, park }
+    return park
   }
 
   async function stop(inputId, direction) {
@@ -651,6 +667,11 @@ export function createGoalV3Coordinator(options) {
     else if (acceptanceInput === ticket.inputId && owns(ledgerCache) && armedRef.revision === liveRevision(ticket)) {
       fence()
       emit({ type: 'goal-v3/disarmed', reason: 'awaiting-acceptance', goalId })
+    }
+    else if (verification?.park && verification.inputId === ticket.inputId && owns(ledgerCache) &&
+        armedRef.revision === verification.revision) {
+      fence()
+      emit({ type: 'goal-v3/disarmed', reason: 'verification-stalled', goalId })
     }
     if (usagePending && !store.accountUsage && (await store.state()).goal?.budgetTokens != null) {
       await halt(GOAL_V3_COORDINATOR_CODES.usageUnconfirmed, 'Goal usage is incomplete.', { goalId, round: ticket.round })
@@ -1514,6 +1535,7 @@ export function createGoalV3Coordinator(options) {
     clearTimeout(checkTimer)
     checkTimer = retryAt = undefined
     armed = true
+    verification = undefined
     localRun = next.runId
     armedRef = { goalId: next.goalId, revision: next.revision, runId: next.runId }
     hint = null
@@ -1624,6 +1646,7 @@ export function createGoalV3Coordinator(options) {
     effectiveOrigin,
     waitForAcceptance,
     awaitingAcceptance,
+    missingEvidence,
     hold,
     stop,
     wake,

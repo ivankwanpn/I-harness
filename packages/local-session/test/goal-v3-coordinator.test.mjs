@@ -373,6 +373,23 @@ describe('changes to a live Goal', () => {
     expect(f.coordinator.activation()).toBe('disarmed')
   })
 
+  it('settles a repeated missing-receipt refusal without completing or admitting another round', async () => {
+    const f = await running()
+    const { inputId } = f.ticket, { ref } = (await f.store.state()).goal
+    const report = (req, key) => f.coordinator.missingEvidence(inputId, ref, req, key)
+    expect(f.coordinator.missingEvidence('foreign', ref, 1, 'a')).toBe(false)
+    expect(report(1, 'a')).toBe(false)
+    expect(report(1, 'a')).toBe(false)
+    expect(report(2, 'b')).toBe(false)
+    expect(report(3, 'b')).toBe(true)
+    expect(await f.ticket.authorize('model')).toBe(true)
+    await f.finishGoalTurn(inputId)
+    await f.wake()
+    expect(f.world.dispatches).toHaveLength(1)
+    expect(f.coordinator.activation()).toBe('disarmed')
+    expect((await f.store.state()).goal).toMatchObject({ status: 'active', roundsClosed: 1, usedTokens: 10 })
+  })
+
   it('finishes a revised goal on the original ticket without authorizing further tools', async () => {
     const f = await running()
     const { ticket } = f

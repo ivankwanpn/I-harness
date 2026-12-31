@@ -1,3 +1,5 @@
+import { lstat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { judgeRun, judgeVitestRun } from '@ih-neo/proposal-verifier'
@@ -30,7 +32,7 @@ const canChangeFiles = new Set([
 const supported = new Set([
   ...canChangeFiles, ...background.keys(), 'verify_tests', 'verify_types',
   'run_workspace_check', 'run_confined_snapshot_check', 'run_confined_snapshot_command',
-  'read_file', 'subagent', 'send_message', 'wait_agent', 'list_agents', 'check_local_command',
+  'read_file', 'find_files', 'subagent', 'send_message', 'wait_agent', 'list_agents', 'check_local_command',
   'create_goal', 'update_goal',
 ])
 const version = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
@@ -267,6 +269,9 @@ function sources(history, goal, ctx, events) {
   if (requested && requested !== goal.objective) objectives.push(requested)
   const panelEdit = edit?.actor === 'user' ? 'goal-edit:' + digest(edit.commandId) : null
   const directions = []
+  const human = []
+  const constraint = goalConstraintSource(events)
+  if (constraint?.actor === 'user' && constraint.objective) human.push(constraint.objective)
   const preempted = new Set()
   for (const turn of history.inputs) {
     const origin = turn.origin
@@ -312,13 +317,14 @@ function sources(history, goal, ctx, events) {
       }
     }
     inputs.add(turn.inputId)
+    if (turn.origin.kind === 'human') human.push(turn.text)
     directions.push(...steers.map(s => s.text))
     items.push(...rows)
   }
   const instructions = [...objectives, ...directions]
   const relevant = items.filter(row => !preempted.has(row) ||
     instructions.some(text => fileKey(text).toLowerCase().includes(fileKey(row.args.path).toLowerCase())))
-  return { items: relevant, inputs, objectives, instructions }
+  return { items: relevant, inputs, objectives, instructions, human: [...human, ...directions] }
 }
 
 // An accepted assignment belongs to the parent birth, member and original
@@ -814,6 +820,41 @@ function acceptedByUser(source, history, ctx, ref, items) {
   } catch { /* An unavailable view cannot authorize completion. */ }
 }
 
+// Only a bare guide name can refer to a named project, never an explicit
+// workspace-root path. Discovery locates a candidate; it is NOT a read.
+// The usual complete, version-pinned read and digest checks below still apply.
+async function resolveGuide(source, targets, items, instructions, human) {
+  const bare = 'AGENTS.md'
+  const need = targets.get(bare)
+  if (!need?.read || need.write || need.limit || need.stable || source.proposal || !source.workspace ||
+      instructions.some(t => /(?:\.\/|\.\\|workspace root|root[- ]level|根目錄|根目录|根層|根层)/iu.test(t)) ||
+      items.some(r => r.name === 'read_file' && r.value?.path === bare)) return
+  const found = items.findLast(r => !r.ref.memberId && r.name === 'find_files' && r.args?.query === bare &&
+    !r.result.errorCode && !r.result.outcomeUnknown && r.value?.source === 'workspace')?.value
+  if (!found || found.nextCursor !== null || found.unreadableDirectories || found.skippedNames ||
+      found.nestedRepositories?.length !== 1 || found.nestedRepositories[0].indexed !== true) return
+  const dir = found.nestedRepositories[0].path
+  if (!/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/$/u.test(dir)) return
+  const path = dir + bare
+  if (!found.items?.some(f => f.kind === 'file' && f.path === path)) return
+  // Do not allow a model edit to select a different project or waive a root read.
+  const project = dir.slice(0, -1).toLowerCase()
+  if (!human.some(text => text.includes(path) ||
+      text.toLowerCase().split(/[^a-z0-9_.-]+/u).includes(project))) return
+  if ([...targets.keys()].some(k => k.endsWith('/' + bare) && k !== path)) return
+  if (!items.some(r => !r.ref.memberId && r.name === 'read_file' && !r.result.errorCode &&
+      !r.result.outcomeUnknown && r.args?.path === path && r.value?.path === path && version(r.value.version))) return
+  await source.assertWorkspace()
+  try {
+    await lstat(join(source.workspace, bare))
+    return
+  } catch (error) { if (error.code !== 'ENOENT') return }
+  const other = targets.get(path)
+  if (other && (!other.read || other.write || other.limit || other.stable)) return
+  targets.delete(bare)
+  targets.set(path, need)
+}
+
 async function inspect(source, goal, ctx, events) {
   const root = { sessionId: goal.ref.sessionId, birth: source.log.records()[0].digest }
   if (source.log.sessionId !== root.sessionId) return missing('Session identity is unconfirmed.')
@@ -821,13 +862,14 @@ async function inspect(source, goal, ctx, events) {
   const liveReads = await completionReads(history, source, ctx)
   if (!liveReads)
     return missing('Wait for the current tool batch to commit. Complete the goal in a separate call.')
-  const { inputs, items, objectives, instructions } = sources(history, goal, ctx, events)
+  const { inputs, items, objectives, instructions, human } = sources(history, goal, ctx, events)
   if (!inputs.has(ctx.inputId)) return missing('This turn is not linked to the current objective.')
   items.push(...liveReads)
   const children = await childOperations(source, root, items, ctx.signal)
   if (!children) return missing('Check the original teammate assignment and turn receipt.')
   items.push(...children)
   const required = requirements(instructions)
+  await resolveGuide(source, required.targets, items, instructions, human)
   const original = goalConstraintSource(events)?.objective
   if (original && original !== goal.objective && !required.user)
     required.user = requirements([original]).user
@@ -909,7 +951,9 @@ async function inspect(source, goal, ctx, events) {
       typeof row.value.content === 'string' && row.value.offset + Buffer.byteLength(row.value.content) > need.readCeiling))
       return fileFailure(target, 'was read beyond the requested prefix. Report the over-read and do not repeat it.')
     if (write && !need.stable) continue
-    if (need.write && !write) return fileFailure(target, 'has no confirmed write receipt in this objective.')
+    if (need.write && !write) return {
+      ...fileFailure(target, 'has no confirmed write receipt in this objective.'), missingFile: digest('write:' + target),
+    }
     const reads = items.filter(row => row.name === 'read_file' && !row.result.errorCode &&
       typeof row.value?.path === 'string' && row.args?.path === row.value.path &&
       version(row.value.version) && fileKey(row.value.path) === target)
@@ -925,7 +969,10 @@ async function inspect(source, goal, ctx, events) {
       comparisons.set(target, pair.report)
     }
     if (write) continue
-    if (!read) return fileFailure(target, 'has no confirmed read receipt in this objective. Check the read_file result and version.')
+    if (!read) return {
+      ...fileFailure(target, 'has no confirmed read receipt in this objective. Check the read_file result and version.'),
+      missingFile: digest('read:' + target),
+    }
     requestedReads.set(read.value.path, read)
   }
   let read

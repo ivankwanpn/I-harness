@@ -2153,3 +2153,27 @@ it.each(['current', 'stale', 'missing', 'partial', 'mismatched', 'paged'])('chec
     expect(proof).not.toContain(content)
   }
 })
+
+it.each(['unique', 'both', 'root-only', 'unread', 'wrong', 'stale', 'unindexed', 'explicit-root', 'different-project'])(
+  'requires applicable, versioned AGENTS.md evidence (%s)', async mode => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'neo-proof-guide-'))
+    onTestFinished(() => rm(workspace, { recursive: true, force: true }))
+    const name = 'Project/AGENTS.md'
+    const read = await workspaceFileReader(workspace)
+    const root = mode === 'root-only' || mode === 'both'
+    const project = mode === 'different-project' ? 'Another' : 'Project'
+    const f = fixture(root ? (mode === 'both' ? `Read AGENTS.md and ${name}` : 'Read AGENTS.md') :
+      `For ${project}, read ${mode === 'explicit-root' ? './' : ''}AGENTS.md. Read ${project}/AGENTS.md`, { source: { workspace } })
+    if (root) await writeFile(path.join(workspace, 'AGENTS.md'), 'root guide')
+    if (mode !== 'root-only') {
+      await mkdir(path.join(workspace, 'Project/.git'), { recursive: true })
+      await writeFile(path.join(workspace, name), 'nested guide')
+      f.record('find_files', { query: 'AGENTS.md' }, { source: 'workspace', nextCursor: null,
+        nestedRepositories: [{ path: 'Project/', indexed: mode !== 'unindexed' }], items: [{ path: name, kind: 'file' }] })
+      if (mode !== 'unread') f.record('read_file', { path: mode === 'wrong' ? 'Other/AGENTS.md' : name }, await read({ path: name }, signal))
+      if (mode === 'stale') await writeFile(path.join(workspace, name), 'new guide')
+    } else f.record('read_file', { path: 'AGENTS.md' }, await read({ path: 'AGENTS.md' }, signal))
+    const result = await f.complete()
+    expect(result.errorCode, result.content).toBe(['unique', 'root-only'].includes(mode) ? undefined : pending)
+  },
+)

@@ -1109,12 +1109,14 @@ export function goalV3Tools(options) {
             case 'resume':
               return { type: 'resume', commandId, actor: 'user', expected }
             case 'complete':
-              return completionEvidence(options.evidenceSource, goal, ctx, events).then(({ reason, evidence, waitingForAcceptance }) => {
+              return completionEvidence(options.evidenceSource, goal, ctx, events).then(({ reason, evidence, waitingForAcceptance, missingFile }) => {
                 options.control?.check(ctx, 'complete', view)
                 if (waitingForAcceptance && !human) activation?.waitForAcceptance?.(ctx.inputId, expected)
+                const parked = missingFile && activation?.missingEvidence?.(ctx.inputId, expected, ctx.request, missingFile)
                 if (reason) throw new GoalToolFailure(
                   GOAL_V3_TOOL_ERROR_CODES.verificationRequired,
-                  reason + ' The goal remains open. Inspect the original evidence before taking further action.',
+                  reason + (parked ? ' The same evidence is still missing. Report the blocker; automatic continuation will stop after this reply.'
+                    : ' The goal remains open. Inspect the original evidence before taking further action.'),
                 )
                 return { type: 'complete', commandId, actor: 'model', expected,
                   ...(evidence.length && { evidence }) }
