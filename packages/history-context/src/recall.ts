@@ -1,3 +1,4 @@
+import { ownsReader } from './reader-owner.ts'
 import { scheduler } from 'node:timers/promises'
 import type { CompletedTurn, Message, SessionTool, ToolContext, ToolOutput } from '@ih-neo/contracts'
 import { readPageUnits, splits, textPage } from './text-page.ts'
@@ -109,12 +110,7 @@ function sessionRecall(turns: readonly CompletedTurn[], owner: Owner): readonly 
   }
   function owned(ctx: ToolContext) {
     ctx.signal.throwIfAborted()
-    return (
-      ctx.sessionId === owner.sessionId &&
-      ctx.inputId === owner.inputId &&
-      ctx.start === owner.start &&
-      ctx.signal === owner.signal
-    )
+    return ownsReader(ctx, owner)
   }
   const search: SessionTool = {
     requiresLiveAdmission: false,

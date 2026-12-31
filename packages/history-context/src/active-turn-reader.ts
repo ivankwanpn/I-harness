@@ -1,3 +1,4 @@
+import { ownsReader } from './reader-owner.ts'
 import type { ResultOwner, SessionTool } from '@ih-neo/contracts'
 import type { ActiveTurnEvidenceRecord, ActiveTurnSnapshot } from './active-turn-records.ts'
 import {
@@ -128,15 +129,8 @@ export function openEvidenceReader(
       },
     },
     async execute(args, ctx) {
-      if (
-        ctx.sessionId !== owner.sessionId ||
-        ctx.inputId !== owner.inputId ||
-        ctx.start !== owner.start ||
-        ctx.signal !== owner.signal ||
-        owner.signal.aborted ||
-        !owner.isActive()
-      )
-        return unavailable()
+      if (!ownsReader(ctx, owner) || !owner.isActive()) return unavailable()
+      ctx.signal.throwIfAborted()
       const snapshot = current()
       if (!snapshot) return unavailable()
       const query = parseEvidenceQuery(args)

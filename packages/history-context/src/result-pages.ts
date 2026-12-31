@@ -1,3 +1,4 @@
+import { ownsReader } from './reader-owner.ts'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import type { ResultOwner, ToolResultPages, ToolOutput } from '@ih-neo/contracts'
@@ -83,14 +84,7 @@ export function openToolResultPages(
       },
       async execute(args, ctx) {
         ctx.signal.throwIfAborted()
-        if (
-          !owner.isActive() ||
-          ctx.sessionId !== owner.sessionId ||
-          ctx.inputId !== owner.inputId ||
-          ctx.start !== owner.start ||
-          ctx.signal !== owner.signal
-        )
-          return unavailable()
+        if (!owner.isActive() || !ownsReader(ctx, owner)) return unavailable()
         const { revision, offset = 0, limit = 2048, find, whole = false } = args
         if (
           Object.keys(args).some((k) => !['revision', 'offset', 'limit', 'find', 'whole'].includes(k)) ||
