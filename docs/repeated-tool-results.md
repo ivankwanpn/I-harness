@@ -27,3 +27,7 @@
 [獨立套件](../packages/repeat-tool-guard/README.md) · [原生會話邊界測試](../packages/core/test/tool-batch-policy.test.mjs) · [含背景工作的桌面驗收](../apps/desktop/test/repeated-tool-results.test.mjs) · [五種協議實測程式](../audit/check-repeat-protocols.mjs)
 
 在同一個故意忽略提醒的本機案例，舊可攜版依測試對端預定的退出條件送出 10 次模型請求，新版在第 5 次唯讀結果後結束。正常工作的步數沒有因此受限。Dev 與可攜版另在五種協議逐一比對。完整測試 112 檔、725 例通過。[實際原生視窗、背景工作收據與適用範圍](evidence/repeat-tool-guard-2026-12-06.json)
+
+## 跨 PTC 程式的證據提醒
+
+另存最多 96 筆已確認唯讀證據的雜湊和區間，不保留內容。比對同來源同版本的一個舊分頁是否涵蓋當次至少九成；檔案用 UTF-8 bytes，工具結果用 UTF-16 單位。只有整批都沒有新證據時才累計重複。引導、未確認的操作、寫入及不在範圍的工具都會中斷此判斷。這類提醒不強制停止任何回合。

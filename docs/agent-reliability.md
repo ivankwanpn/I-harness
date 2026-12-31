@@ -1,0 +1,38 @@
+# 長回合驗證 · Long-running Agent Reliability
+
+## 離線重現
+
+在安裝鎖定依賴的 RC.10 目錄執行 `node --no-experimental-sqlite packages/local-session/test/agent-reliability.mjs`。對照組使用獨立的 RC.9 worktree（`af0c46af904a799100efb7058cd5d9f0c4345375`），安裝該提交的鎖定依賴，只複製上述測試腳本至相同位置，再從該目錄執行同一命令並加 `--rc9`。不要覆蓋使用中的安裝、會話庫或相依項目。
+
+兩組均使用 Node 24.22.3。測試使用真正的核心、歷史選取、PTC 排程、QuickJS 和回合讀取器；會話日誌在記憶體中。48 個合成舊回合後進行 50 個固定模型步驟。四個合成命令的第二個起回傳模擬 `EACCES`，並不建立 Shell。中途加入一筆人類引導，進行歷史回查，46 次變動參數取得高度重疊的分頁，再查詢本回合證據。沒有真實供應商、私人診斷或付費請求。
+
+| 指標 | RC.9 | RC.10 |
+| --- | ---: | ---: |
+| 模擬啟動器收到呼叫 / 預先抑制 | 4 / 0 | 2 / 2 |
+| 兩個已完成歷史工具及當前證據工具成功 | 0 / 3 | 3 / 3 |
+| 重複證據提醒 | 0 | 3 |
+| 新的 detached 投影 | 15 | 2 |
+| 投影保有最新引導 | 15 / 15 | 2 / 2 |
+| 有額外交接的投影 | 0 | 2 |
+| 首步選入舊歷史（bytes） | 199,422 | 199,422 |
+| 首次縮減後的舊歷史（bytes） | 199,422 | 99,711 |
+| 最大訊息陣列（bytes） | 212,601 | 212,623 |
+| 50 步訊息陣列合計（bytes） | 10,298,553 | 7,988,446 |
+
+此處僅計算 `JSON.stringify(request.messages)` 的 UTF-8 長度，不是整個網路封包、token、快取命中或帳單。固定腳本的每次查閱都會執行，不能用來推論真實模型看到提醒後會停止。合成預算只屬於測試，沒有變更產品的安全估算或供應商讀數。
+
+## 交接及回查邊界
+
+- 已提交紀錄是證據來源。投影不寫回原始訊息；模型回報的待辦狀態不是完成證明，Shell 成功退出也不自動視為測試覆蓋。未確認的效果應先核實，不要重播。
+- 只有隱含預算擴張過的舊歷史才嘗試讓出工作空間，重新測量後才能送出。普通短回合不加交接，需純文字重設的路由不混入半對工具呼叫。
+- `read_history` / `search_history` 讀完成回合，`read_turn_evidence` 讀已封存當前批次，`read_tool_result` 讀仍保留的原結果。PTC 中的操作取消不代表原回合已結束。
+- 已確認的 `ENOENT`、`EACCES`、`EPERM`、`ENOMEM` 可觸發同一程式內、同一啟動器的保護。`E2BIG` 和未知錯誤不推定為共通故障。不要透過切換執行器規避政策。
+- Goal 最可靠的指令是工作區相對路徑，例如 `Read Project/AGENTS.md`。未明確指定子專案、同名指引同時存在或版本變動時，不把其他檔案當成替代證據。持續缺少讀寫收據會停止自動續輪，並不標示工作完成。
+
+## 長會話實機檢查
+
+保留原會話及原始證據，從已完成回合分叉，使用相同路由與 PTC 設定。先要求只根據既有工具回執回答一個具體問題，禁止建立程序、重跑舊操作或修改檔案。中途更正範圍，要求交付已知結果和缺口。觀察最新指令、縮減世代、工作交接、重讀提醒及是否重複操作；供應商回報用量與本機安全估算分開記錄。若沒有自然縮減，不把該次結果當成縮減驗收。
+
+## English
+
+Run the same offline script in RC.10 and an isolated RC.9 worktree as described above (use `--rc9` only for the latter). The fixed trace measures message-array bytes, not token usage, bills or model behavior. No real command is replayed. For a live check, fork a completed turn, use the same route and PTC settings, request read-only review of existing receipts and change the direction mid-turn. Verify the latest direction, progress references and actual effect receipts. Do not infer a reset when none was observed.

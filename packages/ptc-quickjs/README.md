@@ -340,3 +340,7 @@ timeout, cancel/dispose cleanup),
 timer cleanup, oversized array rejection, huge output/frame/shape rejection, compile/runtime/
 non-JSON/stack failures, late handler settlement after timeout, cancellation
 before and during runs, disposal and configuration validation.
+
+## Scope lifetime
+
+The optional `scope.status()` snapshot is `retained`, `cleared` or `unknown`. It describes the host lease at the time of the call, not the presence of a particular binding. It never exports the heap or replays code. A model context projection alone does not dispose a scope.

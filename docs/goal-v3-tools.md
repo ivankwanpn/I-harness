@@ -185,3 +185,7 @@ interface GoalArmRequest {
 - [工具測試](../packages/local-session/test/goal-v3-tools.test.mjs)涵蓋來源、清除後建立、修訂號與門檻。[驗收測試](../packages/local-session/test/goal-v3-evidence.test.mjs)核對未執行、失敗、跨輪版本、背景命令及使用者驗收。[Team 與程式化工具整合測試](../packages/local-session/test/goal-v3-teammate-recovery.test.mjs)涵蓋建立回合留下雙檔基線、首個自動回合驗收、重開取回子代理結果及寫入提交順序。
 - 自然語言辨識限於可識別的明示要求。純討論不強制執行檢查，這類目標可能沒有證據項目。主機無法判斷所有自由文字要求或報告內容的語意完整性。未注入 `evidenceSource` 時，能辨識為需要驗收的目標無法由工具完成。未提供事件歷史的自訂儲存介面只能核對目前修訂號的紀錄。
 - 工具不直接取消回合。自動輪次在終止報告獲接受後仍可送出最後回覆。Desktop 的控制與恢復流程見[協調器](goal-v3-coordinator.md)，儲存和搬移界線見 [local-session README](../packages/local-session/README.md#會話目標-v3-持久化儲存adapter-與工作區接線)。CLI 未掛載這三個工具。
+
+## 子專案與缺少收據
+
+優先使用工作區相對路徑。裸 `AGENTS.md` 只有在人類指示明確綁定專案、根目錄沒有同名指引、`find_files` 的完整結果能確認唯一子倉庫，且有對應完整版本讀取時，才可能採認該子倉庫的指引。明確的根目錄要求、版本比較和寫入不適用。自動輪次再次因同一份檔案缺少讀寫收據而無法結案時，該次回覆仍可完成；完成結算後停止自動續輪而不是降低門檻。

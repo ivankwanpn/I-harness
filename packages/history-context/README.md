@@ -43,7 +43,7 @@ Read selections use absolute UTF-8 byte positions inside the recorded result. Se
 
 ## 進行中回合的工具歷史
 
-每個活躍輸入建立一次 `openActiveTurnWindow(owner)`，沿用分頁工具的 `ResultOwner`。每步傳入從正規歷史取得的當前原生回合，以及既有模型請求使用的 `step` revision。
+每個活躍輸入建立一次 `openActiveTurnWindow(owner, progress?)`，沿用分頁工具的 `ResultOwner`。每步傳入從正規歷史取得的當前原生回合，以及既有模型請求使用的 `step` revision。
 
 ```js
 import { openActiveTurnWindow } from '@ih-neo/history-context'
@@ -147,3 +147,7 @@ try {
 `recordedOutputCursorScope(cursor)` 回傳 `{ birth, headAnchor }` 或 `undefined`。它只提供查詢提示。跨進程續頁時，主機必須核對該世代及 head anchor、重建原可見範圍，再傳入原查詢與 cursor。Cursor 繫結可見記錄、觀察 head、查詢種類、篩選和查找字面，續頁可改 `limit`。查找續頁會依保存文字驗證 cursor 的行號，每筆記錄可重用一個曾從原文算出的行號座標。格式或位置錯誤回 `invalid-cursor`，快照或查詢不符回 `stale-cursor`。已找到記錄但指定的行號或 offset 無效時回 `invalid-query`，缺失或不在可見範圍的 ref 回 `unavailable`。所有拒絕均包在 `{ kind: 'unavailable', reason }`。`describe(ref)` 只回可見的公開欄位或 `undefined`。
 
 索引借用原始字串，一次建立可見資料的 metadata。列舉只計量字串長度。查找與首度回傳完整欄位 digest 的工作依區段執行，可由 `AbortSignal` 取消。`dispose()` 取消進行中的頁面工作，並釋放索引與 digest 快取。這個介面沒有 producer、磁碟或模型呼叫。參考 Pi `38884a8` 與 OpenCode `38432af` 的有界輸出讀取、以及 DSH `da0d984` 將投影與來源事件分開的做法。Neo 的原文來自既有已核對的 journal 或 fork 證據。
+
+## 主機提供的工作交接
+
+選用的 `progress(input)` 只在建立當前回合投影時執行；它應從已提交的收據產生不超過 4096 UTF-8 bytes 的字串，不要執行工具。`withProgress()` 是另行量測的 detached 候選，空間不足時仍可使用原投影。巢狀讀取器驗證核心的 `nestedCall` 與 `turnSignal`，取消則使用本次操作的 `signal`。

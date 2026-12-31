@@ -44,3 +44,7 @@ ih-neo context evidence --session main --input-id INPUT --start START --step STE
 五條路徑的 Git 寫入均只有一筆，重開後重複提交原輸入均直接讀取原收據。一般短請求的三種工作區模式、五條協議路徑也已逐包比對。[結構化驗收紀錄](./evidence/active-turn-context-2026-12-06.json)附有程式提交、可攜版雜湊、測試數字，以及真實與模擬服務各自涵蓋的範圍。
 
 一般回合的工具結果也可以查回，操作方式見[已保存的工具輸出](./recorded-outputs.md)。
+
+## RC.10
+
+若遇到本地容量壓力，先用當前工作量和原設定計算可歸還的預設歷史擴張額度。每個候選仍須以實際 adapter 量測。重設時的進度資訊是有界、可省略的附件，並不替代工具證據。詳見[跨版離線案例](agent-reliability.md)。

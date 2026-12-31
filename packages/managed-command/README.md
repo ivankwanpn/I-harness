@@ -42,3 +42,7 @@ const result = await runManagedCommand({ command: 'node --test', timeoutMs: 1200
 ## 測試
 
 `pnpm --filter @ih-neo/managed-command test`。測試用真 child process 驗 stdout/stderr、非零 exit、stdin EOF、env scrub、timeout／取消殺樹、UTF-8 和大輸出 tail、workspace pin 及 private spill。
+
+## 啟動失敗
+
+`COMMAND_SPAWN_FAILED` 僅指啟動前失敗，`spawnErrorCode` 限 `ENOENT`、`EACCES`、`EPERM`、`E2BIG`、`ENOMEM` 或 `UNKNOWN`。程式介面的主機收據仍有工作目錄；交付模型的啟動錯誤只含有限分類和終止欄位。不據此推斷任何防毒處置。
