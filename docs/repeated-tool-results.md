@@ -30,4 +30,10 @@
 
 ## 跨 PTC 程式的證據提醒
 
-另存最多 96 筆已確認唯讀證據的雜湊和區間，不保留內容。比對同來源同版本的一個舊分頁是否涵蓋當次至少九成；檔案用 UTF-8 bytes，工具結果用 UTF-16 單位。只有整批都沒有新證據時才累計重複。引導、未確認的操作、寫入及不在範圍的工具都會中斷此判斷。這類提醒不強制停止任何回合。
+最多保留 96 筆已確認唯讀證據的摘要和區間，不保留正文。比對同來源、同版本的一個舊分頁是否涵蓋當次至少九成；檔案按 UTF-8 bytes、工具結果按 UTF-16 單位。`read_files` 的各個檔案與 `read_file` 共用辨識規則，只計實際回傳範圍；合法的 `duplicateOf` 不重複計數。正常續讀、版本變更及來源不同都不是重讀。
+
+只有完整辨識且全批重複才發整批提醒。成功的未知純讀（如清單導覽）不證明停滯，也不應使之前的有效區間消失。若新舊證據交錯，局部提示只能指出已多次重訪的部分，不能推論其他工具沒有進展。實際寫入、未確認效果、使用者改向及需等待的工作仍保留保守界線。證據提示不停止回合，也不取代既有工具的授權。
+
+如果同一回合重新掃描至少八筆不同的已保存輸出，且至少一半所查輸出有舊範圍覆蓋，另提供一次非阻斷的局部提示。工作區變更會重設一般重複判定；只對既有、不可變的保存結果保留這項範圍辨認，絕不據此當作工作區仍未改變。使用者改向會清除觀察。
+
+**Mixed batches.** Single and batch file reads share source/version/range identity. A page is not the whole file. An unclassified read is not evidence that the whole batch is redundant. A reminder about a particular range is advisory, even on automatic rounds.

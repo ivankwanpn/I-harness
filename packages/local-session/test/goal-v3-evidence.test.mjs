@@ -1531,6 +1531,113 @@ async function filePair(objective, names = timelineNames, options = {}) {
   }
 }
 
+it.each(['nested', 'with readback only', 'root', 'unindexed', 'wrong project', 'duplicate', 'explicit root', 'different file'])(
+  'scopes only an explicit, unique Project update to a nested file (%s)', async mode => {
+    const pathName = 'Project/README.en.md'
+    const msg = mode === 'wrong project' ? 'For Beta, update README.en.md.'
+      : mode === 'explicit root' ? 'For Project, update ./README.en.md.' : 'For Project, update README.en.md.'
+    const f = await filePair(msg, [pathName])
+    await mkdir(path.join(f.workspace, 'Project/.git'))
+    if (mode === 'duplicate') f.steer(msg, { kind: 'human' }, 'applied')
+    if (mode === 'root') await writeFile(path.join(f.workspace, 'README.en.md'), 'root')
+    f.record('find_files', { query: 'README.en.md' }, { source: 'workspace', nextCursor: null,
+      nestedRepositories: [{ path: 'Project/', indexed: mode !== 'unindexed' }],
+      items: [{ path: mode === 'different file' ? 'Project/other.md' : pathName, kind: 'file' }] })
+    const old = await f.recordRead(0)
+    await writeFile(path.join(f.workspace, pathName), 'new')
+    const page = await (await workspaceFileReader(f.workspace))({ path: pathName }, signal)
+    if (mode !== 'with readback only') f.record('edit_workspace_file',
+      { path: pathName, version: old.version, oldText: old.content, newText: 'new' },
+      { path: pathName, version: page.version, totalBytes: page.totalBytes })
+    await f.recordRead(0)
+    expect((await f.complete()).errorCode).toBe(mode === 'nested' ? undefined : pending)
+  },
+)
+
+it.each(['success', 'local', 'nested', 'chinese', 'stale', 'no baseline', 'missing readback', 'unchanged',
+  'foreign source', 'truncated', 'background', 'exit', 'other edit', 'model hint', 'plain', 'ambiguous',
+  'partial baseline', 'partial result', 'other turn', 'unknown', 'compound', 'two commands',
+  'not a version', 'version prefix', 'reverse', 'pending shell', 'wrong arguments', 'full version', 'paged'])(
+  'checks an explicit script result without treating an exit as a write (%s)', async mode => {
+    const name = mode === 'nested' ? 'Project/README.en.md' : 'README.en.md'
+    const [from, to] = mode === 'not a version' ? ['false', 'true'] : mode === 'reverse' ? ['rc.9', 'rc.8']
+      : mode === 'full version' ? ['0.2.2-neo-rc.9', '0.2.2-neo-rc.10'] : ['rc.9', 'rc.10']
+    const exact = 'Update ' + name + ' via script: ' + from + ' -> ' + to
+    const prompt = mode === 'plain' ? 'Update ' + name : mode === 'chinese' ? '更新 ' + name + ' 以腳本替換：rc.9 -> rc.10' : exact
+    const f = await filePair(prompt, [name], mode === 'model hint' ? { currentOrigin: { kind: 'human' }, inputText: 'Update README.en.md.' } : {})
+    if (mode === 'ambiguous') f.steer('Update README.en.md via script: rc.9 -> rc.11', { kind: 'human' }, 'applied')
+    if (mode === 'pending shell') {
+      f.interrupted('run_local_command', { command: 'node old.js' }, { decision: 'allow' })
+      f.continueAfter()
+    }
+    const input = 'first ' + from + '\nsecond ' + from + (mode === 'version prefix' ? '0' : '') + '\n'
+    const readAll = async () => {
+      let part = await f.recordRead(0, { maxBytes: 9 })
+      while (part.nextOffset != null) part = await f.recordRead(0, { offset: part.nextOffset, version: part.version, maxBytes: 9 })
+    }
+    const fn = path.join(f.workspace, name)
+    await writeFile(fn, input)
+    if (mode === 'paged') await readAll()
+    else if (mode === 'foreign source') {
+      const read = await workspaceFileReader(f.workspace)
+      f.record('read_file', { path: name, sourceId: 'foreign' }, await read({ path: name }, signal))
+    } else if (mode !== 'no baseline') await f.recordRead(0, mode === 'partial baseline' ? { maxBytes: 5 } : {})
+    if (mode === 'other turn') f.continueAfter()
+    const command = mode === 'wrong arguments' ? 'node noop.js' : 'node scripts/bump.mjs ' + from + ' ' + to + ' --write'
+    const receipt = mode === 'local' ? { exitCode: 0, truncated: false } : { ...nodeSuccess }
+    if (mode === 'truncated') receipt.stdoutTruncated = true
+    if (mode === 'background') receipt.jobId = 'pending'
+    if (mode === 'exit') receipt.exitCode = 1
+    if (mode === 'two commands') f.record('run_command', { command }, nodeSuccess)
+    f.record(mode === 'local' ? 'run_local_command' : 'run_command',
+      { command: mode === 'compound' ? command + '; echo ok' : command }, receipt,
+      mode === 'unknown' ? { errorCode: 'COMMAND_TIMEOUT', outcomeUnknown: true } : {})
+    const output = input.replaceAll(from, to)
+    if (mode !== 'unchanged') await writeFile(fn, output + (mode === 'other edit' ? 'extra' : ''))
+    if (mode === 'paged') await readAll()
+    else if (mode !== 'missing readback') await f.recordRead(0, mode === 'partial result' ? { maxBytes: 5 } : {})
+    if (mode === 'stale') await writeFile(fn, 'changed later')
+    const result = await f.complete()
+    if (['success', 'local', 'nested', 'chinese', 'full version', 'paged'].includes(mode)) {
+      expect(result.errorCode, result.content).toBeUndefined()
+      const evidence = JSON.parse(f.goal().completion.evidence[0])
+      expect(evidence).toMatchObject({ kind: 'script-result', sha256: createHash('sha256').update(output).digest('hex') })
+      expect(evidence.baseline).toBeDefined()
+      expect(evidence.read).toBeDefined()
+      expect(JSON.stringify(evidence)).not.toContain(command)
+    } else expect(result.errorCode).toBe(pending)
+  },
+)
+
+
+it.each(['other source', 'foreign return'])('rejects %s as a project guide or readback', async mode => {
+  const name = 'Project/AGENTS.md'
+  const f = await filePair('For Project, read AGENTS.md.', [name])
+  await mkdir(path.join(f.workspace, 'Project/.git'))
+  f.record('find_files', { query: 'AGENTS.md' }, { source: 'workspace', nextCursor: null,
+    nestedRepositories: [{ path: 'Project/', indexed: true }], items: [{ path: name, kind: 'file' }] })
+  const page = await (await workspaceFileReader(f.workspace))({ path: name }, signal)
+  f.record('read_file', { path: name, ...(mode === 'other source' && { sourceId: 'other' }) },
+    { ...page, ...(mode === 'foreign return' && { sourceId: 'other' }) })
+  expect((await f.complete()).errorCode).toBe(pending)
+})
+
+it.each(['-hotfix.1', '+build.8', '.1', '0', '_beta', 'B', '-windows-arm64.zip', '-windows-x64-portable.zip.old', '.md.dev', 'prefix-', 'prefix+'])(
+  'does not replace a prefix or suffix of another release: %s', async suffix => {
+    const name = 'notes.md'
+    const from = '0.2.2-neo-rc.9', to = '0.2.2-neo-rc.10'
+    const f = await filePair('Update ' + name + ' via script: ' + from + ' -> ' + to, [name])
+    const file = path.join(f.workspace, name)
+    const content = from + ' and ' + (suffix.startsWith('prefix') ? suffix + from : from + suffix)
+    await writeFile(file, content)
+    await f.recordRead(0)
+    f.record('run_command', { command: 'node scripts/bump.mjs ' + from + ' ' + to + ' --write' }, nodeSuccess)
+    await writeFile(file, content.replaceAll(from, to))
+    await f.recordRead(0)
+    expect((await f.complete()).errorCode).toBe(pending)
+  },
+)
+
 const invoiceFiles = ['invoices.mjs', 'invoices.test.mjs']
 it.each([
   ['先閱讀再修改 invoices.mjs。', 'invoices.mjs'],

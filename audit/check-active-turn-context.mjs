@@ -26,7 +26,7 @@ import {
 // A retry inside either case must preserve its one original proposal and its native facts.
 
 const usage =
-  'node audit/check-active-turn-context.mjs (--runtime GATEWAY | --portable DIR) --out QA_DIR ' +
+  'node audit/check-active-turn-context.mjs (--runtime DEV_DIR | --portable DIR) --out QA_DIR ' +
   '[--expect red|green] [--baseline RED_RESULT_JSON] [--route chat|responses|messages|gemini|bedrock]'
 const { values } = parseArgs({
   options: {
@@ -61,7 +61,6 @@ const program = values.portable
   ? {
       node: path.join(artifact, 'resources', 'node', process.platform === 'win32' ? 'node.exe' : 'node'),
       cli: path.join(artifact, 'resources', 'app', 'cli.mjs'),
-      runtime: path.join(artifact, 'resources', 'gateway'),
     }
   : {
       node: process.execPath,
@@ -76,12 +75,10 @@ for (const location of [repo, artifact]) {
     '--out must be outside the checkout and product artifact',
   )
 }
-await Promise.all(Object.values(program).map((file) => fs.access(file)))
+await Promise.all([fs.access(program.node), fs.access(program.cli)])
+if (program.runtime) await fs.access(program.runtime)
 const sourceReceipt =
-  values.portable &&
-  (await fs.readFile(path.join(artifact, 'portable-receipt.json'), 'utf8').then(JSON.parse, (error) => {
-    if (error.code !== 'ENOENT') throw error
-  }))
+  values.portable && JSON.parse(await fs.readFile(path.join(artifact, 'portable-receipt.json'), 'utf8'))
 const baseline = values.baseline && JSON.parse(await fs.readFile(values.baseline, 'utf8'))
 if (baseline) assert.ok(baseline.passed && baseline.expected === 'red', 'expected a passing red audit report')
 const root = await fs.mkdtemp(path.join(parent, `neo-active-turn-${values.expect}-`))
@@ -554,7 +551,8 @@ async function exercise(route, routeDir, kind, code, ceiling, baselineWitnessByt
   let transientFailure
   let contextFailure
   let beforeEvidence
-  const env = await environment(dir, route, program.runtime)
+  // A portable must ignore a stale IH_NEO_RUNTIME. It is not a required artifact path.
+  const env = await environment(dir, route, program.runtime ?? path.join(dir, 'unused-gateway'))
   const fixture = await workspace(dir, env, code)
   const initial = await fixture.snapshot()
   await fs.writeFile(path.join(dir, 'source-before.json'), json(initial))
@@ -972,6 +970,18 @@ const report = {
   baseline: values.baseline,
   command: [process.execPath, ...process.argv.slice(1)],
   routes: {},
+}
+if (values.portable) {
+  assert.ok(Array.isArray(sourceReceipt?.files), 'Missing portable file inventory')
+  assert.equal(sha(JSON.stringify(sourceReceipt.files)), report.portablePayloadSha256)
+  for (const [file, digest] of [
+    [program.node, report.executableSha256],
+    [program.cli, report.cliSha256],
+  ]) {
+    const relative = path.relative(artifact, file).split(path.sep).join('/')
+    const entry = sourceReceipt.files.find((item) => item.path === relative)
+    assert.equal(entry?.sha256, digest, `Portable receipt mismatch for ${relative}`)
+  }
 }
 await Promise.all(
   routeNames.map(async (route) => {

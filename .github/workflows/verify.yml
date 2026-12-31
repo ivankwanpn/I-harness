@@ -38,15 +38,25 @@ jobs:
         run: pnpm typecheck
       - name: Exercise the offline long-running PTC scenario
         run: node --no-experimental-sqlite packages/local-session/test/agent-reliability.mjs
+      - name: Exercise mixed PTC batch reads and repeated evidence
+        run: node --no-experimental-sqlite packages/local-session/test/agent-reliability.mjs --mixed
       - name: Check Windows PowerShell cold start with the desktop runner
         run: node audit/check-windows-shell.mjs
       - name: Run desktop, cache and session checks with local fixtures
         shell: pwsh
         run: |
           $env:IH_NEO_HOME = Join-Path $env:RUNNER_TEMP "ih-test-home"
-          node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/home-host.test.mjs apps/desktop/test/project-navigation.test.mjs packages/local-session/test/local-settings.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/portable-publish.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/local-session/test/adapters/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
+          node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/home-host.test.mjs apps/desktop/test/project-navigation.test.mjs packages/local-session/test/local-settings.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/portable-publish.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/local-session/test/adapters/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs packages/local-session/test/goal-v3-evidence.test.mjs packages/local-session/test/tool-repetition.test.mjs packages/local-session/test/teammates-service.test.mjs apps/desktop/test/context-indicator.test.jsx
       - name: Assemble the portable desktop
         run: pnpm local:portable --out .tmp/desktop
+      - name: Check the packaged active turn and context details on cold reopen
+        shell: pwsh
+        run: |
+          $qa = Join-Path $env:RUNNER_TEMP "ih-context-qa"
+          New-Item -ItemType Directory -Path $qa | Out-Null
+          node audit/check-active-turn-context.mjs --portable .tmp/desktop --out $qa --route chat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node audit/check-context-meter-ui.mjs --portable .tmp/desktop --out $qa
       - name: Check the packaged editor against the desktop source
         shell: pwsh
         run: |

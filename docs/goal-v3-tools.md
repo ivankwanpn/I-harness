@@ -77,6 +77,16 @@ const tools = goalV3Tools({
 
 拒絕結果包含 `errorCode` 和 `content`。驗證失敗不寫入新命令。若命令已保存而啟用失敗，`content` 仍含目標及 `activation:'disarmed'`。
 
+### RC.11：專案相對檔名和可核實的腳本成果
+
+優先使用明確的工作區相對路徑。下列是獨立的人類目標範例，不是讓模型自行擴大驗收範圍的語法：
+
+- `For Project, update README.en.md.`：只有一個明確指定的直接子倉庫時，可將單一短檔名綁到 `Project/README.en.md`。需要完整的 `find_files({query:"README.en.md"})`、唯一已索引子倉庫及實體目錄、根層無同名檔案、實際檔案收據和最終版本核對。明訂根層或有歧義時不要猜測或重寫目標。既有 AGENTS.md 指引核對仍分開處理。
+- `Update Project/README.en.md via script: rc.10 -> rc.11` 或 `更新 Project/README.en.md 以腳本替換：rc.10 -> rc.11`：限定單一檔案和同一系列遞增的獨立 RC 版本字串（例如 rc.10 或完整的 0.2.2-neo-rc.10），驗收全檔逐字替換的結果，不推斷腳本作者或授權其他操作。只使用同一主回合、同一工作區內的三個先後區段：完整原生讀取（依版本續頁）→ 一次核准、前景成功的 Node 腳本呼叫（格式為 `node scripts/bump.mjs rc.10 rc.11 --write`；使用你自己的相對腳本路徑） → 再次完整讀取。請分成不同模型請求，不要在同一次 PTC 或同一組平行呼叫中完成。最後另行提交完成請求。
+- 主機比對兩端的內容與版本，替換必須實際改變結果且沒有夾雜其他更動，再按目前版本重新讀取並核對雜湊。證據記為 `script-result`，保留前後的引用和雜湊，不把退出碼、stdout 或 Git 狀態偽裝成原生寫入。限每份內容 2 MiB，拒絕背景、未知、截斷或複合命令。一般更新要求、測試和驗收限制不因這個選項改變。多檔版本流程仍應分別保留適用的證據，不得當作單檔替換驗收。
+
+**English.** Prefer workspace-relative paths. A single explicit human directive can bind a bare update target to one indexed direct project when there is no root conflict. The exact single-file script form above records a verified transformation, not a generic shell write. The lead must read the entire baseline, run one successful foreground Node script, and read the entire new version in separate requests in the same turn. The verifier independently checks the final on-disk bytes. Both operands must be standalone, increasing RC tokens of the same series, and the foreground command must be a relative Node script with those operands followed by `--write`. A successful exit alone is insufficient. This does not certify causation or allow unapproved commands.
+
 ## 執行時授權與 actor 映射
 
 | 操作 | 允許來源 | 領域 actor | 備註 |

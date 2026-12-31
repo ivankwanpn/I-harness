@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { createPtcRunCodeTool, loadPtcQuickJsRuntime, normalizePtcConfig } from '../src/ptc-host.mjs'
 import { programMemory } from '../src/ptc-registry.mjs'
+import { evidencePreview } from '../src/repeated-evidence.mjs'
 import { localToolBatchPolicy } from '../src/tool-repetition.mjs'
 
 function repeated(batch, count = 5, automatic = true) {
@@ -176,4 +177,187 @@ it('counts UTF-8 file bytes without a transport bytesRead field; never conflates
   expect(repeated(i => [file(i)])[0].tools).toEqual(['read_file'])
   expect(repeated(i => [file(i * 30)])).toEqual([])
   expect(repeated(i => [varying(i, 'read_history', null, { revision: i }, 'HISTORY_REF_UNAVAILABLE')])).toEqual([])
+})
+
+const receipt = (name, value, args = {}) => ({
+  name, effect: 'read', argumentsJson: JSON.stringify(args), content: JSON.stringify(value),
+})
+const page = { path: 'private/name', version: 'private-version', offset: 0, totalBytes: 90,
+  content: '檔'.repeat(10), nextOffset: 30 }
+const single = (file, args = {}) => receipt('read_file', file,
+  { path: file.path, offset: file.offset, version: file.version, ...args })
+const many = (files, extra = {}) => receipt('read_files', { files, ...extra }, { paths: files.map(f => f?.path) })
+const lookup = headAnchor => receipt('read_saved_output', { ...saved(2), text: '😀'.repeat(50), headAnchor },
+  { kind: 'read', ref: 'stable', offset: 2 })
+
+// Isolate evidence coverage from the independent identical-batch policy.
+function observe(...batches) {
+  let state
+  const notices = []
+  for (const [index, results] of batches.entries()) {
+    const preview = evidencePreview(state, { request: index + 1, results })
+    state = preview.next
+    if (preview.notice) notices.push(preview.notice)
+  }
+  return { state, notices }
+}
+
+it('shares UTF-8 ranges across direct and nested file readers without counting duplicate rows', () => {
+  const other = { ...page, path: 'other' }, sourceId = 'private-source'
+  const result = observe(
+    [many([page, other, { path: other.path, duplicateOf: 1 }], { sourceId })],
+    [single({ ...page, offset: 3, nextOffset: 33 }, { sourceId }), single({ ...other, sourceId })],
+    [varying(3, 'read_files', { files: [other, page, { path: page.path, duplicateOf: 1 }], sourceId },
+      { paths: [other.path, page.path, page.path] })],
+  )
+  expect(result.notices).toEqual([expect.objectContaining({ evidence: true, tools: ['read_files'],
+    firstRequest: 1, request: 3, count: 3, batchSize: 2 })])
+  expect(result.state.pages).toHaveLength(6)
+  expect(JSON.stringify(result)).not.toMatch(/private-|private\/name|檔/)
+})
+
+it('does not cover continuations, reads spanning two pages, changed versions, sources or paths', () => {
+  const first = [many([page])], next = [single({ ...page, offset: page.nextOffset, nextOffset: 60 })]
+  for (const changed of [next, [single({ ...page, offset: 6, nextOffset: 36 })],
+    [many([{ ...page, version: 'new' }])], [many([page], { sourceId: 'other' })],
+    [single({ ...page, source: 'proposal' })], [single({ ...page, path: 'other' })]])
+    expect(observe(first, first, changed).notices).toEqual([])
+  expect(observe(first, next, first, next).notices[0]).toMatchObject({ request: 4, firstRequest: 2 })
+  const both = single({ ...page, content: page.content.repeat(2), nextOffset: 60 })
+  expect(observe(first, next, first, [both]).notices).toEqual([])
+  expect(observe(first, [single({ ...page, version: 'new' })], first, first).notices).toEqual([])
+})
+
+it('keeps valid siblings without treating partial or malformed batches as fully covered', () => {
+  const broken = [null, { path: 'missing', errorCode: 'FILE_NOT_FOUND' }, { ...page, path: 'empty', content: '', bytesRead: 30 },
+    { path: 'other', duplicateOf: 0 }, { path: page.path, duplicateOf: 1 },
+    { path: page.path, duplicateOf: 0, content: 'untrusted' }]
+  for (const sample of [many([page], { partial: true }), ...broken.map(row => many([page, row])),
+    receipt('read_files', { files: [page] }, { paths: [page.path, 'missing'] })]) {
+    const { state, notices } = observe([sample], [sample], [sample])
+    expect(notices).toEqual([])
+    expect(state.pages.map(p => [p.start, p.end])).toEqual([[0, 30], [0, 30], [0, 30]])
+  }
+})
+
+it('retains saved pages and snapshots across navigation without counting it', () => {
+  const stable = [lookup(1), receipt('get_goal', { revision: 3 })]
+  const browse = kind => [receipt('read_saved_output', { kind, rows: [] }, { kind })]
+  const opaque = receipt('other_reader', { effect: 'write', files: [page] })
+  const result = observe(stable, browse('list'), stable, browse('find'), [opaque], stable)
+  expect(result.notices).toEqual([expect.objectContaining({ firstRequest: 1, request: 6, count: 3,
+    tools: ['read_saved_output', 'get_goal'] })])
+  expect(result.state.pages.find(p => p.name === 'read_saved_output')).toMatchObject({ start: 2, end: 102 })
+  expect(JSON.stringify(result)).not.toMatch(/stable|😀/)
+  for (const unknown of [opaque, many([]), receipt('read_files', { files: 'unrecognised' }),
+    { ...lookup(1), argumentsJson: JSON.stringify({ kind: 'list' }) }])
+    expect(observe(stable, stable, [...stable, unknown]).notices).toEqual([])
+})
+
+it('drops mixed evidence and its uncommitted preview when the user steers', () => {
+  const policy = localToolBatchPolicy(true)
+  const stage = request => policy.prepare({ request, results: [many([page]), lookup(request)] })
+  expect(stage(1).commit()).toBe(true)
+  expect(stage(2).commit()).toBe(true)
+  const pending = stage(3)
+  expect(JSON.parse(pending.notice)).toMatchObject({ evidence: true, count: 3, tools: ['read_files', 'read_saved_output'] })
+  policy.reset()
+  expect(pending.commit()).toBe(false)
+  expect(stage(4).notice).toBeUndefined()
+})
+
+it('only hints about the frequently revisited part of mixed batches, even for automatic goals', () => {
+  for (const extra of [i => many([{ ...page, version: String(i) }]),
+    i => receipt('read_saved_output', { kind: 'find', rows: [i] }, { kind: 'find', query: String(i) })]) {
+    const notices = repeated(i => [lookup(i), extra(i)], 12)
+    expect(notices).toEqual([expect.objectContaining({ level: 'remind', evidence: true, readOnly: true, stop: undefined,
+      tools: ['read_saved_output'], request: 8, firstRequest: 1, count: 8, message: expect.stringContaining('Other reads may be new') })])
+  }
+})
+
+it('tracks one range across batches of fresh evidence without calling the whole sequence repetitive', () => {
+  const notices = repeated(i => i % 2 ? [lookup(i)] : [many([{ ...page, path: String(i) }])], 15)
+  expect(notices).toEqual([expect.objectContaining({ tools: ['read_saved_output'], firstRequest: 1,
+    request: 15, count: 8, message: expect.stringContaining('only the overlapping part') })])
+})
+
+it('drops coverage at host failures and unconfirmed or non-read effects, including nested calls', () => {
+  const stable = [lookup(1)], data = many([page], { effect: 'read' })
+  const inner = { ...read, tool: 'read_files', args: { paths: [page.path] },
+    outcome: { kind: 'success', value: JSON.parse(data.content) } }
+  for (const barrier of [{ ...data, errorCode: 'FILE_CHANGED' }, { ...data, outcomeUnknown: true },
+    { ...data, effect: 'unclassified' }, { ...data, effect: 'write' }, program(3, [{ ...inner, effect: 'execute' }]),
+    { ...program(3, [inner], { status: 'failed' }), errorCode: 'PTC_RUN_FAILED' }])
+    expect(observe(stable, stable, [...stable, barrier], stable, stable).notices).toEqual([])
+})
+
+it('forgets pages evicted from the bounded evidence window', () => {
+  const batches = Array.from({ length: 97 }, (_, i) => [many([{ ...page, path: String(i) }])])
+  const result = observe(...batches, batches.at(-1), batches[0])
+  expect(result.state.pages).toHaveLength(96)
+  expect(result.notices).toEqual([])
+})
+
+it('discards conflicting versions of one file in the same native batch', () => {
+  const v2 = single({ ...page, version: 'v2' })
+  for (const mixed of [[single(page), v2], [v2, many([page])]]) {
+    const result = observe(mixed, [single(page)], [single(page)])
+    expect(result.notices).toEqual([])
+    expect(result.state.pages).toHaveLength(2)
+  }
+})
+
+it('recognizes a broad rescan of immutable outputs without treating a changed batch as stalled', () => {
+  const scan = (n, offset = 0, birth = 'b') => Array.from({ length: n }, (_, i) => {
+    const output = saved(offset)
+    output.record = { ...output.record, ref: 'ref-' + i, sourceBirth: birth }
+    return receipt('read_saved_output', output, { kind: 'read', ref: output.record.ref, offset })
+  })
+  const first = scan(12), wider = scan(18, 3)
+  const browse = [receipt('read_saved_output', { kind: 'list', rows: [] }, { kind: 'list' })]
+  const mixed = [...wider, many([{ ...page, version: 'fresh' }])]
+  const batch = [first, browse, mixed, browse, scan(21, 4)]
+  const results = observe(...batch)
+  expect(results.notices).toHaveLength(1)
+  expect(results.notices[0]).toMatchObject({ evidence: true, request: 3, level: 'remind',
+    tools: ['read_saved_output'], message: expect.stringContaining('Other reads may be new') })
+  expect(JSON.stringify(results)).not.toContain('ref-')
+  for (const second of [scan(12, 100), scan(12, 0, 'other'), scan(28), Array(12).fill(first[0])])
+    expect(observe(first, browse, second).notices).toEqual([])
+  const p = localToolBatchPolicy(true)
+  p.prepare({ request: 1, results: first }).commit()
+  p.reset()
+  expect(p.prepare({ request: 2, results: mixed }).notice).toBeUndefined()
+})
+
+it('keeps immutable overlap advisory across successive scans, not across steering or changed source', () => {
+  // Synthetic growing history. Commands are inert barrier receipts, not host actions.
+  const exercise = mode => {
+    const policy = localToolBatchPolicy(false), alerts = []
+    let visited = 0
+    for (let request = 1; request <= 167; request++) {
+      if (request === 70 || request === 117 || request === 141) policy.reset()
+      const scan = request % 3 === 0 && request <= 165
+      const rows = scan ? Array.from({ length: request === 165 ? 8 : 18 }, (_, i) => {
+        visited++
+        const value = saved(mode === 'new page' ? request * 100 : 0)
+        value.record.ref = 'ref-' + (i === 0 || mode === 'new source' ? request + '-' + i : i)
+        return receipt('read_saved_output', value, { kind: 'read', ref: value.record.ref })
+      }) : [request % 3 === 1
+        ? receipt('read_saved_output', { kind: 'list', rows: [] }, { kind: 'list' })
+        : { ...receipt('edit_workspace_file', { version: String(request) }), effect: 'write' }]
+      if (scan) rows.push(many([{ ...page, version: 'work-' + request }]))
+      const assessment = policy.prepare({ request, results: rows })
+      expect(assessment.commit()).toBe(true)
+      expect(assessment.stopCode).toBeUndefined()
+      if (assessment.notice) alerts.push(JSON.parse(assessment.notice))
+    }
+    expect(visited).toBe(980)
+    return alerts
+  }
+  const alerts = exercise('overlap')
+  expect(alerts.map(a => a.request)).toEqual([6, 75, 120, 144])
+  for (const a of alerts) expect(a).toMatchObject({ evidence: true, level: 'remind', tools: ['read_saved_output'] })
+  expect(exercise('new source')).toEqual([])
+  expect(exercise('new page')).toEqual([])
 })

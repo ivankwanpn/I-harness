@@ -62,7 +62,11 @@ const editor = composer + ' textarea'
 const turnSend = composer + ' button[aria-label="送出訊息"]'
 const ring = composer + ' button[aria-label^="上下文用量"]'
 const closeTab = 'aside [data-tool-kind="context"] .neo-close-tab'
-const meter = 'aside[aria-label="工作台右側欄"] [role="tabpanel"] section[aria-label="模型輸入分項"]'
+const contextPanel = 'aside[aria-label="工作台右側欄"] [role="tabpanel"] .neo-session-context'
+const meterSection = 'section[aria-label="模型輸入分項"]'
+// The session statistics use a separate disclosure in the same panel.
+const meterDetails = `${contextPanel} details.neo-context-details:has(${meterSection})`
+const meter = `${meterDetails}[open] ${meterSection}`
 const components = {
   system: '系統與專案指令',
   toolSchemas: '工具定義',
@@ -134,6 +138,7 @@ function renderer(win) {
     ui((selector) => {
       const section = document.querySelector(selector)
       if (!section?.getClientRects().length) return null
+      if (!section.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return null
       const lists = [...section.querySelectorAll('dl')].map((list) => ({
         label: list.getAttribute('aria-label'),
         cells: [...list.children].map((node) => [node.tagName, node.innerText.trim()]),
@@ -238,8 +243,12 @@ async function nativeAcceptance(app, win, fixture) {
   const { ui, usable, click, attach, snapshot, replyVisible } = renderer(win)
   const check = (label) => write(phase + '.phase.txt', label)
   const rendererPath = path.join(path.dirname(rendererMain), '..', 'build', 'index.html')
+  // A collapsed disclosure also hides the meter, so check the panel itself for closure.
+  const contextClosed = async () => !(await usable(contextPanel)) && !(await snapshot())
   const showMeter = async () => {
+    assert.equal(await usable(contextPanel), false, 'Context panel must be closed before clicking the ring')
     await click(ring)
+    await click(`${meterDetails}:not([open]) > summary`)
     return seen(snapshot, 'visible context meter in the right sidebar')
   }
 
@@ -331,7 +340,7 @@ async function nativeAcceptance(app, win, fixture) {
   const beforeReply = estimated(pending, expected, wire)
 
   await click(closeTab)
-  await seen(async () => !(await snapshot()), 'context sidebar closed before completion')
+  await seen(contextClosed, 'context sidebar closed before completion')
   await write('release-provider', '')
 
   await check('completed-sidebar-reading')
@@ -350,7 +359,7 @@ async function nativeAcceptance(app, win, fixture) {
   const { reported, comparison, ...afterEstimate } = reading
   assert.deepEqual(afterEstimate, beforeReply, 'Receipt arrival must preserve the selected estimate')
   await click(closeTab)
-  await seen(async () => !(await snapshot()), 'closed sidebar state before full app quit')
+  await seen(contextClosed, 'closed sidebar state before full app quit')
   return {
     ...provenance,
     draft: { ...draftObserved, physicalRequests: 0 },

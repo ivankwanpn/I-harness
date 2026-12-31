@@ -22,7 +22,7 @@ const { values } = parseArgs({
   },
 })
 const usage =
-  'node audit/check-context-meter-ui.mjs (--runtime DEV_GATEWAY | --portable UNPACKED_FOLDER) [--out QA_PARENT]'
+  'node audit/check-context-meter-ui.mjs (--runtime DEV_DIR | --portable UNPACKED_FOLDER) [--out QA_PARENT]'
 if (values.help) {
   console.log(usage)
   process.exit(0)
@@ -270,7 +270,8 @@ try {
     await fs.copyFile(driver, path.join(app, 'context-meter-native.cjs'), fs.constants.COPYFILE_EXCL)
     await fs.writeFile(manifest, JSON.stringify({ ...pkg, main: 'context-meter-native.cjs' }) + '\n')
     env.IH_NEO_QA_MAIN = path.join(app, pkg.main)
-    env.IH_NEO_RUNTIME = path.join(copy, 'resources', 'gateway')
+    // The portable must work with a stale legacy hint, not a bundled Gateway.
+    env.IH_NEO_RUNTIME = path.join(folder, 'unused-gateway')
     executable = path.join(copy, 'I-Harness.exe')
     entry = []
   } else {

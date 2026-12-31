@@ -60,7 +60,7 @@ function programRead(call, runId, ctx, { anchor, at, callIndex, sequence, sentRe
   if (!args || args.sourceId != null || recoveryArgsDigest(args) !== call.argsDigest ||
       recoveryFileKey(call.tool, args) !== call.fileKey) return
   const value = json(call.content)
-  if (value?.path !== args.path || !version(value?.version)) return
+  if (value?.path !== args.path || value.sourceId != null || !version(value?.version)) return
   const { inputId, start, request, outerCallId } = ctx
   return {
     name: call.tool, args, value, outerCallId,
@@ -133,7 +133,7 @@ function operations(history, turn, owner = {}) {
     if (fact.type === 'tool/request') {
       for (const [index, call] of fact.calls.entries()) {
         if (call.name !== 'run_code' && !writes.has(call.name) && !verificationTools.has(call.name) && !checkEvidence(call.name) &&
-            !(shellTools.has(call.name) && testRunner(json(call.argumentsJson)?.command))) continue
+            !shellTools.has(call.name)) continue
         pending.set(i + ':' + call.id, {
           name: call.name, args: json(call.argumentsJson), ref: { ...owner, anchor, callIndex: index },
           result: { inputId: turn.inputId, start: turn.start, request: i, callId: call.id },
@@ -152,8 +152,11 @@ function operations(history, turn, owner = {}) {
       : [{ call: original, result: fact }]
     for (const { call, result, index } of entries ?? []) {
       if (!supported.has(call.name)) continue
+      const args = json(call.argumentsJson), value = json(result.content)
+      // Never use a reference project or an unknown result for workspace evidence.
+      if (call.name === 'read_file' && (args?.sourceId != null || value?.sourceId != null || result.outcomeUnknown)) continue
       items.push({
-        name: call.name, args: json(call.argumentsJson), result, value: json(result.content), at, sequence: i,
+        name: call.name, args, result, value, at, sequence: i,
         ...(index && { outerCallId: fact.callId }),
         ref: { ...owner, anchor, ...(index && { index }) },
       })
@@ -820,23 +823,121 @@ function acceptedByUser(source, history, ctx, ref, items) {
   } catch { /* An unavailable view cannot authorize completion. */ }
 }
 
-// Only a bare guide name can refer to a named project, never an explicit
-// workspace-root path. Discovery locates a candidate; it is NOT a read.
-// The usual complete, version-pinned read and digest checks below still apply.
-async function resolveGuide(source, targets, items, instructions, human) {
-  const bare = 'AGENTS.md'
-  const need = targets.get(bare)
-  if (!need?.read || need.write || need.limit || need.stable || source.proposal || !source.workspace ||
-      instructions.some(t => /(?:\.[\\/]AGENTS\.md|\broot\b|根目錄|根目录|根層|根层)/iu.test(t)) ||
-      items.some(r => r.name === 'read_file' && r.value?.path === bare)) return
+// Only an explicit human directive can bind a short filename to a project or
+// request a deterministic script result. This is NOT general shell write authority.
+function fileDirective(human, instructions, targets) {
+  if (human.length !== 1 || targets.size !== 1) return
+  const text = human[0].trim()
+  if (text.length > 850 || instructions.some(t => t.trim() !== text)) return
+  const directive = /^(?:(?:For |針對|针对)([\p{L}\p{N}_-][\p{L}\p{N}_.-]*)[,，] *)?(?:Update|更新) ([\p{L}\p{N}_.\/-]+?\.[\w-]+)(?:(?: via script: | 以腳本替換：| 以脚本替换：)([\w.-]{1,96}) -> ([\w.-]{1,96}))?[。.]?$/iu.exec(text)
+  if (!directive) return
+  const [, project, name, from, to] = directive
+  const need = targets.get(name)
+  if (!need?.write || need.read || need.empty || name === 'AGENTS.md' ||
+      name.split('/').some(p => !p || p === '.' || p === '..') || (project && name.includes('/'))) return
+  return { project, name, from, to, need }
+}
+
+// Preserve ordinary workspace-relative semantics unless both discovery and the
+// current checkout identify one safe directory with no same-named root file.
+async function nestedTarget(source, items, bare) {
   const found = items.findLast(r => !r.ref.memberId && r.name === 'find_files' && r.args?.query === bare &&
-    !r.result.errorCode && !r.result.outcomeUnknown && r.value?.source === 'workspace')?.value
+    r.args.sourceId == null && !r.args.cursor && !r.result.errorCode && !r.result.outcomeUnknown &&
+    r.value?.source === 'workspace')?.value
   if (!found || found.nextCursor !== null || found.unreadableDirectories || found.skippedNames ||
       found.nestedRepositories?.length !== 1 || found.nestedRepositories[0].indexed !== true) return
   const dir = found.nestedRepositories[0].path
   if (!/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/$/u.test(dir)) return
   const path = dir + bare
   if (!found.items?.some(f => f.kind === 'file' && f.path === path)) return
+  await source.assertWorkspace()
+  try {
+    await lstat(join(source.workspace, bare))
+    return
+  } catch (error) { if (error.code !== 'ENOENT') return }
+  const projectDir = await lstat(join(source.workspace, dir.slice(0, -1)))
+  if (!projectDir.isDirectory() || projectDir.isSymbolicLink()) return
+  const metadata = await lstat(join(source.workspace, dir, '.git'))
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) return
+  return { dir, path, found }
+}
+
+// Require complete, unambiguous lead pages from one version on each side of
+// the command. Never combine a baseline with a later input or a foreign source.
+function scriptSnapshot(pages) {
+  const first = pages[0]?.value
+  if (!version(first?.version) || !first.totalBytes || first.totalBytes > 2 * 1024 * 1024) return
+  let offset = 0
+  const parts = []
+  for (const { args, result, value } of pages) {
+    if (!value || result.errorCode || result.outcomeUnknown || args?.sourceId != null || value.sourceId != null ||
+        value.path !== args?.path || value.version !== first.version || value.totalBytes !== first.totalBytes ||
+        (args.version != null && args.version !== first.version) || value.offset !== offset ||
+        (args.offset ?? 0) !== offset || typeof value.content !== 'string' || !value.content) return
+    parts.push(value.content)
+    offset += Buffer.byteLength(value.content)
+    if (offset > first.totalBytes || (offset < first.totalBytes ? value.nextOffset !== offset : value.nextOffset != null)) return
+  }
+  if (offset === first.totalBytes) return { text: parts.join(''), first, ref: pages.at(-1).ref }
+}
+
+// An unambiguous release-candidate bump, not an arbitrary search/replace.
+// Use exact, bounded decimal components and require both CLI operands.
+function versionBump(command, from, to) {
+  const rc = /^((?:(?:0|[1-9]\d{0,4})\.(?:0|[1-9]\d{0,4})\.(?:0|[1-9]\d{0,4})-neo-)?rc\.)(0|[1-9]\d{0,8})$/
+  const old = rc.exec(from), next = rc.exec(to)
+  if (!old || !next || old[1] !== next[1] || Number(old[2]) >= Number(next[2])) return false
+  if (typeof command !== 'string' || !/^node (?:[\w-]+\/)*\w[\w.-]*\.[cm]?js [\w.-]+ [\w.-]+ --write$/.test(command)) return false
+  const argv = command.split(' ')
+  return argv[2] === from && argv[3] === to && argv[4] === '--write'
+}
+
+function scriptOutcome(items, path, { from, to }, ctx) {
+  const effects = items.filter(row => canChangeFiles.has(row.name) || row.pending)
+  const op = effects[0]
+  if (effects.length !== 1 || op.pending || !shellTools.has(op.name) || op.ref.memberId ||
+      op.result.inputId !== ctx.inputId || op.result.errorCode || op.result.outcomeUnknown ||
+      !versionBump(op.args?.command, from, to) ||
+      op.args.run_in_background || !commandSucceeded(op.value)) return
+  const local = op.name === 'run_local_command'
+  if (local ? op.value.status !== undefined || op.value.truncated !== false
+    : op.value.status !== 'completed' || op.value.stdoutTruncated !== false || op.value.stderrTruncated !== false || op.value.outputError) return
+  const pages = items.filter(r => r.name === 'read_file' && r.args?.path === path)
+  // Different native requests only: nested Promise.all dispatch order is not a happens-before proof.
+  if (pages.some(r => r.ref.memberId || r.result.inputId !== ctx.inputId || r.result.request === op.result.request)) return
+  const prior = scriptSnapshot(pages.filter(r => r.sequence < op.result.request))
+  const after = pages.filter(r => r.result.request > op.sequence)
+  const final = scriptSnapshot(after)
+  if (!prior || !final || prior.first.version === final.first.version || prior.text === final.text) return
+  // Never count a prefix of a longer version (for example rc.9 in rc.90).
+  // Check length before building the expected string; the after-image is bounded.
+  let count = 0, start = 0
+  for (;;) {
+    const index = prior.text.indexOf(from, start)
+    if (index < 0) break
+    start = index + from.length
+    // '-' and '+' also continue a version (hotfix / build metadata).
+    // This narrow outcome contract accepts only standalone release tokens.
+    if (/[\w.+-]/.test(prior.text[index - 1] ?? '') || /[\w.+-]/.test(prior.text[start] ?? '')) return
+    count++
+  }
+  if (!count || prior.text.length + count * (to.length - from.length) !== final.text.length ||
+      prior.text.replaceAll(from, to) !== final.text) return
+  return {
+    ...after[0], name: 'script-result', ref: op.ref, sequence: op.sequence,
+    baseline: { ...prior.ref, version: prior.first.version, sha256: digest(prior.text) },
+  }
+}
+
+async function resolveGuide(source, targets, items, instructions, human) {
+  const bare = 'AGENTS.md'
+  const need = targets.get(bare)
+  if (!need?.read || need.write || need.limit || need.stable || source.proposal || !source.workspace ||
+      instructions.some(t => /(?:\.[\\/]AGENTS\.md|\broot\b|根目錄|根目录|根層|根层)/iu.test(t)) ||
+      items.some(r => r.name === 'read_file' && r.value?.path === bare)) return
+  const hit = await nestedTarget(source, items, bare)
+  if (!hit) return
+  const { dir, path } = hit
   // Do not allow a model edit to select a different project or waive a root read.
   const project = dir.slice(0, -1).replaceAll('.', '\\.')
   // Require ONE bare request in the original human sources. Never dedupe
@@ -860,15 +961,6 @@ async function resolveGuide(source, targets, items, instructions, human) {
   if ([...targets.keys()].some(k => k.endsWith('/' + bare) && k !== path)) return
   if (!items.some(r => !r.ref.memberId && r.name === 'read_file' && !r.result.errorCode &&
       !r.result.outcomeUnknown && r.args?.path === path && r.value?.path === path && version(r.value.version))) return
-  await source.assertWorkspace()
-  try {
-    await lstat(join(source.workspace, bare))
-    return
-  } catch (error) { if (error.code !== 'ENOENT') return }
-  const projectDir = await lstat(join(source.workspace, dir.slice(0, -1)))
-  if (!projectDir.isDirectory() || projectDir.isSymbolicLink()) return
-  const metadata = await lstat(join(source.workspace, dir, '.git'))
-  if (!metadata.isDirectory() || metadata.isSymbolicLink()) return
   const other = targets.get(path)
   if (other && (!other.read || other.write || other.limit || other.stable)) return
   targets.delete(bare)
@@ -890,6 +982,16 @@ async function inspect(source, goal, ctx, events) {
   items.push(...children)
   const required = requirements(instructions)
   await resolveGuide(source, required.targets, items, instructions, human)
+  const explicit = fileDirective(human, instructions, required.targets)
+  let resolvedName = explicit?.name
+  if (explicit?.project) {
+    const hit = !source.proposal && source.workspace && await nestedTarget(source, items, explicit.name)
+    if (!hit || hit.dir !== explicit.project + '/' || hit.found.items.some(f => f.path === explicit.name))
+      return fileFailure(explicit.name, 'requires an unambiguous indexed project. Specify the workspace-relative path.')
+    resolvedName = hit.path
+    required.targets.delete(explicit.name)
+    required.targets.set(resolvedName, explicit.need)
+  }
   const original = goalConstraintSource(events)?.objective
   if (original && original !== goal.objective && !required.user)
     required.user = requirements([original]).user
@@ -919,6 +1021,9 @@ async function inspect(source, goal, ctx, events) {
       for (const call of effects) interrupted.push({ outer: row, call })
       continue
     }
+    // A non-test shell is not evidence for ordinary objectives, but an
+    // authorized, interrupted shell invalidates the unique script boundary.
+    if (row.pending && shellTools.has(row.name) && !testRunner(row.args?.command) && !explicit?.from) continue
     if (row.pending && row.name !== 'run_local_command')
       return missing('A tool request has no confirmed result. Check its original receipt.')
     if (writes.has(row.name)) {
@@ -950,6 +1055,14 @@ async function inspect(source, goal, ctx, events) {
     const prior = checks.get(key)
     const failure = prior?.failure ?? (prior?.status === 'failed' ? prior.row.ref : undefined)
     checks.set(key, { ...check, row, failure })
+  }
+  if (explicit?.from) {
+    const result = !source.proposal && source.workspace && scriptOutcome(items, resolvedName, explicit, ctx)
+    if (!result) return {
+      ...fileFailure(resolvedName, 'requires the exact script result between complete, versioned before and after reads.'),
+      missingFile: digest('script:' + resolvedName),
+    }
+    files.set(resolvedName, result)
   }
   for (const path of unresolvedWrites) {
     if (!files.size || objectives.some(text => text.includes(path)))
@@ -1070,7 +1183,8 @@ async function inspect(source, goal, ctx, events) {
     }
     if (!sha256 || (report && report.sha256 !== sha256))
       return fileFailure(label, 'does not match the recorded contents at that version.')
-    proof.push({ kind: 'file', ...write.ref, version, sha256, ...(report && { read: report.read }),
+    proof.push({ kind: write.name === 'script-result' ? 'script-result' : 'file', ...write.ref, version, sha256,
+      ...(write.name === 'script-result' && { baseline: write.baseline }), ...(report && { read: report.read }),
       ...(limit && limit < totalBytes && { readBytes: limit, totalBytes }),
       ...(report?.baseline && { baseline: report.baseline }) })
   }

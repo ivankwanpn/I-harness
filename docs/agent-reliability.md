@@ -1,5 +1,30 @@
 # 長回合驗證 · Long-running Agent Reliability
 
+## RC.11 · 混合回查與實際驗收入口
+
+在安裝鎖定依賴的 RC.11 工作樹執行 `node --no-experimental-sqlite packages/local-session/test/agent-reliability.mjs --mixed`。對照 RC.10 時，在對應提交 `2f996913` 的獨立工作樹中只複製該測試，另加 `--rc10`；基準旗標只用於驗證舊結果。原始不帶旗標的案例仍測試單純回查。
+
+| 固定 50 步、46 次重疊回查，每次混入一批讀取 | RC.10 | RC.11 |
+| --- | ---: | ---: |
+| 批量讀取成功 | 46 | 46 |
+| 針對重複證據的提醒 | 0 | 3 |
+| 純文字重設／保留引導／交接 | 2 / 2 / 2 | 2 / 2 / 2 |
+| 歷史工具成功 | 3 | 3 |
+| 啟動器收到呼叫／預先抑制 | 2 / 2 | 2 / 2 |
+
+工作流程刻意忽略提醒並走完全部步驟。這裡量的是可辨識性，不是模型一定提早停止，更不是 Token 或帳單節省。另有合成 167 批、980 次分頁查詢的正反回歸，刻意交替大量查閱、清單和工具效果，分別驗證重疊、新頁、新來源及改向後的重設；不含私人工作紀錄。
+
+免安裝驗收使用新的空白輸出目錄（須在倉庫與測試產品以外），不需要舊 Gateway：
+
+```sh
+node audit/check-active-turn-context.mjs --portable PATH_TO_EXTRACTED_APP --out QA_DIR
+node audit/check-context-meter-ui.mjs --portable PATH_TO_EXTRACTED_APP --out QA_DIR
+```
+
+第一個命令核對收據清單、實際 Node 與 CLI，預設跑五條協議；CI 使用 `--route chat` 作快速驗收。第二個命令使用獨立副本及本機合成對端，從真實控制項展開詳細量測後核對草稿、完成及冷啟動。原始測試和實際啟動測試不可互代。
+
+**English.** The mixed scenario injects one fixed batch read per historical lookup. Its schedule does not change when a reminder is delivered. Use the commands above to validate the bundled CLI and the actual disclosure UI with a separate QA directory. Neither a reminder nor the calibrated byte count measures API savings.
+
 ## 離線重現
 
 在安裝鎖定依賴的 RC.10 目錄執行 `node --no-experimental-sqlite packages/local-session/test/agent-reliability.mjs`。對照組使用獨立的 RC.9 worktree（`af0c46af904a799100efb7058cd5d9f0c4345375`），安裝該提交的鎖定依賴，只複製上述測試腳本至相同位置，再從該目錄執行同一命令並加 `--rc9`。不要覆蓋使用中的安裝、會話庫或相依項目。

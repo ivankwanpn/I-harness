@@ -9,6 +9,9 @@ import { programMemory, programResultText } from '../src/ptc-registry.mjs'
 import { committedRepeatNotice, localToolBatchPolicy } from '../src/tool-repetition.mjs'
 
 const baseline = process.argv.includes('--rc9')
+const mixed = process.argv.includes('--mixed')
+const rc10 = process.argv.includes('--rc10')
+assert(!rc10 || (mixed && !baseline), 'Use --rc10 only for the mixed control on RC.10')
 const progress = baseline ? undefined : (await import('../src/active-progress.mjs')).activeProgress
 const records = [], sent = []
 const journal = {
@@ -49,10 +52,25 @@ const tools = [
       record: { ref: 'fixture', sourceSessionId: 'synthetic', sourceBirth: 'sample', revision: 6, request: 4 } }) }
   }),
 ]
+// Synthetic, stable multi-file replies interspersed with lookup navigation.
+// Neither the underlying files nor these mock commands touch the host.
+if (mixed) {
+  const page = { path: 'a.txt', version: 'a'.repeat(64), offset: 0, totalBytes: 4, content: 'same' }
+  tools.push({
+    effect: 'read',
+    definition: { name: 'read_files', description: 'fixed batch', inputSchema: { type: 'object',
+      properties: { paths: { type: 'array', items: { type: 'string' } } }, required: ['paths'], additionalProperties: false } },
+    async execute() { return { content: JSON.stringify({ files: [page, { ...page, path: 'b.txt' },
+      { path: 'a.txt', duplicateOf: 0 }] }) } },
+  })
+}
 const steps = [
   `await Promise.allSettled([1,2,3,4].map(n=>tools.run_local_command({n}))); return await tools.new_direction({})`,
   `const h = await Promise.allSettled([tools.search_history({role:'user',limit:1}),tools.read_history({previous:true,limit:24})]); return h.map(x=>x.status)`,
-  ...Array.from({ length: 46 }, (_, i) => `return (await tools.read_saved_output({n:${i}})).text`),
+  ...Array.from({ length: 46 }, (_, i) => [
+    mixed ? "await tools.read_files({paths:['a.txt','b.txt','a.txt']})" : '',
+    `return (await tools.read_saved_output({n:${i}})).text`,
+  ].filter(Boolean).join('; ')),
   `return await tools.read_turn_evidence({kind:'list',fromBatch:1,throughBatch:1})`,
 ]
 const max = 216000, correction = 'Review receipts only.'
@@ -95,6 +113,10 @@ try {
     retainedSteers: cuts.filter(c => c.steer).length, handoffs: cuts.filter(c => c.handoff).length,
     historyBytes: [sent[0].prior, cuts[0]?.prior], peakMessageBytes: Math.max(...sent.map(x => x.bytes)),
     totalMessageBytes: sent.reduce((sum, row) => sum + row.bytes, 0) }
+  if (mixed) {
+    stats.batchReads = calls.filter(c => c.tool === 'read_files' && c.outcome.kind === 'success').length
+    assert.equal(stats.batchReads, 46)
+  }
   console.log(JSON.stringify(stats))
   assert.equal(results.length, steps.length)
   assert.equal(lookups, 46)
@@ -108,7 +130,8 @@ try {
     assert.equal(launches, 2)
     assert.equal(stats.suppressed, 2)
     assert.equal(stats.historySuccess, 3)
-    assert.ok(stats.notices > 0 && stats.notices <= 3)
+    if (rc10) assert.equal(stats.notices, 0)
+    else assert.ok(stats.notices > 0 && stats.notices <= 3)
     assert.equal(stats.handoffs, cuts.length)
     assert.ok(cuts[0].prior < sent[0].prior)
   }
