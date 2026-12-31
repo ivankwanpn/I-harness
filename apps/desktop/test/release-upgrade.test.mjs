@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const releaseVersion = '0.2.2-neo-rc.7'
+const releaseVersion = '0.2.2-neo-rc.8'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length

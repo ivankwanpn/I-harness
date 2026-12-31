@@ -1,3 +1,4 @@
+import { restoreMeasurements, selectionOf } from './context-evidence.mjs'
 import { workspaceFileHints } from './workspace-file-hints.mjs'
 import { worktreeRequests } from './worktree.mjs'
 import path from 'node:path'
@@ -818,6 +819,11 @@ async function hostForWorkspace(
     (issue) =>
       post(issue.sessionId, { type: 'goal/changed', reason: 'usage-attribution-pending', code: issue.code }),
   )
+  const detachContext = ws.modelWork.onSelection((id, birth, version, key) => {
+    const selection = { version, key }
+    for (const pending of reads) if (pending.id === id) pending.historyChoice = { birth, selection }
+    post(id, { type: 'context/selection', birth, selection })
+  })
   const detachAuto = ws.autoSummary.onChange((id, detail) =>
     post(id, { type: 'context/automatic-changed', detail }),
   )
@@ -3773,7 +3779,9 @@ async function hostForWorkspace(
           restrictedTools: !!log.header().preset,
           workspaceEdits: isWorkspaceSession(log.header()),
           priorReadOnly: await location.priorReadOnly(log).restricted(),
-          lastReading: readings.filter((r) => r.start === last?.start).at(-1),
+          readings: readings.filter(r => r.start === last?.start),
+          historyChoice: await ws.modelWork.vault(id, log.records()[0].digest).selected()
+            .then(selectionOf, () => null),
           retry: last ? await location.retryProgress(log, last.inputId).catch(() => null) : null,
           asideRetries: snapshot.asides?.length ? await location.asideRetries(log).catch(() => []) : [],
           goalRun: await goalDriver.inspect(id, log.records()[0].digest).catch((e) => ({
@@ -4021,7 +4029,9 @@ async function hostForWorkspace(
       historyWindow: sameTurn?.historyWindow ?? null,
       modelSize: sameTurn?.modelSize ?? null,
       inputMeter: sameTurn?.inputMeter ?? null,
-      lastReading: opened?.lastReading ?? null,
+      ...restoreMeasurements(opened?.readings ?? [],
+        capture.historyChoice && capture.historyChoice.birth === opened?.birth
+          ? capture.historyChoice.selection : opened?.historyChoice),
       retry: retry?.start === lastStart && retry.phase !== 'recovered' ? retry : null,
       usage: capture.usageNotice?.summary ?? opened?.usage?.summary ?? null,
       projectGuidance: guideReports.get(id) ?? null,
@@ -6003,6 +6013,7 @@ async function hostForWorkspace(
     questions.close()
     void scheduler.close()
     detachServices()
+    detachContext()
     detachAuto()
     const servicesClosed = ws.services.close()
     void servicesClosed.catch(() => {})

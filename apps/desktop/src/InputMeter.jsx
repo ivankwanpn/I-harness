@@ -1,3 +1,4 @@
+import { contextIndicatorValue } from './context-reading.mjs'
 import { HistoryWindowStats } from './HistoryWindowStats.jsx'
 import { uiText } from './ui-language.mjs'
 import React from 'react'
@@ -32,17 +33,42 @@ export function draftFootprint(text, images) {
   }
   return { bytes, attachments: images?.length ?? 0, attachmentBytes }
 }
+export function ContextOverview({ view, current }) {
+  const reading = contextIndicatorValue(view, current)
+  const history = view.lastReading?.historyBudget
+  const details = reading.waiting ? '上下文已變更，等待新實報' :
+    reading.estimated ? '本地估算' : '最近確認輸入'
+  const amount = (input, capacity, percent) => isCount(input) && isCount(capacity) && capacity > 0
+    ? fmt(input) + ' / ' + fmt(capacity) + (isCount(percent) ? ' · ' + fmt(percent) + '%' : '') : uiText('尚未量測')
+  return (
+    <section className="neo-input-meter neo-context-overview" aria-label={uiText('上下文讀數')}>
+      <h3>{uiText('上下文讀數')}</h3>
+      <p>{uiText(details)}<strong>{reading.waiting ? '—' : amount(reading.input, reading.capacity, reading.value)}</strong></p>
+      <p>{uiText('本地安全估算')}<strong>{amount(reading.safetyInput, reading.safetyCapacity, reading.safetyValue)}</strong></p>
+      <small>{uiText('安全估算用於請求限制，不是實報或帳單。')}</small>
+      {reading.blocked && <p role="status">{uiText('這一步的請求未送出')}</p>}
+      {view.contextChoice?.key && reading.waiting &&
+        (history?.summaryKey !== view.contextChoice.key || history?.summarySelectionVersion !== view.contextChoice.version) &&
+        <p>{uiText('已選取歷史摘要，尚待新請求核對。')}</p>}
+      {history?.source === 'summary' && <p>{uiText('上次請求已帶入歷史摘要。')}</p>}
+      {history?.deferredSummary && <p>{uiText('上次請求未帶入選取的摘要。')}</p>}
+      {history && history.source !== 'summary' && history.selectedBytes < history.fullBytes &&
+        <p>{uiText('本機選取部分歷史，未產生新摘要。')}</p>}
+    </section>
+  )
+}
+
 export function InputMeterPanel({ view, draft }) {
   const last = view?.lastReading,
     live = view?.inputMeter
+  const precedes = (a, b) => a && b && (a.step < b.step ||
+    (a.step === b.step && (a.contextRetry ?? 0) < (b.contextRetry ?? 0)))
   const isLive =
     !!view?.live &&
     live?.inputId === view.live.inputId &&
     live?.start === view.live.start &&
-    (!last ||
-      last.inputId !== live.inputId ||
-      last.step < live.step ||
-      (last.step === live.step && (last.contextRetry ?? 0) < (live.contextRetry ?? 0)))
+    !precedes(live, view.live) && !precedes(live, view.modelSize) &&
+    (!last || last.inputId !== live.inputId || precedes(last, live))
   const reading = isLive ? live : last,
     meter = isLive ? live?.meter : last?.inputMeter,
     p = meter?.projection,

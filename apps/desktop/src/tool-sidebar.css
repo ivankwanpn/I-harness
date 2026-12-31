@@ -1398,6 +1398,11 @@
 .neo-recorded-outputs small{color:var(--ih-muted)}.neo-recorded-outputs mark{border-radius:2px;background:#ad830b50;color:inherit}
 .neo-output-proof{margin:.6rem 0}.neo-output-proof summary{cursor:pointer}.neo-recorded-outputs pre{white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:55vh;padding:.65rem;border-radius:var(--ih-radius-control);border:1px solid var(--ih-divider);font-family:var(--ih-font-mono,monospace)}
 
+.neo-context-overview strong {display:block;font-size:1rem;font-variant-numeric:tabular-nums;line-height:1.5}
+.neo-context-overview p {margin:.65rem 0}
+.neo-context-details {border-top:1px solid var(--ih-divider);padding:.7rem 0;min-width:0;overflow-wrap:anywhere}
+.neo-context-details > summary {cursor:pointer;color:var(--ih-muted);padding-block:.3rem}
+.neo-context-details[open] > summary {margin-bottom:.6rem}
 .neo-session-context {
   container: neo-context / inline-size;
   padding: 16px 24px 40px;

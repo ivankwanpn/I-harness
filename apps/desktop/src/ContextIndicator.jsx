@@ -1,37 +1,9 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { sameModel } from './model-choice.mjs'
-export function contextIndicatorValue(view, current) {
-  const step = view?.modelSize,
-    stored = view?.lastReading
-  const matched = (v) =>
-    !v?.model || !current || sameModel({ profile: v.profile ?? null, model: v.model }, current)
-  const fromStore =
-    stored &&
-    matched(stored) &&
-    (!step ||
-      stored.step > step.step ||
-      (stored.step === step.step && (stored.contextRetry ?? 0) >= (step.contextRetry ?? 0)))
-      ? stored
-      : null
-  const s = step?.measurement,
-    liveMatch = matched(step?.selection)
-  const input =
-    fromStore?.input ?? (liveMatch && s?.coverage === 'complete' ? s.estimatedInputTokens : undefined)
-  const capacity = fromStore?.capacity ?? (liveMatch ? s?.inputCeilingTokens : undefined)
-  const value =
-    Number.isSafeInteger(input) && input >= 0 && Number.isSafeInteger(capacity) && capacity > 0
-      ? Math.round((input * 100) / capacity)
-      : null
-  return {
-    input,
-    capacity,
-    value,
-    estimated: fromStore?.quality !== 'reported',
-    blocked: step?.decision === 'blocked',
-    model: fromStore?.model ?? (liveMatch ? step?.selection?.model : undefined),
-  }
-}
+import { contextIndicatorValue } from './context-reading.mjs'
+
+export { contextIndicatorValue }
+
 export function ContextIndicator({ view, current, click }) {
   const [hover, setHover] = useState(false),
     [focus, setFocus] = useState(false),
@@ -41,8 +13,15 @@ export function ContextIndicator({ view, current, click }) {
     id = useId()
   const open = (hover || focus) && !hidden,
     s = contextIndicatorValue(view, current)
-  const title =
-    s.value === null ? '上下文用量，比例未知' : '上下文用量' + (s.estimated ? '約 ' : ' ') + s.value + '%'
+  const title = s.waiting
+    ? '上下文用量，等待重新量測'
+    : s.value === null
+      ? '上下文用量，比例未知'
+      : '上下文用量' + (s.estimated ? '約 ' : ' ') + s.value + '%'
+  const safety = s.safetyValue === null
+    ? null
+    : '本步安全估算約 ' + s.safetyValue + '% · ' +
+      s.safetyInput.toLocaleString() + ' / ' + s.safetyCapacity.toLocaleString() + ' tokens'
   useEffect(() => {
     if (!open) return
     const key = (e) => {
@@ -68,7 +47,7 @@ export function ContextIndicator({ view, current, click }) {
       window.removeEventListener('resize', position)
       document.removeEventListener('scroll', position, true)
     }
-  }, [open, title, s.input, s.capacity])
+  }, [open, title, s.input, s.capacity, s.estimated, s.blocked, safety])
   return (
     <>
       <button
@@ -114,17 +93,22 @@ export function ContextIndicator({ view, current, click }) {
       {open &&
         createPortal(
           <div ref={tip} role="tooltip" id={id} className="ih-menu-surface neo-context-tip">
-            <strong>{s.value === null ? '上下文用量' : title}</strong>
-            <span>
-              {s.input != null
-                ? (s.estimated ? '估計輸入 ' : '最近輸入 ') + s.input.toLocaleString() + ' tokens'
-                : '尚無可核對的輸入數量'}
-            </span>
-            <span>
-              {s.capacity != null
-                ? '可用輸入上限 ' + s.capacity.toLocaleString() + ' tokens'
-                : '模型的輸入容量未知'}
-            </span>
+            <strong>{title}</strong>
+            {!s.waiting && (!s.estimated || !safety) && (
+              <>
+                <span>
+                  {s.input != null
+                    ? (s.estimated ? '估計輸入 ' : '最近實報輸入 ') + s.input.toLocaleString() + ' tokens'
+                    : '尚無可核對的輸入數量'}
+                </span>
+                <span>
+                  {s.capacity != null
+                    ? '可用輸入上限 ' + s.capacity.toLocaleString() + ' tokens'
+                    : '模型的輸入容量未知'}
+                </span>
+              </>
+            )}
+            {safety && <span>{safety}</span>}
             {s.blocked && <span>這一步的請求未送出</span>}
             <small>點擊開啟上下文</small>
           </div>,

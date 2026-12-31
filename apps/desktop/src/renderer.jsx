@@ -28,7 +28,8 @@ import { applyNotice, composerModel, composerPending, earlierPage, initialView, 
 import { TurnElapsed, RemainingWork } from './TurnStatus.jsx'
 import { ModelPicker } from './ModelPicker.jsx'
 import { AutomaticSummary } from './AutomaticSummary.jsx'
-import { InputMeterPanel } from './InputMeter.jsx'
+import { ContextOverview, InputMeterPanel } from './InputMeter.jsx'
+import { ActiveTurnEvidence } from './ActiveTurnEvidence.jsx'
 import { ContextIndicator } from './ContextIndicator.jsx'
 import { LanguageStatus, useServiceStatus } from './LanguageStatus.jsx'
 import { useFollowUp } from './FollowUpSetting.jsx'
@@ -2897,11 +2898,16 @@ function Workbench({ location, tree, videoFor, images, side }) {
                 cancelJob={(jobId) => action('cancelJob', { id: jobId })}
                 context={
                   <>
-                    <ContextSize window={view.historyWindow} request={view.modelSize} />
-                    <InputMeterPanel
-                      view={view}
-                      draft={{ text: draft.text, images: attachments.map((i) => i.ref), referenceCount: draft.references?.length }}
-                    />
+                    <ContextOverview view={view} current={selectedModel} />
+                    <ActiveTurnEvidence bridge={bridge} view={view} key={view.sessionId + '/' + view.birth} />
+                    <details className="neo-context-details">
+                      <summary>詳細量測與診斷</summary>
+                      <ContextSize window={view.historyWindow} request={view.modelSize} />
+                      <InputMeterPanel
+                        view={view}
+                        draft={{ text: draft.text, images: attachments.map((i) => i.ref), referenceCount: draft.references?.length }}
+                      />
+                    </details>
                     <AutomaticSummary
                       bridge={bridge}
                       sessionId={view.sessionId}

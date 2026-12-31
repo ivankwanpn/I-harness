@@ -24,6 +24,24 @@ function timeline(complete) {
   return rows
 }
 
+it('projects a summary once, distinct fold epochs once each and no inferred events on replay', () => {
+  const budget = { source: 'summary', summaryKey: 'selected', summarySelectionVersion: 1 }
+  const receipts = [
+    { ...first, status: 'completed', historyBudget: budget },
+    { ...first, step: 5, historyBudget: budget, activeContext: { epoch: 1, step: 5, coveredBatches: 3 } },
+    { ...first, step: 6, activeContext: { epoch: 1, step: 5, coveredBatches: 3 } },
+    { ...first, step: 7, activeContext: { epoch: 2, step: 7, coveredBatches: 5 } },
+    { ...first, step: 8, historyBudget: { source: 'checkpoint' } },
+    { ...first, step: 9, status: 'unconfirmed', activeContext: { epoch: 3, step: 9 } },
+  ]
+  const rows = timeline(true)
+  const result = reasoningRows(rows, new Map(receipts.map(r => [r.step, r])))
+  const marks = result.filter(r => r.label === 'context')
+  expect(marks.map(m => m.id)).toEqual(['history-used:selected:1', 'fold:2:1', 'fold:2:2'])
+  expect(marks[2].title).toContain('5')
+  expect(result.filter(r => rows.includes(r))).toEqual(rows)
+})
+
 const failedRow = {
   id: firstId,
   label: 'reasoning',

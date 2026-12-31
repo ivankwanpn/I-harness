@@ -32,7 +32,6 @@ import { referenceTabLabel } from './reference-tab-label.mjs'
 import { SessionRelations } from './SessionRelations.jsx'
 import { ModelWork } from './ModelWork.jsx'
 import { RecordedOutputs } from './RecordedOutputs.jsx'
-import { ActiveTurnEvidence } from './ActiveTurnEvidence.jsx'
 import { ProjectInstructions } from './ProjectInstructions.jsx'
 import './tool-sidebar.css'
 
@@ -1241,6 +1240,9 @@ export function ToolSidebar({
           )}
           {current === 'context' && (
             <div className="neo-side-content neo-session-context">
+              {context}
+              <details className="neo-context-details">
+                <summary>工作階段與用量統計</summary>
               {!!teamData?.members.length && teamData.birth === view.birth && teamData.sessionId === view.sessionId &&
                 <TeamUsage key={view.birth} bridge={bridge} view={view} members={teamData.members} />}
               <dl className="neo-session-stats">
@@ -1286,12 +1288,7 @@ export function ToolSidebar({
               <button type="button" className="neo-action" onClick={() => store.show('outputs')}>
                 查看已保存的工具輸出
               </button>
-              {context}
-              <ActiveTurnEvidence
-                bridge={bridge}
-                view={view}
-                key={view.sessionId + '/' + (view.lastReading?.inputId ?? '')}
-              />
+              </details>
               {view.presentationIssue && <small role="status">{view.presentationIssue}</small>}
               <button type="button" className="neo-action" onClick={() => store.show('instructions')}>
                 查看生效的指令來源

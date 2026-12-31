@@ -93,6 +93,13 @@ it.skipIf(!runtime)(
       expect(wire).not.toContain('Invoice 5')
       const selected = (await f.req('model-work/context')).selected
       expect(selected.summary).toMatchObject({ key: result.summaryKey, text: summaryText })
+      const changes = f.events.filter(e => e.type === 'context/selection')
+      expect(changes).toHaveLength(1)
+      expect(changes[0].selection).toEqual({ key: result.summaryKey, version: result.selectionVersion })
+      expect(JSON.stringify(changes)).not.toContain(summaryText)
+      expect(await f.req('open')).toMatchObject({ contextPending: true, lastReported: null,
+        contextChoice: changes[0].selection })
+      expect(f.requests).toHaveLength(1)
       const again = await f.req('model-work/compact', {
         request: { operationId: 'desktop-compact-2', selection },
       })

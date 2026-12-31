@@ -900,12 +900,19 @@ export function createModelWork({
       }
     }
   }
+  // The desktop may invalidate a stale meter after a confirmed choice. A
+  // generated summary alone never publishes this event.
+  const selectionListeners = new Set()
   async function select(id, version, key) {
     return withResource(await location(id).read(), async (log) => {
       const cache = vault(id, log.records()[0].digest)
       const state = key && (await cache.read(key))
       if (key && state?.phase !== 'published') fail('SUMMARY_NOT_READY', '請選擇已完成的摘要。')
-      return cache.select(version, key ? state.record : null, key ? await turnsOf(log) : [])
+      const result = await cache.select(version, key ? state.record : null, key ? await turnsOf(log) : [])
+      for (const listener of selectionListeners) {
+        try { listener(id, log.records()[0].digest, result.version, result.summary?.key ?? null) } catch {}
+      }
+      return result
     })
   }
   async function compact(id, request, jobs, signal, defaults = {}) {
@@ -1318,6 +1325,10 @@ export function createModelWork({
     start: (id, request, jobs, signal, defaults = {}) => start(id, request, jobs, signal, defaults),
     compact,
     select,
+    onSelection(listener) {
+      selectionListeners.add(listener)
+      return () => selectionListeners.delete(listener)
+    },
     vault,
     lookup,
     tools,

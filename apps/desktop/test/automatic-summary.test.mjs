@@ -138,6 +138,8 @@ it.skipIf(!runtime)(
         selection = (await f.req('model-work/context')).selected
       expect(selection.summary.text).toContain('Latest verified')
       expect(first.receipt.summaryKey).toBe(selection.summary.key)
+      expect(f.events.filter(e => e.type === 'context/selection')).toHaveLength(1)
+      expect(await f.req('open')).toMatchObject({ contextPending: true, lastReported: null })
       await f.send('after')
       expect(JSON.stringify(f.calls.filter((c) => !c.summary).at(-1).body.messages)).toContain(
         selection.summary.text,
@@ -145,6 +147,9 @@ it.skipIf(!runtime)(
       expect(f.calls.filter((c) => c.summary)).toHaveLength(1)
       await f.reopen()
       expect((await f.req('model-work/context')).selected.summary.key).toBe(selection.summary.key)
+      const reopened = await f.req('open')
+      expect(reopened.lastReading.historyBudget).toMatchObject({ source: 'summary', summaryKey: selection.summary.key })
+      expect(reopened.contextPending).toBe(reopened.lastReading.quality !== 'reported')
       await seed(f.work, f.home, 10, 'NEW-SUFFIX')
       await f.send('advance')
       await vi.waitFor(

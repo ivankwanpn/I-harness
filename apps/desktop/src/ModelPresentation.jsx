@@ -1,10 +1,39 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { reductionOf } from './context-evidence.mjs'
+import { uiText } from './ui-language.mjs'
+
+// One disclosure per actual cut or first visible use of a selected summary.
+// These rows are presentation only: they never go back to the model.
+function reductions(b, seen) {
+  const rows = []
+  if (b.status === 'unconfirmed' || b.status === 'streaming' || b.status === 'read-error') return rows
+  const history = b.historyBudget
+  if (history?.source === 'summary' && history.summaryKey) {
+    const id = 'history-used:' + history.summaryKey + ':' + (history.summarySelectionVersion ?? '')
+    if (!seen.has(id)) {
+      seen.add(id)
+      rows.push({ id, kind: 'other', label: 'context', title: uiText('已帶入歷史摘要'),
+        detail: uiText('這筆模型請求已使用摘要，原始紀錄仍保留。') })
+    }
+  }
+  const fold = reductionOf(b)
+  if (fold && !seen.has(fold.id)) {
+    seen.add(fold.id)
+    const cut = b.activeContext
+    rows.push({ id: fold.id, kind: 'other', label: 'context',
+      title: uiText('已精簡工具紀錄') + ' · ' + uiText('累計涵蓋 {count} 批', { count: cut.coveredBatches }),
+      detail: uiText('只縮減送給模型的內容，不另發摘要請求。') +
+        (Number.isSafeInteger(cut.savedBytes) ? ' · ' + uiText('本次選取少帶 {bytes} bytes', { bytes: cut.savedBytes.toLocaleString() }) : '') })
+  }
+  return rows
+}
 const key = (r) => JSON.stringify([r.inputId, r.start, r.step, r.contextRetry ?? 0])
 export function reasoningRows(rows, blocks, previewStep) {
   if (!blocks?.size) return keepDisclosuresVisible(rows)
   // A display receipt can arrive while the streaming preview is still on
   // screen. The transcript owns any step with a committed assistant message.
   const visibleSteps = new Set([previewStep])
+  const seen = new Set()
   const at = new Map(),
     byTurn = new Map()
   for (const [i, row] of rows.entries())
@@ -25,11 +54,14 @@ export function reasoningRows(rows, blocks, previewStep) {
     const partial =
       typeof b.partialAnswer === 'string' && b.partialAnswer.length > 0 &&
       ['failed', 'stopped', 'incomplete', 'unconfirmed'].includes(b.status)
-    if (!entries?.length || (!b.text && !partial && b.status !== 'unconfirmed' && b.status !== 'read-error')) continue
+    if (!entries?.length) continue
+    const markers = reductions(b, seen)
+    if (!markers.length && !b.text && !partial && b.status !== 'unconfirmed' && b.status !== 'read-error') continue
     const first = entries.find((x) => Number.isFinite(x.rev) && x.rev > b.step && x.row.role !== 'user')
     const tail = entries.at(-1),
       i = first?.i ?? tail.i + 1
     const list = at.get(i) ?? []
+    list.push(...markers)
     const readingId = 'reasoning:' + b.start + ':' + b.step + (b.contextRetry === 1 ? ':recovery' : '')
     if (b.text)
       list.push({

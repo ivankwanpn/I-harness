@@ -1,3 +1,4 @@
+import { contextNotice } from './context-evidence.mjs'
 import { uiText } from './ui-language.mjs'
 import { programDispatched, toolProgress } from './program-progress.mjs'
 import { failureExplanation } from './failure-message.mjs'
@@ -227,18 +228,8 @@ export function applyNotice(view, notice) {
     )
     return next
   }
-  if (notice.type === 'model/input-meter') {
-    if (next.live?.inputId === notice.inputId && next.live.start === notice.start) next.inputMeter = notice
-    return next
-  }
-  if (notice.type === 'model/size') {
-    if (next.live?.inputId === notice.inputId && next.live.start === notice.start) next.modelSize = notice
-    return next
-  }
-  if (notice.type === 'model/presentation') {
-    next.lastReading = notice.reading
-    return next
-  }
+  if (['model/size', 'model/presentation', 'model/input-meter', 'context/selection', 'context/window'].includes(notice.type))
+    return contextNotice(next, notice)
   if (notice.type === 'model/presentation-unconfirmed')
     return { ...next, presentationIssue: '本步顯示資料沒有可核對的保存收據。' }
   if (notice.type === 'model/aside-retry-progress') {
@@ -259,11 +250,6 @@ export function applyNotice(view, notice) {
   }
   if (notice.type === 'model/usage-unconfirmed') {
     next.usageIssue = notice.code
-    return next
-  }
-  if (notice.type === 'context/window') {
-    if (next.live?.inputId === notice.inputId && next.live.start === notice.start)
-      next.historyWindow = notice.window
     return next
   }
   if (notice.type === 'verification/activity') {
