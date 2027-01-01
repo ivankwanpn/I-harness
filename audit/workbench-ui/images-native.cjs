@@ -17,6 +17,132 @@ const sessionId = 'images-ui'
 const reply = '兩張原圖都已收到。'
 const sha = (base64) => createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex')
 
+// Reuse the same mounted composer. Changing the text between the successful
+// send and the photo would hide a stale draft identity (RC.13).
+async function consecutive({ ui, wait, attach, packets, gates, photos }) {
+  const preference = value => ui(v => {
+    localStorage.setItem('neo-busy-follow-up', v)
+    window.dispatchEvent(new Event('neo-follow-up-changed'))
+  }, value)
+  const enter = async (ctrlKey = false) => {
+    const handled = await ui(ctrlKey => {
+      const field = document.querySelector('.session-composer .composer-input:enabled')
+      field.focus()
+      const e = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey, bubbles: true, cancelable: true })
+      field.dispatchEvent(e)
+      return e.defaultPrevented
+    }, ctrlKey)
+    assert(handled, 'Enter was not handled')
+  }
+  const ready = (count, label) => wait((count, label) =>
+    document.querySelectorAll('.neo-draft-image').length === count &&
+    document.querySelector('[data-action=composer-primary]:enabled')?.ariaLabel === label &&
+    document.querySelector('.neo-delivery-hint')?.textContent.includes(String(count)),
+    label + ' hint for ' + count + ' images', count, label)
+  const busy = () => wait(() => !!document.querySelector('[data-action=composer-primary][aria-label="停止回合"]') &&
+    !document.querySelector('.neo-draft-image'), 'busy composer')
+  const request = async n => {
+    for (let i = 0; i < 240 && packets.length < n; i++) await delay(50)
+    assert.equal(packets.length, n, 'Unexpected model request count')
+  }
+  const begin = packets.length
+  await preference('steer')
+  await ui(() => {
+    const el = document.querySelector('.session-composer .composer-input')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'Check the ledger')
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await wait(() => !!document.querySelector('[data-action=composer-primary][aria-label="送出訊息"]:enabled'), 'plain send')
+  await enter()
+  await request(begin + 1)
+  await busy()
+
+  // Queue one pure image while the first response is held. The shortcut must
+  // work on its first press, without touching the text or resending anything.
+  await attach('choose', 'later.png', 'image/png', photos.later)
+  await ready(1, '引導目前回合')
+  await enter(true)
+  await wait(() => document.querySelectorAll('.neo-queue .neo-queued').length === 1 &&
+    !document.querySelector('.neo-draft-image'), 'Ctrl+Enter queue of untouched image-only draft')
+  assert.equal(packets.length, begin + 1)
+
+  await attach('paste', 'compare.png', 'image/png', photos.compare)
+  await ready(1, '引導目前回合')
+  await attach('choose', 'more.webp', 'image/webp', photos.more)
+  await ready(2, '引導目前回合')
+  await enter()
+  await busy()
+  gates[0].resolve()
+  await request(begin + 2)
+  assert(packets.at(-1).some(p => p.type === 'text' && p.text.includes('比較原圖')))
+
+  // Reverse the shortcut with no text edit after the successful steer.
+  await preference('queue')
+  await attach('choose', 'last.png', 'image/png', photos.last)
+  await ready(1, '加入下一回合佇列')
+  await enter(true)
+  await wait(() => !document.querySelector('.neo-draft-image'), 'Ctrl+Enter steer of untouched image-only draft')
+  gates[1].resolve()
+  await request(begin + 4)
+  await wait(() => !!document.querySelector('[data-action=composer-primary][aria-label="送出訊息"]') &&
+    !document.querySelector('.neo-queue .neo-queued'), 'final queue drain')
+
+  const state = await ui(id => window.neo.request('open', { sessionId: id }), sessionId)
+  const facts = state.events.map(e => e.fact)
+  const admissions = facts.filter(f => f.type === 'input/admitted').slice(1)
+  const steers = facts.filter(f => f.type === 'steer/admitted')
+  assert.equal(admissions.length, 2)
+  assert.equal(admissions[0].text, 'Check the ledger')
+  assert.equal(admissions[1].text, '')
+  assert.deepEqual(admissions[1].images.map(i => i.sha256), [sha(photos.later)])
+  assert.deepEqual(steers.map(f => f.inputId), [admissions[0].inputId, admissions[0].inputId])
+  assert.deepEqual(steers.map(f => f.text), ['比較原圖', ''])
+  assert.deepEqual(facts.filter(f => f.type === 'steer/applied').flatMap(f => f.steerIds), steers.map(f => f.steerId))
+  assert.deepEqual(facts.filter(f => f.type === 'turn/start').slice(1).map(f => f.inputId), admissions.map(f => f.inputId))
+  const sent = packets.slice(begin).map(m => Array.isArray(m)
+    ? m.filter(p => p.type === 'image_url').map(p => sha(p.image_url.url.split(',')[1])) : [])
+  assert.deepEqual(sent, [[], [sha(photos.compare), sha(photos.more)], [sha(photos.last)], [sha(photos.later)]])
+  // Keep the model busy and put a new image on the *queue* default. While
+  // cancelling, Ctrl+Enter must never silently fall back to an ordinary send.
+  await ui(() => {
+    const el = document.querySelector('.session-composer .composer-input')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'Hold for stop')
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await wait(() => !!document.querySelector('[data-action=composer-primary][aria-label="送出訊息"]:enabled'), 'stop setup')
+  await enter()
+  await request(begin + 5)
+  await busy()
+  await attach('choose', 'unsent.png', 'image/png', photos.last)
+  await ready(1, '加入下一回合佇列')
+  // A microtask lets React commit the stopping state without yielding to the
+  // asynchronous IPC response. Assert the state, not a wall clock delay.
+  const intercepted = await ui(async () => {
+    const field = document.querySelector('.session-composer .composer-input:enabled')
+    const stop = document.querySelector('.neo-stop-link:enabled')
+    if (!field || !stop) return 'not ready'
+    stop.click()
+    await Promise.resolve()
+    if (!stop.disabled) return 'not stopping'
+    const e = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    field.dispatchEvent(e)
+    return e.defaultPrevented
+  })
+  assert.equal(intercepted, true)
+  await wait(() => document.body.innerText.includes('這次快捷鍵未送出訊息。請確認草稿後再試。') &&
+    document.querySelectorAll('.neo-draft-image').length === 1 && !document.querySelector('.neo-queue .neo-queued'),
+    'shortcut warning and untouched draft during cancellation')
+  gates[4].resolve()
+  await wait(() => !!document.querySelector('[data-action=composer-primary][aria-label="送出訊息"]:enabled'), 'stopped')
+  const stopped = await ui(id => window.neo.request('open', { sessionId: id }), sessionId)
+  const after = stopped.events.slice(state.events.length).map(e => e.fact)
+  assert.deepEqual(after.filter(f => f.type === 'input/admitted').map(f => f.text), ['Hold for stop'])
+  assert.equal(after.filter(f => f.type === 'steer/admitted').length, 0)
+  assert.equal(after.filter(f => f.type === 'turn/stopped').length, 1)
+  assert.equal(packets.length, begin + 5)
+  return { inputs: admissions.length, steers: steers.length, lastImages: sent.map(a => a.length), stoppedShortcutBlocked: true }
+}
+
 async function run() {
   assert.equal(process.cwd(), folder)
   assert.equal(config, path.join(folder, 'settings'))
@@ -27,10 +153,12 @@ async function run() {
   )
   const screenshot = nativeImage.createFromBuffer(Buffer.from(PNG, 'base64'))
     .resize({ width: 1162, height: 791 }).toPNG().toString('base64')
-  const packets = []
+  const packets = [], gates = [Promise.withResolvers(), Promise.withResolvers(), null, null, Promise.withResolvers()]
   const peer = await startLocalModels({
-    handleTool({ body }) {
+    async handleTool({ body }) {
       packets.push(body.messages.at(-1).content)
+      const hold = gates[packets.length - 2]
+      if (hold) await hold.promise
       return { text: reply }
     },
   })
@@ -151,7 +279,11 @@ async function run() {
         await wait(() => document.querySelector('.timeline-assistant')?.innerText.includes('兩張原圖都已收到。'),
           'original conversation after switching')
         assert.equal(packets.length, 1)
-        const proof = { requests: packets.length, switches: 3, images: images.map(r => [r.mediaType, r.width, r.height]) }
+        const resized = width => nativeImage.createFromBuffer(Buffer.from(PNG, 'base64'))
+          .resize({ width }).toPNG().toString('base64')
+        const sequence = await consecutive({ ui, wait, attach, packets, gates,
+          photos: { later: resized(22), compare: resized(30), more: WEBP, last: resized(46) } })
+        const proof = { requests: packets.length, switches: 3, sequence, images: images.map(r => [r.mediaType, r.width, r.height]) }
         await fs.writeFile(path.join(folder, 'verified.json'), JSON.stringify(proof), { flag: 'wx' })
       } catch (error) {
         const unavailable = await ui(() => document.body.innerText.includes('IMAGE_VALIDATION_UNAVAILABLE')).catch(() => false)
@@ -161,6 +293,7 @@ async function run() {
           : error.message.slice(0, 150)
         await fs.writeFile(path.join(folder, 'error.txt'), reason, { flag: 'wx' })
       } finally {
+        for (const gate of gates) gate?.resolve()
         await peer.close()
         app.quit()
       }

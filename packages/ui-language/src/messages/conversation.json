@@ -187,6 +187,7 @@
   "原會話已變更。請先核對原文後再送出。": ["原会话已更改。请先核对原文后再发送。", "The original session has changed. Check the original text before sending."],
   "主機沒有傳回收據。": ["主机未返回回执。", "The host didn’t return a receipt."],
   "未送出。": ["未发送。", "Not sent. "],
+  "這次快捷鍵未送出訊息。請確認草稿後再試。": ["本次快捷键未发送消息。请确认草稿后重试。", "The shortcut didn’t send a message. Check your draft and try again."],
   "無法核對這筆訊息的收據。": ["无法核对这条消息的回执。", "Couldn’t verify the receipt for this message."],
   "無法核對分支收據。": ["无法核对会话分支的回执。", "Couldn’t verify the session branch receipt."],
   "這個指令需要進行中的回合。": ["此指令只能在回合进行时使用。", "This instruction requires an active turn."],

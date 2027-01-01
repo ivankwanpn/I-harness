@@ -279,6 +279,7 @@ async function exercise(win) {
   assert.equal(resumed.completion.actor,'model')
   assert.deepEqual(resumeRequests,[1,2,3,3,3,4,4,4])
   await capture('resumed-complete')
+  const liveToolSync = await checkLiveToolSync(ui, wait, goal)
   await click('button.neo-create-thread')
   await wait('empty secondary conversation', () => ui(() => !!document.querySelector('.neo-empty-chat textarea.composer-input:not(:disabled)')))
   await write(composer, priorMessage)
@@ -295,7 +296,91 @@ async function exercise(win) {
   return { mode, dimensions, seen, lastVerification:blocked.lastVerification, passiveRequests:0, completeHidden:true,
     preservedDraft:true, savedOnlyReturn:true, statusCommandCleared:true, ordinaryRequests, afterMessage:true,
     textOnly:true, blockedActions:blockedStrip.actions, automatedCompletion:completed.goal.completion.actor,
-    resumeRequests, extraAtLimit:0, preservedLimit:true, resumedSameGoal:true }
+    resumeRequests, extraAtLimit:0, preservedLimit:true, resumedSameGoal:true, liveToolSync }
+}
+
+let liveRequest
+async function checkLiveToolSync(ui, wait, goal) {
+  const baseline = peer.calls.length
+  const control = ({ birth, ref }, command) => ui(data => window.neo.request('goal-v3/control', data), {
+    sessionId, birth, command: { ...command, expected: ref },
+  })
+  // The original conversation still owns the completed Goal. Replace it by
+  // exact reference, without supplying a start route or a new grant.
+  const saved = await control(await goal(), {
+    type: 'create', commandId: 'live-invoice', objective: '核對發票原稿。', maxGoalRounds: 2,
+  })
+  let view = await control(saved, { type: 'blocked', commandId: 'live-hold', blockedReason: '缺少發票' })
+  assert.equal(view.activation, 'disarmed')
+  assert.equal(view.goal.status, 'blocked')
+  assert.equal(view.goal.roundsStarted, 0)
+  const matchesStrip = objective => ui((id, wanted) => {
+    if (document.querySelector('button[data-session-id][aria-current="page"]')?.dataset.sessionId !== id) return false
+    const bar = document.querySelector('.neo-goal-v3 .neo-goal-strip')
+    if (wanted === null) return !bar
+    const field = bar?.querySelector('.neo-goal-v3-objective')
+    return bar?.dataset.status === 'blocked' && field?.getClientRects().length > 0 && field.textContent === wanted
+  }, sessionId, objective)
+  await wait('original blocked objective', () => matchesStrip(saved.goal.objective))
+  assert.equal(peer.calls.length, baseline)
+  await ui(id => {
+    const trace = { inputs: [], starts: [], ends: [], notices: [], policyChanges: [] }
+    const off = window.neo.onEvent(event => {
+      if (event.sessionId !== id) return
+      if (event.type === 'goal-v3/changed') trace.notices.push(event.event)
+      if (event.type !== 'committed') return
+      const f = event.record.fact
+      if (f.type === 'input/admitted') trace.inputs.push([f.inputId, f.approval])
+      if (f.type === 'turn/start') trace.starts.push(f.inputId)
+      if (f.type === 'turn/end') trace.ends.push(f.inputId)
+      if (f.type === 'turn/approval-policy') trace.policyChanges.push(f.policy)
+    })
+    window.liveGoalProbe = { trace, off }
+  }, sessionId)
+  const objective = '核對修訂版發票。'
+  const calls = [], ids = []
+  try {
+    for (const action of ['edit', 'clear']) {
+      const editing = action === 'edit'
+      const inputId = 'foreground-' + action
+      const text = editing ? '請將目前目標修改為：' + objective : '請清除目前目標。'
+      const args = { action, goal_id: view.ref.id, revision: view.ref.revision, ...(editing && { objective }) }
+      liveRequest = { text, args, calls }
+      ids.push(inputId)
+      await ui(data => window.neo.request('submit', data), {
+        sessionId, inputId, text, mode: 'workspace', approval: 'ask-changes',
+        attemptBirth: view.birth, goalAtSend: view.ref,
+      })
+      await wait(inputId + ' ended', () => ui(id => window.liveGoalProbe.trace.ends.includes(id), inputId))
+      // Only observe the mounted renderer until the change is visible. A
+      // manual read, another submission or navigation must not reveal it.
+      await wait('live update_goal ' + action, () => matchesStrip(editing ? objective : null))
+      const next = await goal()
+      assert.equal(next.birth, view.birth)
+      assert.equal(next.seq, view.seq + 1)
+      assert.equal(next.activation, 'disarmed')
+      if (editing) {
+        assert.equal(next.goal.id, view.ref.id)
+        assert.equal(next.goal.revision, view.ref.revision + 1)
+        assert.equal(next.goal.objective, objective)
+        assert.equal(next.goal.status, 'blocked')
+        assert.equal(next.goal.roundsStarted, 0)
+        assert.equal(next.goal.maxGoalRounds, 2)
+      } else assert.equal(next.goal, null)
+      assert.deepEqual(await ui(() => window.liveGoalProbe.trace), {
+        inputs: ids.map(id => [id, 'ask-changes']), starts: ids, ends: ids,
+        notices: ids.map(() => 'goal-v3/tool-applied'), policyChanges: [],
+      })
+      assert.equal(peer.calls.length - baseline, ids.length * 2)
+      view = next
+    }
+    assert.deepEqual(calls, ['edit', 'edit-receipt', 'clear', 'clear-receipt'])
+    return { calls, foregroundTurns: ids, editedObjective: objective, stripRemoved: true,
+      activation: view.activation, automaticRounds: 0, approval: 'ask-changes' }
+  } finally {
+    liveRequest = undefined
+    await ui(() => { window.liveGoalProbe.off(); delete window.liveGoalProbe })
+  }
 }
 
 async function run() {
@@ -305,7 +390,28 @@ async function run() {
   peer = await startLocalModels({
     onError: e => issues.push(e.message),
     usage: () => ({ prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 }),
-    async handleTool({ body, result }) {
+    async handleTool({ body, result, offered }) {
+      if (liveRequest) {
+        const { text, args, calls } = liveRequest
+        if (!result) {
+          assert.equal(body.messages.at(-1).content, text)
+          assert(offered.includes('update_goal'))
+          assert(!calls.includes(args.action), 'repeated foreground request')
+          calls.push(args.action)
+          return { tool: 'update_goal', id: args.action, args }
+        }
+        assert.equal(result.id, args.action)
+        const receipt = JSON.parse(result.content)
+        if (args.action === 'edit') {
+          assert.equal(receipt.goal.id, args.goal_id)
+          assert.equal(receipt.goal.revision, args.revision + 1)
+          assert.equal(receipt.goal.objective, args.objective)
+          assert.equal(receipt.goal.phase, 'blocked')
+          assert.equal(receipt.activation, 'disarmed')
+        } else assert.equal(receipt.goal, null)
+        calls.push(result.id + '-receipt')
+        return { text: '已記錄。' }
+      }
       if (!result && body.messages.at(-1).content === priorMessage) {
         ordinaryRequests++
         return { text: '可以開始核對。' }

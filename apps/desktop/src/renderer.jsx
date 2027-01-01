@@ -713,7 +713,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     focusCreated = useRef(null),
     sendingLock = useRef(),
     pageLock = useRef(),
-    draftRef = useRef({ text: '' }),
+    draftRef = useRef(draft),
     attemptRef = useRef(null),
     prefill = useRef(new Map()),
     composerOwner = useRef(null),
@@ -1213,9 +1213,12 @@ function Workbench({ location, tree, videoFor, images, side }) {
       attemptRef.current = null
       setAttempt(null)
       goalEntry.current?.onDraftChange?.()
-      draftRef.current = { text: '' }
+      // Attachment-only edits keep the same text draft. The shortcut and
+      // restore guards must still recognize it after a successful send.
+      const empty = { text: '' }
+      draftRef.current = empty
       setMissingAttachments(false)
-      setDraft({ text: '' })
+      setDraft(empty)
       forgetRecovery()
       if (kind === 'submit' || kind === 'steer') setAttachments([])
       if (kind === 'aside') openSideChat(sideTab(view.birth, payload.asideId))
@@ -1866,9 +1869,17 @@ function Workbench({ location, tree, videoFor, images, side }) {
     void send()
   }, [canSend, draft, view, sideOwner])
   const goalText = draft.delivery ? null : goalCommand(draft.text)
-  const alternateSend = routing.alternate && !stopping && !compacting && canUseComposer
+  const alternateReady = routing.alternate && !stopping && !compacting && canUseComposer &&
+    !(routing.alternate === 'steer' && view.unconfirmed)
+  // Without a handler FileComposer falls back to ordinary Enter. Keep intercepting
+  // while cancellation settles, even if the live turn has already disappeared.
+  const alternateSend = stopping || routing.alternate
     ? () => {
-        if (draftRef.current !== draft || references.busy() || imageActivity.busy()) return
+        if (!alternateReady || draftRef.current !== draft || references.busy() || imageActivity.busy() ||
+            sendingLock.current || attemptRef.current)
+          return setDraftIssue(ui('這次快捷鍵未送出訊息。請確認草稿後再試。'))
+        if (routing.alternate === 'queue' && !available)
+          return setDraftIssue(ui('選擇模型後即可送出訊息。'))
         const problem = imageIssue(routing.alternate)
         if (problem) return setDraftIssue(ui(problem))
         return routing.alternate === 'steer' ? sendControl('steer') : send()
@@ -2485,7 +2496,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                           停止目前回合
                         </button>
                       )}
-                      {alternateSend && !view?.approval && !view?.question && (
+                      {alternateReady && !view?.approval && !view?.question && (
                         <span className="neo-followup-hint">
                           <kbd>Enter</kbd> {routing.kind === 'queue' ? '排隊' : '引導'}
                           <kbd>Ctrl+Enter</kbd> {routing.alternate === 'queue' ? '排隊' : '引導'}
@@ -2827,7 +2838,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                               ? '停止目前回合'
                               : !goalRequested && routing.needsTurn
                                 ? '目前沒有進行中的回合'
-                                : alternateSend
+                                : alternateReady
                                   ? mainLabel + ' · Ctrl+Enter ' + ui(routing.alternate === 'steer'
                                     ? '引導目前回合' : '加入下一回合佇列')
                                   : mainLabel
