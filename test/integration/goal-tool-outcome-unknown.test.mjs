@@ -216,6 +216,11 @@ async function fixture(t, scenario) {
     const json = replies[0].content.slice(replies[0].content.indexOf('{'))
     expect(JSON.parse(json)).toEqual({
       ...JSON.parse(rawOutput), modelContext: { recovery: expect.stringContaining(warning) },
+      errorCode: uncertain,
+      guidance: {
+        nextAction: 'verify_effect', retrySameRequest: false,
+        message: 'Check the original result and current state before any further action.',
+      },
     })
     expect(original.outputRef).toMatch(/^ro1\./)
     return { inputId, claim, ref: original.outputRef, started }

@@ -453,8 +453,9 @@ async function verifyProposal(dir, env, fixture, turns, initial) {
     .git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/ih-neo/operations')
     .split('\n')
     .filter(Boolean)
+  const operationRef = `refs/ih-neo/operations/${receipt.ref.split('/').at(-1)}/${receipt.operation}`
   assert.equal(operationRefs.length, 1)
-  assert.ok(operationRefs[0].endsWith(' ' + receipt.revision))
+  assert.equal(operationRefs[0], `${operationRef} ${receipt.revision}`)
   return {
     requestRevision: request.revision,
     revision: receipt.revision,
@@ -553,7 +554,12 @@ async function exercise(route, routeDir, kind, code, ceiling, baselineWitnessByt
   let beforeEvidence
   // A portable must ignore a stale IH_NEO_RUNTIME. It is not a required artifact path.
   const env = await environment(dir, route, program.runtime ?? path.join(dir, 'unused-gateway'))
-  const fixture = await workspace(dir, env, code)
+  // A loose operation ref can exceed MAX_PATH even when the checkout is short.
+  // Apply the equivalent of git -c only to the fixture's own Git processes, not the CLI under test.
+  const gitEnv = process.platform === 'win32'
+    ? { ...env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.longpaths', GIT_CONFIG_VALUE_0: 'true' }
+    : env
+  const fixture = await workspace(dir, gitEnv, code)
   const initial = await fixture.snapshot()
   await fs.writeFile(path.join(dir, 'source-before.json'), json(initial))
   const evidence = evidenceDialogue(code, route)

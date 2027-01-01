@@ -4,7 +4,7 @@
 
 > **Windows x64 · v0.2.1** · [Release notes and downloads](docs/releases/v0.2.1.md#english). The Windows binaries are unsigned. Verify the SHA-256 checksums before installing.
 
-> [v0.2.2-neo-rc.14 draft release notes](docs/releases/v0.2.2-neo-rc.14.md#english) — **Local preview:** After a successful send, attach an image while the turn is still running. Use `Ctrl+Enter` to steer instead of queueing, or queue instead of steering, without typing and deleting text first. The draft covers model requirements and how to check that the Goal panel refreshes automatically for a blocked goal.
+> [v0.2.2-neo-rc.15 draft release notes](docs/releases/v0.2.2-neo-rc.15.md#english) — **Local testing only.** The draft explains how to repeat checks for recent instructions and tool results as a long chat approaches the request size limit. If a tool reports an unknown outcome, check the file or receipt before retrying a write.
 
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 

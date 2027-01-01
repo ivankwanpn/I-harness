@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { windowsDiscoveryRoot, withWindowsGitPaths } from './windows-git-paths.ts'
+import { gitSubcommand, windowsDiscoveryRoot, withWindowsGitPaths } from './windows-git-paths.ts'
 import { prepareTree } from './worktree.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { access, realpath, stat, type FileHandle } from 'node:fs/promises'
@@ -178,6 +178,7 @@ async function git(
     (launch, argv, common, ceiling) => runGit(cwd, launch, argv, options, common, ceiling),
     knownCommon,
     options.signal,
+    !!options.index,
   )
 }
 async function runGit(
@@ -196,6 +197,7 @@ async function runGit(
   if (options.ignoreGrafts) env.GIT_GRAFT_FILE = '/dev/null'
   if (common) env.GIT_COMMON_DIR = common
   if (ceiling) env.GIT_CEILING_DIRECTORIES = ceiling
+  const command = gitSubcommand(args)[0]
   if (options.readCheckoutSettings) {
     const argv = args.filter((a) => !a.startsWith('--git-dir=') && !a.startsWith('--work-tree='))
     if (
@@ -291,7 +293,7 @@ async function runGit(
       else if (code !== 0)
         reject(
           Object.assign(
-            new Error('Git ' + (args.find((arg) => !arg.startsWith('-')) ?? 'command') + ' failed', {
+            new Error('Git ' + (command ?? 'command') + ' failed', {
               cause: Buffer.concat(errors).toString('utf8'),
             }),
             { code: 'GIT_OPERATION_FAILED', exitCode: code },
@@ -393,7 +395,8 @@ export async function trackedAndUnignoredFiles(workspace: string, signal: AbortS
     )
   } catch (cause) {
     signal.throwIfAborted()
-    if (cause instanceof Refusal && cause.code === 'GIT_UNAVAILABLE') return undefined
+    if (cause instanceof Refusal && ['GIT_UNAVAILABLE', 'GIT_REPOSITORY_REQUIRED'].includes(cause.code))
+      return undefined
     if (
       cause instanceof Error &&
       typeof cause.cause === 'string' &&

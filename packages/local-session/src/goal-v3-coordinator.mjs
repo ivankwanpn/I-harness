@@ -29,6 +29,7 @@ export const GOAL_V3_COORDINATOR_CODES = Object.freeze({
   paused: 'GOAL_PAUSED',
   roundLimit: 'GOAL_ROUND_LIMIT',
   roundLimitFailed: 'GOAL_ROUND_LIMIT_FAILED',
+  verificationStalled: 'GOAL_VERIFICATION_STALLED',
   budgetExhausted: 'GOAL_BUDGET_EXHAUSTED',
   roundInterrupted: 'GOAL_ROUND_INTERRUPTED',
   dispatchUnconfirmed: 'GOAL_DISPATCH_UNCONFIRMED',
@@ -355,6 +356,10 @@ export function createGoalV3Coordinator(options) {
     if (!owns(ledgerCache) || ref.sessionId !== sessionId || ref.id !== armedRef.goalId ||
         ref.revision !== armedRef.revision || !Number.isSafeInteger(request) ||
         (ticket ? ticket.inputId !== inputId : ledgerCache.originInputId !== inputId)) return false
+    // The final round has no successor to park. Keep the ordinary verification
+    // refusal (and its lastVerification diagnostic); the host settles the cap
+    // separately, only if the goal is still active after this turn ends.
+    if (ticket && ticket.round === armedRef.maxGoalRounds) return false
     if (verification?.park && verification.inputId === inputId && verification.revision === ref.revision) return true
     const park = !!ticket && verification?.key === key && verification.revision === ref.revision &&
       (verification.inputId !== inputId || verification.request !== request)
@@ -684,19 +689,15 @@ export function createGoalV3Coordinator(options) {
       ...(usagePending && { usagePending: true }),
     })
     if (interrupted) fence()
-    else if (acceptanceInput === ticket.inputId && owns(ledgerCache) && armedRef.revision === liveRevision(ticket)) {
-      fence()
-      emit({ type: 'goal-v3/disarmed', reason: 'awaiting-acceptance', goalId })
+    if (usagePending && !store.accountUsage) {
+      const { goal } = await store.state()
+      if (goal?.budgetTokens != null && !goalRoundStateV3(goal).limitReached) {
+        await halt(GOAL_V3_COORDINATOR_CODES.usageUnconfirmed, 'Goal usage is incomplete.', { goalId, round: ticket.round })
+        return false
+      }
     }
-    else if (verification?.park && verification.inputId === ticket.inputId && owns(ledgerCache) &&
-        armedRef.revision === verification.revision) {
-      fence()
-      emit({ type: 'goal-v3/disarmed', reason: 'verification-stalled', goalId })
-    }
-    if (usagePending && !store.accountUsage && (await store.state()).goal?.budgetTokens != null) {
-      await halt(GOAL_V3_COORDINATOR_CODES.usageUnconfirmed, 'Goal usage is incomplete.', { goalId, round: ticket.round })
-      return false
-    }
+    // Reconcile the durable outcome before considering a local continuation
+    // hold. Even a fenced run may have just closed its final allowed round.
     return true
   }
 
@@ -1099,7 +1100,12 @@ export function createGoalV3Coordinator(options) {
     }
     const ticket = ledgerCache?.current ?? null
     if (ticket) {
-      if (goal.openRound === ticket.round) return await advanceTicket(ticket, view, goal)
+      if (goal.openRound === ticket.round) {
+        // Synchronous tool refusals need the live revision's limit. Never
+        // use this local hint to decide the durable outcome below.
+        if (owns(ledgerNow)) armedRef.maxGoalRounds = goal.maxGoalRounds
+        return await advanceTicket(ticket, view, goal)
+      }
       if (goal.openRound === null && goal.roundsClosed >= ticket.round) {
         // The v3 store already closed this round (for example after a crash
         // between the store command and the ledger update). Settle the ticket.
@@ -1126,9 +1132,29 @@ export function createGoalV3Coordinator(options) {
       await recordStatusHalt(goal)
       return false
     }
+    // Closing the last round is bookkeeping, not a request for another
+    // dispatch. A cold wake can finish it, but not for a newer revision or
+    // pending owner. Never spin on a failed or superseded limit command.
+    if (goalRoundStateV3(goal).limitReached) {
+      if (ledgerNow.revision === ref.revision && !ledgerNow.pendingActivation) await finalizeRoundLimit(goal)
+      return false
+    }
     if (!armed) return false
     if (!armedRef || armedRef.goalId !== ref.id || armedRef.revision !== ref.revision) {
       fence()
+      return false
+    }
+    const settled = ledgerNow.rounds?.at(-1)
+    if (acceptanceInput && acceptanceInput === settled?.inputId) {
+      fence()
+      emit({ type: 'goal-v3/disarmed', reason: 'awaiting-acceptance', goalId: ref.id })
+      return false
+    }
+    if (verification?.park && verification.inputId === settled?.inputId && verification.revision === ref.revision) {
+      await halt(GOAL_V3_COORDINATOR_CODES.verificationStalled,
+        'The same evidence is still missing. Check the missing receipt and explicitly resume to continue.',
+        { goalId: ref.id, round: settled.round })
+      emit({ type: 'goal-v3/disarmed', reason: 'verification-stalled', goalId: ref.id })
       return false
     }
     if (ledgerNow.originInputId) {
@@ -1143,10 +1169,6 @@ export function createGoalV3Coordinator(options) {
       }
     }
     if (pendingUsage(view)) return false
-    if (goalRoundStateV3(goal).limitReached) {
-      await finalizeRoundLimit(goal)
-      return true
-    }
     if (view.budget?.exhausted) {
       await halt(
         GOAL_V3_COORDINATOR_CODES.budgetExhausted,
@@ -1393,7 +1415,7 @@ export function createGoalV3Coordinator(options) {
           ...(live && { current: { ...ticket, activeRevision: revision, originRequest: boundary } }) }
       }, prior)
       if (saved && owns(prior)) {
-        armedRef = { ...armedRef, revision }
+        armedRef = { ...armedRef, revision, maxGoalRounds: goal.maxGoalRounds }
         if (panelChange) acceptanceInput = null
       }
       return
@@ -1559,6 +1581,7 @@ export function createGoalV3Coordinator(options) {
     clearTimeout(checkTimer)
     checkTimer = retryAt = undefined
     armed = true
+    acceptanceInput = null
     verification = undefined
     localRun = next.runId
     armedRef = { goalId: next.goalId, revision: next.revision, runId: next.runId }

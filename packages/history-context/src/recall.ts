@@ -1,6 +1,13 @@
 import { ownsReader } from './reader-owner.ts'
 import { scheduler } from 'node:timers/promises'
-import type { CompletedTurn, Message, SessionTool, ToolContext, ToolOutput } from '@ih-neo/contracts'
+import type {
+  CompletedTurn,
+  HistorySelector,
+  Message,
+  SessionTool,
+  ToolContext,
+  ToolOutput,
+} from '@ih-neo/contracts'
 import { readPageUnits, splits, textPage } from './text-page.ts'
 
 type Entry = {
@@ -12,7 +19,10 @@ type Entry = {
   recall: boolean
 }
 type Field = 'text' | 'calls' | 'message'
-type Owner = Pick<ToolContext, 'sessionId' | 'inputId' | 'start' | 'signal'>
+type Owner = Pick<
+  Parameters<HistorySelector>[1],
+  'sessionId' | 'inputId' | 'start' | 'signal' | 'fitReason'
+>
 const ok = (value: unknown): ToolOutput => ({ content: JSON.stringify(value) })
 const refused = (code: string, content: string): ToolOutput => ({ content, errorCode: code })
 const invalid = () =>
@@ -112,13 +122,15 @@ function sessionRecall(turns: readonly CompletedTurn[], owner: Owner): readonly 
     ctx.signal.throwIfAborted()
     return ownsReader(ctx, owner)
   }
+  const compact = owner.fitReason === 'request-bytes'
   const search: SessionTool = {
     requiresLiveAdmission: false,
     effect: 'read',
     definition: {
       name: 'search_history',
-      description:
-        'Find original completed messages by literal query, role, tool or turnEnd. Omit query to browse. A complete snippet is the full original field and can be quoted directly. Continue with before=nextBefore.',
+      description: compact
+        ? 'Find completed messages by literal query. A complete snippet is the full field. Use before=nextBefore.'
+        : 'Find original completed messages by literal query, role, tool or turnEnd. Omit query to browse. A complete snippet is the full original field and can be quoted directly. Continue with before=nextBefore.',
       inputSchema: schema({
         query: str,
         before: num,
@@ -126,7 +138,9 @@ function sessionRecall(turns: readonly CompletedTurn[], owner: Owner): readonly 
         limit: {
           ...num,
           minimum: 1,
-          description: `Maximum results wanted. Up to ${entriesPerPage} per page.`,
+          description: compact
+            ? `Up to ${entriesPerPage} per page.`
+            : `Maximum results wanted. Up to ${entriesPerPage} per page.`,
         },
         tool: str,
         role: { type: 'string', enum: ['user', 'assistant', 'tool'] },
@@ -241,13 +255,15 @@ function sessionRecall(turns: readonly CompletedTurn[], owner: Owner): readonly 
     effect: 'read',
     definition: {
       name: 'read_history',
-      description:
-        'Read exact original fields. Use previous=true for the completed exchange immediately before this input. Use revision or revisions for an older search hit. Continue at nextIndex or nextOffset.',
+      description: compact
+        ? 'Read original fields by revision, revisions or previous=true. Continue at nextIndex or nextOffset.'
+        : 'Read exact original fields. Use previous=true for the completed exchange immediately before this input. Use revision or revisions for an older search hit. Continue at nextIndex or nextOffset.',
       inputSchema: schema({
         previous: {
           type: 'boolean',
-          description:
-            'Read the previous completed exchange: initial user input, last applied user steering, and final answer.',
+          description: compact
+            ? 'Last completed exchange: input, last user steering, final answer.'
+            : 'Read the previous completed exchange: initial user input, last applied user steering, and final answer.',
         },
         revision: num,
         revisions: { type: 'array', items: num, minItems: 1 },
@@ -256,7 +272,9 @@ function sessionRecall(turns: readonly CompletedTurn[], owner: Owner): readonly 
         limit: {
           ...num,
           minimum: 2,
-          description: `Maximum UTF-16 units per record. A page shares ${readPageUnits} units across up to ${entriesPerPage} records.`,
+          description: compact
+            ? `UTF-16 units/record; page caps: ${readPageUnits} units, ${entriesPerPage} records.`
+            : `Maximum UTF-16 units per record. A page shares ${readPageUnits} units across up to ${entriesPerPage} records.`,
         },
       }),
     },

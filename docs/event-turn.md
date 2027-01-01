@@ -29,15 +29,22 @@ JSON Lines 規定編碼、每行 JSON 與換行。對本版的穩定性判斷來
 
 ## 可重跑的驗收
 
-```powershell
-$env:IH_AUDIT_GATEWAY = 'C:/Program Files/I-harness Desktop/resources/gateway'
-node scripts/test-env.mjs npx vitest run
+在倉庫根目錄執行探針，或用 Vitest 驗證它輸出的 JSON：
+
+```sh
 pnpm probe:event-turn
+node scripts/test-env.mjs pnpm exec vitest run test/integration/published-store.test.mjs
 ```
 
-- 同一份核心透過兩種打包模型 adapter 連到本機受控的串流端。提供端等到核心訂閱者收到首段公開文字才送結尾。每次開啟時 journal 介面讀一次；每個成功回合追加三次，重複提交相同原文與 ID 仍只有一次模型呼叫。
-- 另一個 Node 程序僅靠 JSONL 重播出完整原文與回答。半行尾端不改變已確認前綴；寫入者可以恢復該前綴。截斷最後一個回答的提交後，重播只顯示該回合已開始。完整行的內容與摘要不符時，讀取與寫入開啟都拒絕，原檔雜湊保持一致。
+兩者都執行唯一實作 [audit/probe-event-turn.mjs](../audit/probe-event-turn.mjs)。`audit/probe-published-store.mjs` 只保留一行相容轉送。探針使用 `@ih-neo/session-commit-log` 和 `@ih-neo/test-support`，不需要舊 Gateway。主程序與子程序都以 `--no-experimental-sqlite` 啟動並確認無法載入 `node:sqlite`。
+
+- 同一份核心透過 Neo 的 Chat 與 Messages adapter 連到本機受控的串流端。提供端等到核心訂閱者收到首段公開文字才送結尾。`liveOrder` 記錄事件順序，`journalCalls` 記錄每次開啟讀一次、每個成功回合追加三次。重複提交相同原文與 ID 仍只有一次模型呼叫。
+- 同一個 writer 不能重複開啟執行中的會話；另一個 writer 嘗試取得同一會話的寫入鎖時會收到 `SessionLockConflictError`。
+- 另一個 Node 程序僅靠 JSONL 重播出完整原文與回答。唯讀重播保留半行尾端，寫入者可以恢復已確認前綴。截斷最後一個回答的提交後，重播只顯示該回合已開始。完整行的內容與摘要不符時，讀取與寫入開啟都拒絕，原檔逐位元組不變。
 - 一個真實子程序在持久領取後以 23 退出。重開不重叫原模型。這個底層測試會直接記錄中斷，再以新 ID 送出一次模型請求。桌面會在收到新指示時自行處理這筆中斷紀錄。這組測試涵蓋程序中斷與檔案故障注入，實體磁碟斷電屬不同驗收範圍。
+
+## 歷史驗收紀錄
+
 - 以可控制時鐘推進一小時，閒置核心的額外讀取、派工與排程計時器皆為零。以 10,000 個合成已完成回合測恢復，30,000 筆事實讀一次，歷史模型呼叫為零。這是操作次數的驗收。第一版仍在記憶體保存文字上下文；長會話的載入延遲、上下文預算與畫面首幀需要下階段以真實工作負載量測。
 
 Neo 全包 46/46，核心單包 19/19，模型 adapter 單包 11/11。使用 v0.1.16 打包元件也跑通同一份 JSONL 整合案例。原 IH commit-log 的完整套件為 74/74。TypeScript 與架構檢查都退出 0。[核心驗收](../packages/core/test/event-turn.test.mjs) · [打包元件與磁碟驗收](../audit/probe-event-turn.mjs) · [原生退出碼與證據](evidence/event-turn-2026-12-02.json)

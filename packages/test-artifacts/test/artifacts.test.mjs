@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import {
   chmod,
   copyFile,
@@ -44,9 +45,50 @@ function test(name, run) {
 }
 
 const windows = process.platform === 'win32'
-const python = process.env.TEST_ARTIFACTS_PYTHON ?? (windows ? 'py' : 'python3')
-const pythonArgs = windows && python === 'py' ? ['-3'] : []
 const inspector = fileURLToPath(new URL('./tar-inspect.py', import.meta.url))
+
+// Don't let Windows search the current checkout first or activate a Store alias.
+// Prefer the launcher, then a real installed Python on the operator's absolute PATH.
+function* windowsPythonCandidates() {
+  const checkout = realpathSync.native(fileURLToPath(new URL('../../../', import.meta.url)))
+  const dirs = (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter)
+  const excluded = /(?:^|[\\/])(?:WindowsApps|node_modules)(?:[\\/]|$)/i
+  for (const name of ['py.exe', 'python3.exe', 'python.exe']) {
+    for (const dir of dirs) {
+      if (!/^[a-z]:[\\/]/i.test(dir) || excluded.test(dir)) continue
+      let file
+      try {
+        file = realpathSync.native(path.join(dir, name))
+      } catch (error) {
+        if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) continue
+        throw error
+      }
+      const relative = path.relative(checkout, file)
+      if (!path.isAbsolute(relative) && !relative.startsWith('..' + path.sep)) continue
+      if (!excluded.test(file)) yield file
+    }
+  }
+}
+
+let selectedPython
+function python3() {
+  if (selectedPython) return selectedPython
+  const override = process.env.TEST_ARTIFACTS_PYTHON
+  const candidates = override !== undefined ? [override] : windows ? windowsPythonCandidates() : ['python3']
+  for (const python of candidates) {
+    const launcher = windows && /^py(?:\.exe)?$/i.test(path.basename(python))
+    const pythonArgs = launcher ? ['-3', '-I', '-S'] : ['-I', '-S']
+    const probe = spawnSync(python, [...pythonArgs, '-c', 'import sys; print(sys.version_info.major)'], {
+      encoding: 'utf8', windowsHide: true, timeout: 5000,
+    })
+    if (probe.error && probe.error.code !== 'ENOENT') throw probe.error
+    if (probe.status !== 0 || probe.stdout.trim() !== '3') continue
+    selectedPython = { python, pythonArgs }
+    return selectedPython
+  }
+  throw new Error('Python 3 is required. Set TEST_ARTIFACTS_PYTHON to a trusted Python 3 executable.')
+}
+
 const longPart = 'long-'.repeat(25)
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const gitHash = (bytes, algorithm = 'sha1') =>
@@ -63,8 +105,10 @@ async function scratch(t) {
 }
 
 function inspect(file) {
+  const { python, pythonArgs } = python3()
   const rows = JSON.parse(
     execFileSync(python, [...pythonArgs, inspector, file], {
+      windowsHide: true,
       encoding: 'utf8',
       maxBuffer: 4 * 1024 * 1024,
     }),
@@ -529,6 +573,7 @@ test('refuses a FIFO without reading it', async (t) => {
     '        raise',
     '    sys.exit(77)',
   ].join('\n')
+  const { python, pythonArgs } = python3()
   const result = spawnSync(
     python,
     [...pythonArgs, '-c', createFifo, path.join(f.installRoot, 'node_modules/fifo')],

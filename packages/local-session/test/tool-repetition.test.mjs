@@ -1,9 +1,154 @@
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
+import { openTextSession } from '@ih-neo/core'
+import { completedContext } from '../src/completed-inputs.mjs'
 import { createPtcRunCodeTool, loadPtcQuickJsRuntime, normalizePtcConfig } from '../src/ptc-host.mjs'
 import { programMemory } from '../src/ptc-registry.mjs'
 import { evidencePreview } from '../src/repeated-evidence.mjs'
 import { localToolBatchPolicy } from '../src/tool-repetition.mjs'
+
+const verifyEffect = {
+  nextAction: 'verify_effect', retrySameRequest: false,
+  message: 'Check the original result and current state before any further action.',
+}
+
+it('keeps verification ahead of ordinary advice even for a repeated unconfirmed failure', () => {
+  const call = { id: 'current', name: 'probe', argumentsJson: '{}' }
+  for (const result of [
+    { errorCode: 'TOOL_CANCELLED_OUTCOME_UNKNOWN', content: '{}' },
+    { errorCode: 'COMMAND_CLEANUP_UNCONFIRMED', content: '{}' },
+    { errorCode: 'FILE_CHANGED', outcomeUnknown: true, content: '{}' },
+  ]) {
+    const project = previous => JSON.parse(completedContext.toolResultText(call, result, previous)).guidance
+    expect(project()).toEqual(verifyEffect)
+    expect(project({ call: { ...call, id: 'earlier' }, result })).toEqual({
+      ...verifyEffect, repeatedFailure: true, reminder: 'The outcome is still unknown. Check the original receipt and current state. Do not repeat the operation.',
+    })
+  }
+})
+
+it.each([[11, true], [12, undefined]])(
+  'counts the 12 records before a result consistently with %i intervening admissions',
+  async (gap, repeated) => {
+    const records = [], seen = []
+    const journal = {
+      sessionId: 'replay-gap', supportsToolFacts: true,
+      read: async () => structuredClone(records),
+      subscribe: () => () => {},
+      async append(after, fact) {
+        expect(after).toBe(records.length)
+        const record = { revision: after + 1, fact: structuredClone(fact) }
+        records.push(record)
+        return record
+      },
+    }
+    const calls = ['a', 'b'].map(id => ({ id, name: 'probe', argumentsJson: '{}' }))
+    const model = {
+      async generate({ messages }, emit) {
+        if (!seen.length) { seen.push('start'); return { type: 'tools', calls } }
+        if (seen.length === 1) seen.push(messages)
+        emit('Done')
+        return { type: 'end' }
+      },
+    }
+    const options = {
+      completedContext,
+      tools: [{
+        effect: 'read',
+        definition: { name: 'probe', description: 'Check', inputSchema: { type: 'object' } },
+        async execute(_, ctx) {
+          if (ctx.callId === 'b') {
+            for (let i = 0; i < gap; i++) await session.submit('gap-' + i, 'Later')
+          }
+          return { content: '{}', errorCode: 'FILE_NOT_FOUND', modelContext: '{"live":true}' }
+        },
+      }],
+    }
+    const session = await openTextSession(journal, model, options)
+    try {
+      await session.submit('check', 'Read')
+      expect((await session.settled('check')).status).toBe('completed')
+    } finally { await session.close() }
+    const indices = records.flatMap((r, i) => r.fact.type === 'tool/result' ? [i] : [])
+    expect(indices).toHaveLength(2)
+    expect(indices[1] - indices[0] - 1).toBe(gap)
+    const marks = messages => messages.filter(m => m.role === 'tool')
+      .map(m => JSON.parse(m.content).guidance.repeatedFailure)
+    const cold = await openTextSession(journal, model, options)
+    try {
+      expect(marks(cold.snapshot().messages)).toEqual([undefined, repeated])
+      expect(marks(seen[1])).toEqual([undefined, repeated])
+    } finally { await cold.close() }
+  },
+)
+
+it('distinguishes a live re-projection from a second failed call and restores the same guidance cold', async () => {
+  const records = [], requests = [], executed = []
+  // Without stored result context, live notices project a second copy of the receipt.
+  const journal = {
+    sessionId: 'tool-guidance', supportsToolFacts: true,
+    read: async () => structuredClone(records),
+    subscribe: () => () => {},
+    async append(after, fact) {
+      if (after !== records.length) throw Error('Unexpected journal revision')
+      const record = { revision: after + 1, fact: structuredClone(fact) }
+      records.push(record)
+      return record
+    },
+  }
+  const call = (id, path) => ({ id, name: 'probe', argumentsJson: JSON.stringify({ path }) })
+  const batches = [
+    [call('first', 'a'), call('shared', 'a')],
+    // The same ID in another request is a distinct call, as is a sibling in one request.
+    [call('shared', 'a'), call('changed', 'b'), call('timeout', 'pending')],
+  ]
+  const model = {
+    async generate({ messages }, emit) {
+      const calls = batches[requests.length]
+      requests.push(messages)
+      if (calls) return { type: 'tools', calls }
+      emit('Done')
+      return { type: 'end' }
+    },
+  }
+  const notice = 'Check the original receipt.'
+  const options = {
+    completedContext,
+    effectRecovery: { check: () => undefined, observe: () => true, notice },
+    tools: [{
+      effect: 'read',
+      definition: { name: 'probe', description: 'Read a synthetic receipt', inputSchema: { type: 'object' } },
+      async execute({ path }) {
+        executed.push(path)
+        if (path === 'pending') return {
+          content: '{"status":"pending"}', errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN', outcomeUnknown: true,
+        }
+        return { content: '{}', errorCode: 'FILE_NOT_FOUND', modelContext: '{"live":true}' }
+      },
+    }],
+  }
+  const session = await openTextSession(journal, model, options)
+  try {
+    await session.submit('check', 'Inspect the receipts.')
+    expect((await session.settled('check')).status).toBe('completed')
+  } finally { await session.close() }
+  const results = messages => messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content))
+  const live = results(requests.at(-1))
+  expect(live[0].modelContext).toEqual({ live: true })
+  expect(live.map(r => r.guidance.repeatedFailure)).toEqual([undefined, true, true, undefined, undefined])
+  expect(live.at(-1)).toEqual({
+    status: 'pending', errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN', guidance: verifyEffect, modelContext: { recovery: notice },
+  })
+  const original = records.find(r => r.fact.type === 'tool/result' && r.fact.callId === 'timeout').fact
+  expect(original.content).toBe('{"status":"pending"}')
+  expect(original.outcomeUnknown).toBeUndefined()
+  const cold = await openTextSession(journal, model, options)
+  try {
+    expect(results(cold.snapshot().messages)).toEqual(live.map(({ modelContext, ...body }) => body))
+    expect(requests).toHaveLength(3)
+    expect(executed).toEqual(['a', 'a', 'a', 'b', 'pending'])
+  } finally { await cold.close() }
+})
 
 function repeated(batch, count = 5, automatic = true) {
   const policy = localToolBatchPolicy(automatic)

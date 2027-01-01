@@ -67,7 +67,26 @@ it('keeps the review prefix and appends the tool limit only to the final prepare
   expect(effectiveInstructions(base, last)).toBe(sent[1].systemPrompt)
 })
 
+const byteWindow = { ...historyWindow, reason: 'request-bytes' }
+
+it('shortens only the archived history hint for a hard request byte limit', () => {
+  const prompt = (historyWindow, purpose) => effectiveInstructions('base', { historyWindow, purpose })
+  const normal = prompt(historyWindow)
+  expect(prompt({ ...historyWindow, reason: 'history-budget' })).toBe(normal)
+  expect(prompt({ ...historyWindow, reason: 'estimated-input' })).toBe(normal)
+  expect(Buffer.byteLength(normal) - Buffer.byteLength(prompt(byteWindow))).toBeGreaterThanOrEqual(200)
+  expect(prompt({ ...byteWindow, fullyRetained: true })).toBe('base')
+  expect(prompt({ ...byteWindow, outputReferencesOnly: true })).toBe('base')
+  expect(prompt(byteWindow, 'aside')).toBe(prompt(undefined, 'aside'))
+})
+
 it.each([
+  [
+    'byte-limited archived history',
+    'base',
+    { instructions: 'task', historyWindow: byteWindow },
+    'base\n\ntask\n\nArchived history: use search_history and read_history. Respect original roles.',
+  ],
   ['no history window', 'base', { instructions: 'task' }, 'base\n\ntask'],
   ['fully retained measured history', 'base', { instructions:'task',historyWindow:{...historyWindow,fullyRetained:true} }, 'base\n\ntask'],
   ['no instructions', '', {}, ''],

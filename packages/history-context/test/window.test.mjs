@@ -180,6 +180,57 @@ const run = async (plan, name, args, owner) => {
   return r.errorCode ? r : JSON.parse(r.content)
 }
 
+it('shortens only the recall descriptions when fitting a hard request byte limit', async () => {
+  const select = boundedHistory(2)
+  const turns = [turn(0)]
+  const owner = current()
+  const definitions = async (fitReason) => {
+    const plan = await select(turns, { ...owner, fitReason })
+    return plan.tools.map((t) => t.definition)
+  }
+  const normal = await definitions()
+  const compact = await definitions('request-bytes')
+  expect(await definitions('estimated-input')).toEqual(normal)
+  expect(await boundedHistory()(turns, { ...owner, fitReason: 'request-bytes' })).toBeUndefined()
+  const contract = (tools) =>
+    JSON.stringify(tools, (key, value) => (key === 'description' ? undefined : value))
+  expect(contract(compact)).toBe(contract(normal))
+  expect(size(normal) - size(compact)).toBeGreaterThanOrEqual(250)
+  const [search, read] = compact
+  expect(search.description).toMatch(/literal query.*before=nextBefore/)
+  for (const hint of ['original', 'revision', 'revisions', 'previous=true', 'nextIndex', 'nextOffset']) {
+    expect(read.description).toContain(hint)
+  }
+})
+
+it('recalls the full receipt and previous exchange with original roles under a byte limit', async () => {
+  const receipt = '[A.+]' + '原文'.repeat(200)
+  const original = turn(0, 'Read', 'Done', [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'c', name: 'read_file', argumentsJson: '{}' }] },
+    { role: 'tool', callId: 'c', content: receipt },
+  ])
+  const latest = turn(1, 'Review', 'Verified', [{ role: 'user', content: 'Check again' }])
+  const owner = { ...current(), fitReason: 'request-bytes' }
+  const plan = await boundedHistory(2)([{ ...original, sourceSessionId: 'parent' }, latest], owner)
+  for (const { definition } of plan.tools) {
+    expect(definition.inputSchema.properties.source.type).toBe('string')
+  }
+  const hit = await run(plan, 'search_history', { source: 'parent', query: '[A.+]' }, owner)
+  expect(hit.matches).toMatchObject([{ role: 'tool', tool: 'read_file', complete: false }])
+  const ref = { source: hit.source, revision: hit.matches[0].revision }
+  expect(await run(plan, 'read_history', ref, owner)).toMatchObject({
+    source: 'parent',
+    role: 'tool',
+    tool: 'read_file',
+    text: receipt,
+    nextOffset: null,
+  })
+  const previous = await run(plan, 'read_history', { previous: true }, owner)
+  expect(previous.records.map((r) => [r.role, r.text])).toEqual(
+    latest.messages.map((m) => [m.role, m.content]),
+  )
+})
+
 it('preserves small histories and measures escaped, multibyte JSON at the exact boundary', async () => {
   const turns = [turn(0, '文字😀"\\\n', 'a\u0000\ud800')],
     cost = size(turns[0].messages)

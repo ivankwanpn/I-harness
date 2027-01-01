@@ -551,6 +551,11 @@ it.skipIf(!runtime).each([
         const json = verification.result.content.slice(verification.result.content.indexOf('{'))
         expect(JSON.parse(json)).toEqual({
           ...JSON.parse(diagnostic.content), modelContext: { recovery: expect.stringContaining(warning) },
+          errorCode: diagnostic.errorCode,
+          guidance: {
+            nextAction: 'verify_effect', retrySameRequest: false,
+            message: 'Check the original result and current state before any further action.',
+          },
         })
         expect(verification.messages.find(m => m.tool_calls)?.tool_calls[0]).toMatchObject({
           id: 'change-7', function: { name: 'held_change', arguments: JSON.stringify(args) },

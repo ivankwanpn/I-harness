@@ -692,15 +692,16 @@ export class TextHistory {
     if (!batch) return
     return { request: batch.request, call: batch.calls[batch.next]!, reevaluated: batch.reevaluated === true }
   }
-  projectToolResult(call: ToolCall, fact: Extract<TurnFact, { type: 'tool/result' }>, context?: string) {
-    // The just-committed result may be projected a second time for a live
-    // notice. Only expose the preceding exchange from this same input.
+  projectToolResult(call: ToolCall, fact: Extract<TurnFact, { type: 'tool/result' }>, revision: number, context?: string) {
+    // Apply projects before append; live recovery projects the committed copy.
+    // In both cases scan only the 12 records preceding this exact revision.
     let previous
     if (this.completedContext?.toolResultText && (fact.errorCode || call.name === 'run_code')) {
-      for (let i = this.records.length - 1; i >= fact.start && i >= this.records.length - 12; i--) {
+      const end = revision - 1
+      for (let i = end - 1; i >= fact.start && i >= end - 12; i--) {
         const result = this.records[i]!.fact
         if (result.type === 'steer/applied' || result.type === 'turn/start') break
-        if (result.type !== 'tool/result' || result === fact) continue
+        if (result.type !== 'tool/result') continue
         if (result.inputId !== fact.inputId || result.start !== fact.start) break
         const request = this.records[result.request - 1]?.fact
         const prior = request?.type === 'tool/request' && request.calls.find(c => c.id === result.callId)
@@ -1010,7 +1011,7 @@ export class TextHistory {
           delete batch.decision
           delete batch.reevaluated
           this.activeRevisions?.push(revision)
-          this.activeMessages.push(this.projectToolResult(batch.calls[batch.next]!, fact))
+          this.activeMessages.push(this.projectToolResult(batch.calls[batch.next]!, fact, revision))
           if (++batch.next === batch.calls.length) this.tools = undefined
           this.effectRevision = revision
           updated = input

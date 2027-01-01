@@ -1,11 +1,13 @@
 # Third-Party Notices
 
-I-Harness v0.2.2-neo-rc.14 | Windows x64 installer and portable edition
+I-Harness v0.2.2-neo-rc.15 | Windows x64 installer and portable edition
 
-Paths below start at the directory containing `I-Harness.exe`.
+Package paths below start at the directory containing `I-Harness.exe`.
 The application license is in `resources/app/LICENSE`. This notice is in
-`resources/app/THIRD_PARTY_NOTICES`. For the file list, SHA-256 hashes,
-runtime versions and gateway dependencies, see `portable-receipt.json`.
+`resources/app/THIRD_PARTY_NOTICES`. The file `portable-receipt.json` lists
+the packaged files, their SHA-256 hashes and the Node.js and Electron versions.
+This release does not include a `resources/gateway/` directory. The receipt
+retains two empty arrays: `runtimeEntries: []` and `dependencies: []`.
 
 ## Web search and page retrieval
 
@@ -113,27 +115,26 @@ Where a package uses a shared license, `sharedFrom` identifies its source.
   `resources/app/node_modules/vscode-languageserver-protocol/`. Its nested
   `node_modules/vscode-jsonrpc/` and `node_modules/vscode-languageserver-types/`
   directories each contain both files.
-
-## Gateway runtime
-
-The gateway loads selected IH packages and their dependencies from
-`resources/gateway/node_modules/`. The receipt lists the public entry points
-in `runtimeEntries` and the resolved packages in `dependencies`.
-
-- The IH Coding Plans implementation references OpenAI Codex Rust v0.160.0
-  (Apache-2.0) and cc-switch 3.20.1 (MIT, Copyright (c) 2025 Jason Young).
-  See `resources/gateway/node_modules/@i-harness/coding-plans/licenses/codex-LICENSE`
-  and `resources/gateway/node_modules/@i-harness/coding-plans/licenses/cc-switch-LICENSE`.
 - Koffi and its Windows binary package `@koromix/koffi-win32-x64` declare
-  MIT. See `resources/gateway/node_modules/koffi/LICENSE.txt`.
-- The AWS SDK packages `@aws-sdk/credential-provider-http`,
-  `@aws-sdk/credential-provider-login` and `@aws-sdk/nested-clients` declare
-  Apache-2.0. The SDK license text is in
-  `resources/gateway/node_modules/@aws-sdk/client-bedrock-runtime/LICENSE`.
-  For other dependencies, see the manifests and notices in the package
-  directories listed in the receipt.
+  MIT. See `resources/app/node_modules/koffi/LICENSE.txt`.
+
+## AWS SDK for JavaScript
+
+The AWS SDK packages `@aws-sdk/client-bedrock-runtime`,
+`@aws-sdk/credential-provider-http`, `@aws-sdk/credential-provider-login`
+and `@aws-sdk/nested-clients` declare Apache-2.0. For the SDK packages
+bundled with the worker and CLI, see
+`resources/app/licenses/worker-packages/index.json`. The package directories
+beside that index contain the license texts and notices.
 
 ## Earlier IH notices
+
+The earlier IH Coding Plans implementation referenced OpenAI Codex Rust
+v0.160.0 (Apache-2.0, Copyright 2025 OpenAI) and cc-switch 3.20.1 (MIT,
+Copyright (c) 2025 Jason Young). The source repository preserves these
+historical licenses at `baseline/packages/coding-plans/licenses/codex-LICENSE`
+and `baseline/packages/coding-plans/licenses/cc-switch-LICENSE`. These two
+files are not part of the current installation package.
 
 The original `baseline/THIRD_PARTY_NOTICES` is preserved in
 `resources/app/licenses/legacy-THIRD_PARTY_NOTICES`. It also covers earlier

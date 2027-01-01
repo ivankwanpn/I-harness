@@ -1,6 +1,7 @@
 // Pure, deterministic model hints. No host I/O, approval or retries. Never echo
 // arguments or use free text from command output to choose an action.
 import { isDeepStrictEqual } from 'node:util'
+import { isUnconfirmedToolCode } from '@ih-neo/core'
 
 const advice = new Map([
   ['COMMAND_START_FAILED', ['diagnose', 'Check the launch code. The shell did not start; do not bypass policy.']],
@@ -18,15 +19,19 @@ const advice = new Map([
   ['TOOL_APPROVAL_DENIED', ['stop', 'Respect the denial. Do not try another route.']],
   ['FILE_ACCESS_DENIED', ['stop', 'Respect the access restriction.']],
   ['TOOL_APPROVAL_UNAVAILABLE', ['stop', 'Approval is unavailable. Do not retry automatically.']],
-  ['TOOL_EXECUTION_OUTCOME_UNKNOWN', ['verify_effect', 'Check the original result and current state before any further action.']],
 ])
+const verifyEffect = ['verify_effect', 'Check the original result and current state before any further action.']
 
 export function guidance(code, uncertain, repeated = false) {
-  const item = advice.get(uncertain ? 'TOOL_EXECUTION_OUTCOME_UNKNOWN' : code)
+  // Standard unconfirmed codes carry the uncertainty even without a separate journal flag.
+  const item = uncertain || isUnconfirmedToolCode(code) ? verifyEffect : advice.get(code)
   if (!item && !repeated) return
   const [nextAction, message] = item ?? ['diagnose', 'Review the last failure before changing the request.']
+  const reminder = item === verifyEffect
+    ? 'The outcome is still unknown. Check the original receipt and current state. Do not repeat the operation.'
+    : 'Same operation failed again. Stop repeating unchanged arguments.'
   return { nextAction, retrySameRequest: false, message,
-    ...(repeated && { repeatedFailure: true, reminder: 'Same operation failed again. Stop repeating unchanged arguments.' }) }
+    ...(repeated && { repeatedFailure: true, reminder }) }
 }
 
 // Compare only adjacent failures within a turn. The arguments never enter the hint.

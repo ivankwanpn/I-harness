@@ -48,7 +48,12 @@ const checks = [{ id: 'confined-fixture', title: 'Confined snapshot fixture', en
 const runtimeOptions = (fixture, overrides = {}) => ({
   workspace: fixture.workspaceDir,
   archiveDirectory: fixture.archiveDirectory,
-  runtime: { node: trustedNode ?? '/nonexistent/node', sha256: runtimeDigest, ...(distribution && { distribution }) },
+  // Only used with an injected runner. The real WSL check below requires operator settings.
+  runtime: {
+    node: '/nonexistent/node',
+    sha256: runtimeDigest,
+    ...(process.platform === 'win32' && { distribution: 'Ubuntu-Test' }),
+  },
   source: { kind: 'git-committed-revision', revision: fixture.revision },
   checks,
   ...overrides,
@@ -106,6 +111,7 @@ describe('confined snapshot check operator catalog and captured source', () => {
     expect(runtime.approvalRequestFor('other')).toBeNull()
     await runtime.run('confined-fixture')
     expect(plans).toHaveLength(1)
+    expect(plans[0].distribution).toBe(process.platform === 'win32' ? 'Ubuntu-Test' : undefined)
     expect(plans[0].source.revision).toBe(fixture.revision)
     expect([...plans[0].source.files]).toContain('checks/confined-fixture.mjs')
     expect([...plans[0].source.files]).toContain('fixture.txt')
@@ -118,6 +124,10 @@ describe('confined snapshot check operator catalog and captured source', () => {
   it('rejects model-controlled fields in operator entries and pins the runtime/source kinds', async () => {
     const fixture = await gitFixture()
     const base = runtimeOptions(fixture, { runSnapshotCheck: async () => ({ verdict: 'passed' }) })
+    if (process.platform === 'win32') {
+      const runtime = { node: base.runtime.node, sha256: runtimeDigest }
+      await expect(createConfinedSnapshotCheckRuntime({ ...base, runtime })).rejects.toThrow(/distribution is required/)
+    }
     for (const node of ['node', 'D:node', '../bin/node']) {
       await expect(createConfinedSnapshotCheckRuntime({ ...base, runtime: { ...base.runtime, node } }))
         .rejects.toThrow(/absolute path/)

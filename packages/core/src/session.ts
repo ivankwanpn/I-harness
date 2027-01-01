@@ -1291,7 +1291,7 @@ class Session implements TextSession {
       liveContext = JSON.stringify({ ...readToolContext(liveContext ?? fact.modelContext), recovery: notice })
     }
     if (liveContext) {
-      const message = this.history.projectToolResult(call, fact, liveContext)
+      const message = this.history.projectToolResult(call, fact, revision, liveContext)
       ;(flight.toolViews ??= new Map()).set(revision, message)
     }
     if (!inline && this.openToolResultPages) {

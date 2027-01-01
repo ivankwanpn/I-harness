@@ -13,8 +13,9 @@ it.skipIf(!runtime)(
       workspace = path.join(dir, 'work')
     await fs.mkdir(workspace)
     const filename = path.join(workspace, 'receipt.txt'),
-      mark = 'ORIGINAL-MIDDLE-MARK'
-    await fs.writeFile(filename, 'start\n' + 'x'.repeat(24400) + mark + 'y'.repeat(23000) + '\nend')
+      mark = 'ORIGINAL-MIDDLE-MARK',
+      captured = 'start\n' + 'x'.repeat(24400) + mark + 'y'.repeat(23000) + '\nend'
+    await fs.writeFile(filename, captured)
     await withResource(
       await localWorkspace(workspace, { runtime, home: path.join(dir, 'state') }),
       async (ws) => {
@@ -53,24 +54,37 @@ it.skipIf(!runtime)(
         expect(live.reader).toBe('read_tool_result')
         expect(live.outputRef).toMatch(/^ro1\.[\da-f]{64}$/)
         await fs.writeFile(filename, 'REPLACED-FILE')
-        const next = await ask('follow-up')
-        expect(next.historyWindow.outputReferencesOnly).toBe(true)
-        expect(next.historyWindow.outputExcerpts).toMatchObject({ count: 1, previousTurn: true })
-        expect(JSON.parse(text(next))).toMatchObject({
-          reader: 'read_saved_output',
-          outputRef: live.outputRef,
-        })
-        expect(text(next)).not.toContain(mark)
-        expect(next.tools.map((t) => t.name)).not.toContain('read_saved_output')
-        for (const [id, opts] of [
-          ['keep-full', { historyBytes: 1024 * 1024 }],
-          ['only-one-tool', { maxToolCalls: 1 }],
-        ]) {
-          const r = await ask(id, opts)
+        // Lead sessions keep file reads verbatim in the two most recent completed turns.
+        const recent = await ask('follow-up')
+        const { version } = JSON.parse(text(recent))
+        expect(version).toMatch(/^[\da-f]{64}$/)
+        const file = { path: 'receipt.txt', version, offset: 0, totalBytes: Buffer.byteLength(captured) }
+        function expectFull(r) {
+          expect(r.historyWindow?.outputReferencesOnly).toBeUndefined()
           expect(r.historyWindow?.outputExcerpts).toBeUndefined()
+          expect(JSON.parse(text(r))).toMatchObject({ ...file, content: captured })
           expect(text(r)).toContain(mark)
           expect(text(r)).not.toContain('REPLACED-FILE')
         }
+        expectFull(recent)
+        expectFull(await ask('second-follow-up'))
+        const next = await ask('older-read')
+        expect(next.historyWindow.outputReferencesOnly).toBe(true)
+        expect(next.historyWindow.outputExcerpts).toEqual({
+          count: 1, turns: 1, previousTurn: false,
+          savedBytes: Buffer.byteLength(JSON.stringify(text(recent))) - Buffer.byteLength(JSON.stringify(text(next))),
+        })
+        expect(JSON.parse(text(next))).toEqual({
+          projection: 'historical-file-read',
+          files: [{ ...file, bytesRead: file.totalBytes }],
+          reader: 'read_saved_output',
+          outputRef: live.outputRef,
+          note: 'Historical version only. Read again before editing.',
+        })
+        expect(text(next)).not.toContain(mark)
+        expect(next.tools.map((t) => t.name)).not.toContain('read_saved_output')
+        expectFull(await ask('keep-full', { historyBytes: 1024 * 1024 }))
+        expectFull(await ask('only-one-tool', { maxToolCalls: 1 }))
         const catalog = await ws.extensions.read()
         await ws.extensions.change({
           operationId: randomUUID(),
@@ -78,9 +92,7 @@ it.skipIf(!runtime)(
           bundleId: 'workspace-context',
           action: 'disable',
         })
-        const disabled = await ask('reader-disabled')
-        expect(disabled.historyWindow?.outputExcerpts).toBeUndefined()
-        expect(text(disabled)).toContain(mark)
+        expectFull(await ask('reader-disabled'))
         const snapshot = await ws.outputs.open('ledger')
         try {
           const originalPage = await snapshot.page({ kind: 'find', ref: live.outputRef, query: mark })

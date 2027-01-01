@@ -486,6 +486,105 @@ describe('changes to a live Goal', () => {
     expect((await f.store.state()).goal).toMatchObject({ status: 'active', roundsClosed: 1, usedTokens: 10 })
   })
 
+  it.each([2, 3, null])('settles the same missing receipt twice, respecting a cap of %s across restart', async maxGoalRounds => {
+    const f = await running(undefined, { maxGoalRounds })
+    const { coordinator, world, store } = f
+    const { ref } = (await store.state()).goal
+    const report = inputId => coordinator.missingEvidence(inputId, ref, 2, 'same-receipt')
+    expect(report(f.ticket.inputId)).toBe(false)
+    await f.finishGoalTurn(f.ticket.inputId)
+    const second = world.dispatches[1]
+    // On the final allowed round the host limit, not a soft park, will stop us.
+    expect(report(second.inputId)).toBe(maxGoalRounds !== 2)
+    expect((await store.state()).goal).toMatchObject({ status: 'active', ref, openRound: 2, roundsClosed: 1 })
+    expect(coordinator.activation()).toBe('armed')
+    await f.finishGoalTurn(second.inputId)
+    const settled = await store.state()
+    expect(settled.goal).toMatchObject({ maxGoalRounds, roundsStarted: 2, roundsClosed: 2, openRound: null, usedTokens: 20 })
+    const stalls = world.notices.filter(e => e.type === 'goal-v3/disarmed' && e.reason === 'verification-stalled')
+    if (maxGoalRounds === 2) {
+      expect(stalls).toEqual([])
+      expect(settled.goal).toMatchObject({ status: 'blocked', ref: { revision: 2 }, blockedReason: { code: 'round-limit' } })
+      expect(world.notices.filter(e => e.type === 'goal-v3/round-limit')).toHaveLength(1)
+    } else {
+      expect(stalls).toHaveLength(1)
+      expect(settled.goal).toMatchObject({ status: 'active', ref })
+      expect(settled.goal.blockedReason).toBeUndefined()
+      expect(world.notices.filter(e => e.type === 'goal-v3/round-limit')).toEqual([])
+    }
+    const expected = {
+      activation: 'disarmed', phase: null, state: maxGoalRounds === 2 ? 'blocked' : 'active-disarmed',
+      halted: maxGoalRounds === 2 ? { code: 'GOAL_ROUND_LIMIT' } : {
+        code: 'GOAL_VERIFICATION_STALLED', round: 2, reason: expect.stringContaining('same evidence'),
+      },
+    }
+    expect(await coordinator.inspect()).toMatchObject(expected)
+    const cold = await f.restart()
+    expect(await cold.inspect()).toMatchObject(expected)
+    await f.wake()
+    expect(await store.state()).toMatchObject({ goal: settled.goal, seq: settled.seq })
+    expect(world.dispatches.map(d => d.round)).toEqual([1, 2])
+    expect(world.cancels).toEqual([])
+  })
+
+  it('allows only a fresh human resume after a stall; the previous owner cannot settle the final ticket', async () => {
+    const f = await running(undefined, { maxGoalRounds: 3 })
+    const { coordinator: original, world, store } = f
+    const { ref } = (await store.state()).goal
+    expect(original.missingEvidence(f.ticket.inputId, ref, 1, 'a')).toBe(false)
+    await f.finishGoalTurn(f.ticket.inputId)
+    const second = world.dispatches[1]
+    expect(original.missingEvidence(second.inputId, ref, 2, 'a')).toBe(true)
+    await f.finishGoalTurn(second.inputId)
+    expect((await original.inspect()).state).toBe('active-disarmed')
+    const next = f.spawn()
+    await f.wake()
+    expect(world.dispatches).toHaveLength(2)
+    f.beginHuman('continue')
+    const resumed = await f.run('update_goal', { action: 'resume', goal_id: ref.id, revision: 1 }, 'continue')
+    expect(resumed.value).toMatchObject({ activation: 'armed', goal: { revision: 2 } })
+    f.finishHuman('continue')
+    await f.wake()
+    const third = world.dispatches[2]
+    expect(await next.inspect()).toMatchObject({ state: 'armed', halted: null, openRound: 3 })
+    world.turns.set(third.inputId, { status: 'completed', usage: { knownTokens: 4 } })
+    expect(await original.stop(second.inputId)).toBe(false)
+    await original.wake()
+    expect((await store.state()).goal).toMatchObject({ status: 'active', openRound: 3, roundsClosed: 2 })
+    await f.wake()
+    expect((await store.state()).goal).toMatchObject({ status: 'blocked', ref: { revision: 3 },
+      blockedReason: { code: 'round-limit' }, openRound: null, roundsClosed: 3, usedTokens: 24 })
+    expect(world.dispatches.map(d => d.round)).toEqual([1, 2, 3])
+  })
+
+  it.each(['stop', 'complete', 'blocked'])('does not replace an explicit %s at the round limit', async action => {
+    const f = await running(undefined, { maxGoalRounds: 1 })
+    const { ref } = (await f.store.state()).goal
+    const reason = { code: 'user-reported', message: 'Waiting for clarification.' }
+    if (action === 'stop') expect(await f.coordinator.stop(f.ticket.inputId)).toBe(true)
+    else if (action === 'complete') expect((await automaticUpdates(f)('complete')).errorCode).toBeUndefined()
+    else await f.store.apply({ type: 'blocked', commandId: 'manual-block', actor: 'user', expected: ref, reason })
+    await f.finishGoalTurn(f.ticket.inputId, { status: action === 'stop' ? 'stopped' : 'completed' })
+    const { goal } = await f.store.state()
+    expect(goal).toMatchObject({ status: action === 'stop' ? 'paused' : action, ref: { revision: 2 },
+      openRound: null, roundsStarted: 1, roundsClosed: 1, usedTokens: 10 })
+    if (action === 'blocked') expect(goal.blockedReason).toEqual(reason)
+    expect(f.world.notices.filter(e => e.type === 'goal-v3/round-limit')).toEqual([])
+    expect(f.world.dispatches).toHaveLength(1)
+  })
+
+  it('settles the last receipt on a cold wake without arming or waiting for a missing meter', async () => {
+    const f = await running(undefined, { maxGoalRounds: 1, budgetTokens: 100 })
+    f.world.turns.set(f.ticket.inputId, { status: 'completed', usage: null })
+    const cold = await f.restart()
+    expect(await cold.inspect()).toMatchObject({ state: 'active-disarmed', openRound: 1, roundsClosed: 0 })
+    await f.wake()
+    expect(await f.store.state()).toMatchObject({ usagePending: true, goal: { status: 'blocked',
+      blockedReason: { code: 'round-limit' }, openRound: null, roundsClosed: 1, ref: { revision: 2 } } })
+    expect(await cold.inspect()).toMatchObject({ activation: 'disarmed', halted: { code: 'GOAL_ROUND_LIMIT' } })
+    expect(f.world.dispatches).toHaveLength(1)
+  })
+
   it('finishes a revised goal on the original ticket without authorizing further tools', async () => {
     const f = await running()
     const { ticket } = f
