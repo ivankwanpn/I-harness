@@ -9,14 +9,54 @@ const status = {
   completed: '已完成', failed: '失敗', 'timed-out': '等待逾時',
 }
 const label = job => uiText(Object.hasOwn(status, job.status) ? status[job.status] : '結果未知')
-// Strip repetitive PowerShell wrapper prologues for scannable rows while keeping
-// the complete raw command in the button tooltip.
-const wrapperPrefix = /^(?:\s*(?:\$(?:ErrorActionPreference|ProgressPreference|InformationPreference|PSNativeCommandUseErrorActionPreference)|\$env:[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'[^']*'|"[^"]*"|\$[A-Za-z]+|\d+)\s*;\s*)+/i
+// Strip repetitive PowerShell setup prologues (preference flags, env vars, and
+// leading Set-Location) only when a real follow-up command remains, keeping
+// the complete raw command untouched in the button tooltip.
+const psPrefStmt =
+  /^(?:\$(?:ErrorActionPreference|ProgressPreference|InformationPreference|PSNativeCommandUseErrorActionPreference|OutputEncoding)|\[(?:System\.)?Console\]::OutputEncoding)\s*=\s*(?:'[^']*'|"[^"]*"|\$[A-Za-z]+|\[[^\]]+\]::[A-Za-z0-9_.()]+|\d+)$/i
+const psEnvStmt = /^\$env:[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:'[^']*'|"[^"]*"|[^;\r\n]+)$/i
+const psLocationStmt =
+  /^(?:Set-Location|Push-Location|cd)\s+(?:-(?:LiteralPath|Path)\s+)?(?:'[^']*'|"[^"]*"|[^\s;\r\n]+)$/i
+
+function splitTopLevelStatements(text) {
+  const parts = []
+  let start = 0
+  let quote = null
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quote) {
+      if (ch === quote && text[i - 1] !== '`') quote = null
+    } else if (ch === "'" || ch === '"') {
+      quote = ch
+    } else if (ch === ';' || ch === '\n') {
+      parts.push({ text: text.slice(start, i), end: i + 1 })
+      start = i + 1
+    }
+  }
+  return { parts, restOffset: start }
+}
+
+const isSetupStmt = (stmt) =>
+  !stmt || psPrefStmt.test(stmt) || psEnvStmt.test(stmt) || psLocationStmt.test(stmt)
+
 export function displayCommand(command) {
   if (typeof command !== 'string') return ''
   const trimmed = command.trim()
-  const cleaned = trimmed.replace(wrapperPrefix, '').trim()
-  return cleaned || trimmed
+  if (!trimmed) return ''
+  const { parts } = splitTopLevelStatements(trimmed)
+  if (!parts.length) return trimmed
+  let cut = 0
+  for (const part of parts) {
+    if (isSetupStmt(part.text.trim())) {
+      cut = part.end
+    } else {
+      break
+    }
+  }
+  const remainder = trimmed.slice(cut).trim()
+  return remainder.length >= 2 && !isSetupStmt(remainder) && !/^[|>&})]/.test(remainder)
+    ? remainder
+    : trimmed
 }
 function Elapsed({ job }) {
   const [now, setNow] = useState(Date.now)

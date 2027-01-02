@@ -277,7 +277,7 @@ function createWindow() {
     minWidth: 660,
     minHeight: 470,
     frame: false,
-    backgroundColor: '#131210',
+    backgroundColor: '#100f0e',
     show: false,
     webPreferences: {
       sandbox: true,
