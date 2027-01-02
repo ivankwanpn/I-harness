@@ -129,6 +129,7 @@ import './turn-changes.css'
 import './sidebar-navigation.css'
 import './composer-references.css'
 import './browser-controls.css'
+import './warm-glass-theme.css'
 
 const imageActivityKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
 // Which owner this renderer has active. A page reload starts with null and may

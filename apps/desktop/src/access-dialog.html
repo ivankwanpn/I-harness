@@ -13,27 +13,41 @@
       }
       :root {
         color-scheme: dark;
-        --panel: #2b2a2b;
-        --text: #f7f7f7;
-        --muted: #bbbabd;
-        --surface: #363536;
-        --line: rgb(255 255 255 / 8%);
-        --blue: #71b4ff;
-        --warn: #ff796c;
-        --danger: rgb(230 76 56 / 16%);
-        --dim: rgb(0 0 0 / 32%);
+        --panel: rgb(35 32 28 / 92%);
+        --text: #f3efe7;
+        --muted: #b5aea2;
+        --surface: rgb(48 44 39 / 76%);
+        --line: rgb(255 245 230 / 12%);
+        --spec: inset 0 1px 0 rgb(255 248 235 / 16%);
+        --blue: #de7e5d;
+        --warn: #f0b96a;
+        --danger: rgb(241 153 145 / 15%);
+        --danger-ink: #f19991;
+        --dim: rgb(14 12 10 / 56%);
       }
       :root[data-theme='light'] {
         color-scheme: light;
-        --panel: #fff;
-        --text: #202022;
-        --muted: #5d6066;
-        --surface: #f4f4f5;
-        --line: rgb(0 0 0 / 8%);
-        --blue: #0069bf;
-        --warn: #b42218;
-        --danger: #fee9e6;
-        --dim: rgb(0 0 0 / 28%);
+        --panel: rgb(255 253 249 / 95%);
+        --text: #221f1b;
+        --muted: #645d53;
+        --surface: rgb(244 239 230 / 88%);
+        --line: rgb(42 34 24 / 11%);
+        --spec: inset 0 1px 0 rgb(255 255 255 / 92%);
+        --blue: #c96442;
+        --warn: #ad640e;
+        --danger: rgb(197 66 66 / 12%);
+        --danger-ink: #c54242;
+        --dim: rgb(35 28 20 / 34%);
+      }
+      @keyframes dialog-enter {
+        from {
+          opacity: 0;
+          transform: translateY(8px) scale(0.975);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
       }
       body {
         margin: 0;
@@ -42,22 +56,30 @@
         place-items: center;
         background: var(--dim);
         font:
-          14px/1.5 'Segoe UI',
+          14px/1.55 'Segoe UI',
           'Microsoft JhengHei UI',
           system-ui,
           sans-serif;
         color: var(--text);
       }
       section {
-        width: min(500px, calc(100% - 32px));
-        padding: 20px;
+        width: min(508px, calc(100% - 32px));
+        padding: 22px;
         border: 1px solid var(--line);
-        border-radius: 18px;
+        border-radius: 20px;
         background: var(--panel);
+        backdrop-filter: blur(24px) saturate(1.3);
+        -webkit-backdrop-filter: blur(24px) saturate(1.3);
         max-height: calc(100vh - 32px);
-        box-shadow: 0 12px 50px rgb(0 0 0 / 24%);
+        box-shadow: 0 24px 60px rgb(0 0 0 / 38%), var(--spec);
         display: flex;
         flex-direction: column;
+        animation: dialog-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        section {
+          animation: none;
+        }
       }
       h1 {
         display: flex;
@@ -159,24 +181,33 @@
         padding-top: 14px;
       }
       footer button {
-        border-radius: 10px;
+        border-radius: 11px;
         padding: 8px 16px;
         font-weight: 550;
         font-size: 13.5px;
         background: var(--surface);
+        border: 1px solid var(--line);
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
       }
       footer button:hover {
         background: color-mix(in srgb, var(--surface), var(--text) 9%);
       }
+      footer button:active {
+        transform: scale(0.97);
+      }
       #confirm {
-        color: var(--warn);
+        color: var(--danger-ink);
         background: var(--danger);
+        border-color: color-mix(in srgb, var(--danger-ink) 32%, transparent);
       }
       #confirm:hover {
-        background: color-mix(in srgb, var(--danger), var(--warn) 12%);
+        background: color-mix(in srgb, var(--danger), var(--danger-ink) 14%);
       }
       #confirm svg {
         width: 15px;

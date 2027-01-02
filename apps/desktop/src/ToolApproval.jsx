@@ -212,6 +212,7 @@ export function ApprovalSelect({
         type="button"
         className="composer-approval-trigger"
         data-full-access={checked === 'full-access' || undefined}
+        data-full-access-pending={restorePending || undefined}
         title={accessibleLabel}
         aria-label={accessibleLabel}
         aria-haspopup="menu"

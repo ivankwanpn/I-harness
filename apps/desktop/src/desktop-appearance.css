@@ -1,46 +1,96 @@
-/* Shared desktop surfaces. Popovers use the same variables inside document.body portals. */
+/* Shared desktop surfaces — Warm Humanist × Translucent Glass tokens.
+   Popovers use the same variables inside document.body portals. */
 :root, :root[data-theme='dark'] {
   color-scheme: dark;
-  --neo-rail: #111214;
-  --ih-sidebar: #18191b;
-  --ih-bg: #1d1e20;
-  --ih-panel: #242527;
-  --ih-field: #27292c;
-  --ih-raised: #303236;
-  --ih-selected: #303236;
-  --ih-text: #ededef;
-  --ih-muted: #b9bbc0;
-  --ih-subtle: #9ca0a8;
-  --ih-divider: #35373b;
-  --ih-accent: #a0c1fa;
-  --ih-success: #7ad5b0;
-  --ih-danger: #f0a89c;
-  --ih-warning: #e9b86d;
-  --neo-tint: #29374c;
-  --neo-shadow: 0 1px 3px rgb(0 0 0 / 16%);
-  --ih-radius-control: 8px;
-  --ih-radius-panel: 12px;
-  --ih-radius-overlay: 14px;
+  --neo-rail: #12110f;
+  --ih-sidebar: #171613;
+  --ih-bg: #1c1a17;
+  --ih-panel: #24211d;
+  --ih-field: #27241f;
+  --ih-raised: #322e28;
+  --ih-selected: #332f29;
+  --ih-text: #f3efe7;
+  --ih-muted: #b5aea2;
+  --ih-subtle: #888176;
+  --ih-divider: rgb(255 245 230 / 9%);
+  --ih-divider-strong: rgb(255 245 230 / 16%);
+  --ih-hover: rgb(255 246 232 / 6.5%);
+  --ih-pressed: rgb(255 246 232 / 11%);
+  --ih-selected-border: rgb(222 126 93 / 42%);
+  --ih-accent: #de7e5d;
+  --ih-primary: #de7e5d;
+  --ih-primary-ink: #ffffff;
+  --ih-success: #74cfa6;
+  --ih-danger: #f19991;
+  --ih-warning: #f0b96a;
+  --neo-tint: rgb(222 126 93 / 16%);
+  --ih-message-bg: rgb(222 126 93 / 15%);
+  --ih-glass-rail: rgb(18 17 15 / 74%);
+  --ih-glass-sidebar: rgb(24 22 19 / 72%);
+  --ih-glass-canvas: rgb(29 27 24 / 78%);
+  --ih-glass-panel: rgb(37 34 30 / 84%);
+  --ih-glass-overlay: rgb(35 32 28 / 90%);
+  --ih-glass-blur: 22px;
+  --ih-specular: inset 0 1px 0 rgb(255 248 235 / 11%);
+  --ih-specular-strong: inset 0 1px 0 rgb(255 248 235 / 17%), inset 0 -1px 0 rgb(0 0 0 / 24%);
+  --neo-shadow: 0 10px 30px rgb(0 0 0 / 34%), 0 2px 6px rgb(0 0 0 / 18%);
+  --ih-overlay-shadow: 0 22px 56px rgb(0 0 0 / 54%), 0 4px 12px rgb(0 0 0 / 26%);
+  --ih-backdrop: rgb(12 10 8 / 54%);
+  --ih-amb-1: rgb(222 126 93 / 18%);
+  --ih-amb-2: rgb(186 146 102 / 12%);
+  --ih-amb-3: rgb(114 134 168 / 11%);
+  --ih-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ih-dur-micro: 150ms;
+  --ih-dur-panel: 230ms;
+  --ih-radius-control: 9px;
+  --ih-radius-panel: 14px;
+  --ih-radius-overlay: 16px;
 }
 :root[data-theme='light'] {
   color-scheme: light;
-  --neo-rail: #eeeff1;
-  --ih-sidebar: #f6f7f8;
-  --ih-bg: #fff;
-  --ih-panel: #fff;
-  --ih-field: #f4f5f7;
-  --ih-raised: #e8ebef;
-  --ih-selected: #e8ebef;
-  --ih-text: #222529;
-  --ih-muted: #545960;
-  --ih-subtle: #6b707a;
-  --ih-divider: #dfe2e6;
-  --ih-accent: #3166ba;
-  --ih-success: #13765a;
-  --ih-danger: #ac443e;
-  --ih-warning: #92580f;
-  --neo-tint: #e2ecfc;
-  --neo-shadow: 0 1px 3px rgb(30 45 75 / 8%);
+  --neo-rail: #ebe6dc;
+  --ih-sidebar: #f2eee6;
+  --ih-bg: #faf8f3;
+  --ih-panel: #ffffff;
+  --ih-field: #f6f3ec;
+  --ih-raised: #ebe6dc;
+  --ih-selected: #ece6dc;
+  --ih-text: #221f1b;
+  --ih-muted: #645d53;
+  --ih-subtle: #8c8478;
+  --ih-divider: rgb(42 34 24 / 9%);
+  --ih-divider-strong: rgb(42 34 24 / 16%);
+  --ih-hover: rgb(45 36 26 / 5.5%);
+  --ih-pressed: rgb(45 36 26 / 9.5%);
+  --ih-selected-border: rgb(201 100 66 / 38%);
+  --ih-accent: #c96442;
+  --ih-primary: #c96442;
+  --ih-primary-ink: #ffffff;
+  --ih-success: #167f5c;
+  --ih-danger: #c54242;
+  --ih-warning: #ad640e;
+  --neo-tint: rgb(201 100 66 / 12%);
+  --ih-message-bg: rgb(201 100 66 / 11%);
+  --ih-glass-rail: rgb(235 230 220 / 74%);
+  --ih-glass-sidebar: rgb(244 240 232 / 74%);
+  --ih-glass-canvas: rgb(253 251 247 / 84%);
+  --ih-glass-panel: rgb(255 254 250 / 88%);
+  --ih-glass-overlay: rgb(255 253 249 / 94%);
+  --ih-glass-blur: 22px;
+  --ih-specular: inset 0 1px 0 rgb(255 255 255 / 88%);
+  --ih-specular-strong: inset 0 1px 0 rgb(255 255 255 / 95%), inset 0 -1px 0 rgb(45 36 26 / 6%);
+  --neo-shadow: 0 10px 28px rgb(48 38 24 / 9%), 0 1px 3px rgb(48 38 24 / 5%);
+  --ih-overlay-shadow: 0 22px 52px rgb(48 38 24 / 16%), 0 4px 12px rgb(48 38 24 / 7%);
+  --ih-backdrop: rgb(35 28 20 / 34%);
+  --ih-amb-1: rgb(224 134 96 / 20%);
+  --ih-amb-2: rgb(214 179 128 / 20%);
+  --ih-amb-3: rgb(138 168 206 / 14%);
+  --ih-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ih-dur-micro: 150ms;
+  --ih-dur-panel: 230ms;
+  --ih-radius-control: 9px;
+  --ih-radius-panel: 14px;
+  --ih-radius-overlay: 16px;
 }
 .neo-workbench svg.lucide {stroke-width:1.65}
 .neo-workbench .desktop-header-actions {color:var(--ih-muted)}
@@ -48,25 +98,32 @@
 .neo-workbench .neo-tools-trigger {gap:7px;}
 .neo-workbench .neo-tool-sidebar, .neo-workbench .neo-navigation-page {border-color:var(--ih-divider);}
 .neo-workbench .neo-tool-sidebar {font-family:inherit;}
-.neo-workbench .neo-sidebar .zc-search-input {border-radius:9px;}
+.neo-workbench .neo-sidebar .zc-search-input {border-radius:10px;}
 .neo-workbench .neo-nav-sessions button {font-size:13px;min-height:32px;gap:8px;color:var(--ih-muted);}
 .neo-workbench .neo-nav-sessions button[aria-current] {color:var(--ih-text);}
 .neo-workbench .neo-nav-sessions button:hover {color:var(--ih-text);}
 .neo-workbench .neo-nav-target {min-height:32px;}
-.neo-conversation .timeline-reasoning {margin-block:2px 6px;}
-.neo-conversation .timeline-reasoning-trigger {gap:7px;color:var(--ih-muted);border-radius:var(--ih-radius-control);padding:7px 5px;}
+.neo-conversation .timeline-reasoning {margin-block:3px 7px;}
+.neo-conversation .timeline-reasoning-trigger {gap:7px;color:var(--ih-muted);border-radius:var(--ih-radius-control);padding:7px 8px;}
 .neo-conversation .timeline-reasoning-trigger:hover {background:var(--ih-hover);}
 .neo-conversation .timeline-reasoning-label {font-size:13px;}
-.neo-conversation .timeline-reasoning-body {margin:4px 0 5px 12px;padding-inline-start:16px;border-inline-start:2px solid var(--ih-divider);color:var(--ih-muted);line-height:1.75;}
-.neo-conversation .timeline-reasoning-body p {margin-block:.25em .6em;}
+.neo-conversation .timeline-reasoning-body {margin:5px 0 6px 12px;padding-inline-start:16px;border-inline-start:2px solid var(--ih-divider-strong);color:var(--ih-muted);line-height:1.78;}
+.neo-conversation .timeline-reasoning-body p {margin-block:.28em .65em;}
 .neo-conversation .timeline-reasoning-preview {font-size:12px;color:var(--ih-subtle);}
-.neo-conversation .work-stage-heading {font-size:12px;color:var(--ih-muted);border-radius:8px;}
+.neo-conversation .work-stage-heading {font-size:12px;color:var(--ih-muted);border-radius:9px;}
 .neo-conversation .work-stage-heading:hover {background:var(--ih-hover);}
-.neo-workbench .neo-round.send:not(:disabled):hover {background:var(--ih-accent);color:var(--ih-bg);}
-/* Do not fade text across a theme change while panel backgrounds switch
-   immediately. Keep the small hover transition local to the active control. */
-.neo-workbench button:hover {transition:background-color 100ms ease;}
-@media (prefers-reduced-motion: reduce) { .neo-workbench button {transition:none} }
+.neo-workbench .neo-round.send:not(:disabled):hover {background:var(--ih-accent);color:var(--ih-primary-ink);}
+/* Keep transitions on base interactive states so hover-out eases cleanly too. */
+.neo-workbench button {
+  transition: background-color var(--ih-dur-micro) ease,
+              border-color var(--ih-dur-micro) ease,
+              transform var(--ih-dur-micro) var(--ih-ease),
+              opacity var(--ih-dur-micro) ease;
+}
+.neo-workbench button:active:not(:disabled) { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) {
+  .neo-workbench button { transition: none; transform: none; }
+}
 @media (max-width:700px) {
   .neo-workbench .desktop-titlebar {gap:2px;padding-inline:0;}
   .neo-workbench .desktop-header-actions,.neo-workbench .zc-window-controls {gap:0;}

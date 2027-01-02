@@ -9,6 +9,15 @@ const status = {
   completed: '已完成', failed: '失敗', 'timed-out': '等待逾時',
 }
 const label = job => uiText(Object.hasOwn(status, job.status) ? status[job.status] : '結果未知')
+// Strip repetitive PowerShell wrapper prologues for scannable rows while keeping
+// the complete raw command in the button tooltip.
+const wrapperPrefix = /^(?:\s*(?:\$(?:ErrorActionPreference|ProgressPreference|InformationPreference|PSNativeCommandUseErrorActionPreference)|\$env:[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'[^']*'|"[^"]*"|\$[A-Za-z]+|\d+)\s*;\s*)+/i
+export function displayCommand(command) {
+  if (typeof command !== 'string') return ''
+  const trimmed = command.trim()
+  const cleaned = trimmed.replace(wrapperPrefix, '').trim()
+  return cleaned || trimmed
+}
 function Elapsed({ job }) {
   const [now, setNow] = useState(Date.now)
   const live = runningCommand(job)
@@ -96,7 +105,7 @@ export function LocalCommandRows({ commands, birth, show, bridge, view, visible 
       <button key={job.id} type="button" disabled={!key} onClick={() => show(key)}
         title={[job.command, label(job), job.id.slice(-6)].filter(Boolean).join(' · ')}>
         <SquareTerminal size={14} aria-hidden="true" />
-        <span dir="auto">{job.command || uiText('本機命令') + ' · ' + job.id.slice(-6)}</span>
+        <span dir="auto">{displayCommand(job.command) || uiText('本機命令') + ' · ' + job.id.slice(-6)}</span>
         <small data-state={job.status}>
           {label(job)}{job.status === 'failed' && job.exitCode != null && ' · ' + job.exitCode}
           <Elapsed job={job} />

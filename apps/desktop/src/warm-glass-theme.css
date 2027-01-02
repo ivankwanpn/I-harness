@@ -1,0 +1,851 @@
+/* ==========================================================================
+   I-Harness Warm Humanist × Translucent Glass Design System & Motion Layer
+   Loaded after all component stylesheets so tokens, surface elevation,
+   frosted overlays, and 60fps micro-interactions apply uniformly across
+   every desktop workbench screen without mutating baseline/ or breaking
+   existing layout contracts.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Keyframes (GPU-composited transform/opacity/background-position only)
+   -------------------------------------------------------------------------- */
+@keyframes ih-float-in {
+  from {
+    opacity: 0;
+    transform: translateY(-7px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ih-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ih-card-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ih-reveal-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ih-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ih-drawer-left {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ih-alive-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  75% {
+    transform: scale(2.5);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.5);
+    opacity: 0;
+  }
+}
+
+@keyframes ih-text-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   2. Atmospheric Backdrop & Floating Frosted Workbench Shell
+   -------------------------------------------------------------------------- */
+body {
+  background-color: var(--neo-rail);
+  color: var(--ih-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.neo-workbench {
+  background-color: var(--neo-rail);
+  background-image:
+    radial-gradient(ellipse 52% 48% at 10% 10%, var(--ih-amb-1), transparent 68%),
+    radial-gradient(ellipse 48% 46% at 88% 16%, var(--ih-amb-3), transparent 70%),
+    radial-gradient(ellipse 58% 48% at 54% 96%, var(--ih-amb-2), transparent 68%);
+  background-attachment: fixed;
+}
+
+.neo-workbench > .navigation-rail {
+  background: var(--ih-glass-rail);
+  backdrop-filter: blur(var(--ih-glass-blur)) saturate(1.25);
+  -webkit-backdrop-filter: blur(var(--ih-glass-blur)) saturate(1.25);
+  border-inline-end-color: var(--ih-divider);
+}
+
+.neo-app-symbol {
+  background: linear-gradient(145deg, var(--ih-accent), color-mix(in srgb, var(--ih-accent) 72%, var(--ih-text)));
+  color: var(--ih-primary-ink);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--ih-accent) 32%, transparent), var(--ih-specular);
+}
+
+.neo-workbench .navigation-rail > .navigation-button {
+  position: relative;
+}
+
+.neo-workbench .navigation-rail > .navigation-button[aria-current='page'] {
+  background: var(--neo-tint);
+  color: var(--ih-accent);
+  box-shadow: var(--ih-specular);
+}
+
+.neo-nav-surface .neo-sidebar {
+  background: transparent;
+}
+
+.neo-nav-surface.neo-nav-overlay {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(26px) saturate(1.32);
+  -webkit-backdrop-filter: blur(26px) saturate(1.32);
+  border-color: var(--ih-divider-strong);
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular-strong);
+  animation: ih-drawer-left var(--ih-dur-panel) var(--ih-ease) both;
+}
+
+.neo-nav-backdrop {
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+/* Main Floating Glass Islands: Conversation, Tool Sidebar & Navigation Pages */
+.neo-conversation,
+.neo-tool-sidebar,
+.neo-navigation-page {
+  background: var(--ih-glass-canvas);
+  backdrop-filter: blur(var(--ih-glass-blur)) saturate(1.22);
+  -webkit-backdrop-filter: blur(var(--ih-glass-blur)) saturate(1.22);
+  border-color: var(--ih-divider);
+  box-shadow: var(--neo-shadow), var(--ih-specular);
+}
+
+.neo-navigation-page {
+  animation: ih-reveal-down 190ms var(--ih-ease) both;
+}
+
+/* Sidebar Search & Session Cards */
+.neo-sidebar .zc-search-input {
+  background: var(--ih-glass-panel);
+  border-color: var(--ih-divider);
+  box-shadow: var(--ih-specular);
+  transition: border-color var(--ih-dur-micro) ease, box-shadow var(--ih-dur-micro) ease, background-color var(--ih-dur-micro) ease;
+}
+
+.neo-sidebar .zc-search-input:focus {
+  border-color: var(--ih-selected-border);
+  box-shadow: 0 0 0 3px var(--neo-tint);
+}
+
+.neo-sidebar nav button {
+  position: relative;
+  border-radius: 10px;
+}
+
+.neo-sidebar nav button[aria-current] {
+  background: var(--ih-glass-panel);
+  border-color: var(--ih-divider-strong);
+  box-shadow: var(--ih-specular);
+}
+
+.neo-sidebar nav button[aria-current]::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 99px;
+  background: var(--ih-accent);
+}
+
+.neo-sidebar .neo-nav-more {
+  transition: opacity var(--ih-dur-micro) ease, background-color var(--ih-dur-micro) ease;
+}
+
+/* Header Bar & Breadcrumb */
+.neo-thread-heading {
+  border-bottom: 1px solid var(--ih-divider);
+  padding-block: 8px 7px;
+}
+
+.neo-thread-heading .neo-progress-toggle,
+.neo-thread-heading .neo-team-toggle {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  min-height: 28px;
+}
+
+.neo-thread-heading .neo-progress-toggle[data-active='true'],
+.neo-thread-heading .neo-progress-toggle[aria-expanded='true'],
+.neo-thread-heading .neo-team-toggle[aria-expanded='true'] {
+  background: var(--neo-tint);
+  border-color: var(--ih-selected-border);
+  color: var(--ih-accent);
+}
+
+/* --------------------------------------------------------------------------
+   3. Chat Timeline — Reasoning, Streaming Typography & Tool Calls
+   -------------------------------------------------------------------------- */
+.neo-conversation .timeline-user,
+.neo-conversation .timeline-message.user {
+  --ih-user-bubble: var(--ih-glass-panel);
+  border: 1px solid var(--ih-divider-strong);
+  border-radius: 18px;
+  box-shadow: var(--ih-specular);
+}
+
+.neo-conversation .timeline-assistant {
+  line-height: 1.76;
+}
+
+.neo-conversation .timeline-assistant :not(pre) > code {
+  background: var(--ih-glass-panel);
+  border: 1px solid var(--ih-divider);
+  border-radius: 6px;
+  padding: 1px 5px;
+}
+
+.neo-conversation .timeline-assistant .output-block-content {
+  background: color-mix(in srgb, var(--neo-rail) 86%, var(--ih-bg));
+  border-color: var(--ih-divider);
+  border-radius: 12px;
+  box-shadow: var(--ih-specular);
+}
+
+.neo-conversation .message-actions > button {
+  transition: opacity var(--ih-dur-micro) ease, transform var(--ih-dur-micro) var(--ih-ease), background-color var(--ih-dur-micro) ease;
+}
+
+/* Scroll-to-latest Floating Pill */
+.neo-conversation .timeline-controls .timeline-latest {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(20px) saturate(1.3);
+  -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  border: 1px solid var(--ih-divider-strong);
+  border-radius: 999px;
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular-strong);
+  animation: ih-card-rise 180ms var(--ih-ease) both;
+}
+
+/* Reasoning / Thinking Block (Live Streaming Shimmer + Smooth Disclosure) */
+.neo-conversation .timeline-reasoning-trigger {
+  border: 1px solid transparent;
+  border-radius: 11px;
+  transition: background-color var(--ih-dur-micro) ease, border-color var(--ih-dur-micro) ease, color var(--ih-dur-micro) ease;
+}
+
+.neo-conversation .timeline-reasoning-trigger:hover {
+  background: var(--ih-hover);
+  border-color: var(--ih-divider);
+}
+
+.neo-conversation .timeline-reasoning-chevron {
+  transition: transform var(--ih-dur-panel) var(--ih-ease);
+}
+
+.neo-conversation .timeline-reasoning[data-streaming] .timeline-reasoning-trigger {
+  background: color-mix(in srgb, var(--ih-accent) 7%, transparent);
+  border-color: color-mix(in srgb, var(--ih-accent) 22%, transparent);
+}
+
+.neo-conversation .timeline-reasoning[data-streaming] .timeline-reasoning-label {
+  background: linear-gradient(90deg, var(--ih-muted) 18%, var(--ih-accent) 50%, var(--ih-text) 64%, var(--ih-muted) 84%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ih-text-shimmer 2.2s linear infinite;
+}
+
+.neo-conversation .timeline-reasoning-body {
+  border-inline-start-color: color-mix(in srgb, var(--ih-accent) 36%, var(--ih-divider-strong));
+  animation: ih-reveal-down 200ms var(--ih-ease) both;
+}
+
+/* Tool Activity Rows & Expandable Details */
+.neo-recorded-summary {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color var(--ih-dur-micro) ease, border-color var(--ih-dur-micro) ease, color var(--ih-dur-micro) ease;
+}
+
+.neo-recorded-summary:hover {
+  border-color: var(--ih-divider);
+}
+
+.neo-recorded-arrow {
+  transition: transform 200ms var(--ih-ease);
+}
+
+.neo-recorded-tool[data-tool-state='failed'] .neo-recorded-summary {
+  background: color-mix(in srgb, var(--ih-danger) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ih-danger) 24%, transparent);
+}
+
+.neo-recorded-tool:is([data-tool-state='running'], [data-tool-state='pending']) .neo-recorded-summary {
+  background: color-mix(in srgb, var(--ih-accent) 7%, transparent);
+  border-color: color-mix(in srgb, var(--ih-accent) 24%, transparent);
+}
+
+.neo-recorded-tool:is([data-tool-state='unknown'], [data-tool-state='timed-out']) .neo-recorded-summary {
+  background: color-mix(in srgb, var(--ih-warning) 7%, transparent);
+  border-color: color-mix(in srgb, var(--ih-warning) 24%, transparent);
+}
+
+.neo-recorded-details {
+  background: var(--ih-glass-panel);
+  border-color: var(--ih-divider-strong);
+  border-radius: 13px;
+  box-shadow: var(--ih-specular);
+  animation: ih-reveal-down 200ms var(--ih-ease) both;
+}
+
+.neo-recorded-diff,
+.neo-recorded-shell {
+  border-radius: 12px;
+  border-color: var(--ih-divider-strong);
+  background: color-mix(in srgb, var(--neo-rail) 82%, var(--ih-bg));
+  box-shadow: var(--ih-specular);
+}
+
+.neo-recorded-diffhead,
+.neo-recorded-shell > header {
+  background: var(--ih-glass-panel);
+}
+
+/* --------------------------------------------------------------------------
+   4. True Floating Frosted Glass Overlays (Progress & Team)
+      Preserves position:absolute, overflow:auto, and % max-height!
+   -------------------------------------------------------------------------- */
+.neo-progress-stack,
+.neo-team-float {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(26px) saturate(1.35);
+  -webkit-backdrop-filter: blur(26px) saturate(1.35);
+  border-color: var(--ih-divider-strong);
+  border-radius: var(--ih-radius-overlay);
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular-strong);
+}
+
+.neo-progress-stack:not([hidden]),
+.neo-team-float {
+  animation: ih-float-in 210ms var(--ih-ease) both;
+}
+
+.neo-progress-stack .neo-todo-progress header,
+.neo-team-float > header {
+  background: color-mix(in srgb, var(--ih-panel) 84%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.neo-todo-progress header button svg:last-child,
+.neo-progress-stack details > summary svg:last-child {
+  transition: transform 200ms var(--ih-ease);
+}
+
+.neo-todo-progress progress::-webkit-progress-value {
+  background: linear-gradient(90deg, var(--ih-accent), var(--ih-success));
+  transition: width 280ms var(--ih-ease);
+}
+
+.neo-progress-stack section > button {
+  border-radius: 9px;
+}
+
+.neo-job-rows button small[data-state='failed'] {
+  color: var(--ih-danger);
+  background: color-mix(in srgb, var(--ih-danger) 14%, transparent);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+.neo-job-rows button small[data-state='running'],
+.neo-job-rows button small[data-state='stopping'] {
+  color: var(--ih-accent);
+  background: var(--neo-tint);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+.neo-job-rows button small[data-state='completed'] {
+  color: var(--ih-success);
+}
+
+.neo-activity-empty,
+.neo-team-board-empty {
+  padding: 2px 6px 3px;
+  font-size: 11.5px;
+  color: var(--ih-subtle);
+}
+
+/* --------------------------------------------------------------------------
+   5. Bottom Dock: Independent Goal Strip, Alive Status, TurnChanges,
+      Elevated Glass Composer & Decision Cards
+   -------------------------------------------------------------------------- */
+
+/* Streamlined TurnChanges & Live Edit Pill */
+.neo-live-changes {
+  background: var(--ih-glass-panel);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-color: var(--ih-divider-strong);
+  box-shadow: var(--ih-specular);
+  animation: ih-card-rise 200ms var(--ih-ease) both;
+}
+
+.neo-turn-changes {
+  border-radius: 15px;
+  border-color: var(--ih-divider-strong);
+  background: var(--ih-glass-panel);
+  box-shadow: var(--ih-specular);
+  animation: ih-card-rise 220ms var(--ih-ease) both;
+}
+
+.neo-turn-changes header {
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--ih-hover) 90%, transparent);
+}
+
+.neo-team-edit-summary {
+  padding: 8px 12px;
+}
+
+.neo-turn-file-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--ih-divider);
+  color: var(--ih-accent);
+}
+
+/* Alive Breathing Status Dot & Shimmer (Long-running feedback) */
+.neo-status i {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  background: var(--ih-accent);
+}
+
+.neo-status i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--ih-accent);
+  animation: ih-alive-ring 2.1s var(--ih-ease) infinite;
+}
+
+/* Independent Compact Floating Goal Strip (Hovering cleanly above composer!) */
+.neo-goal-dock {
+  border-radius: 12px;
+  background: var(--ih-glass-panel);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow: inset 0 0 0 1px var(--ih-divider-strong), var(--ih-specular), 0 4px 14px rgb(0 0 0 / 12%);
+  animation: ih-card-rise 200ms var(--ih-ease) both;
+}
+
+.neo-goal-overview svg {
+  color: var(--ih-accent);
+}
+
+.neo-goal-details {
+  animation: ih-reveal-down 190ms var(--ih-ease) both;
+}
+
+/* Queued Messages & Retry Progress */
+.neo-queue {
+  border-radius: 12px;
+}
+
+.neo-queue-fold svg {
+  transition: transform 200ms var(--ih-ease);
+}
+
+.neo-retry-progress {
+  animation: ih-card-rise 200ms var(--ih-ease) both;
+}
+
+/* Elevated Warm Glass Composer Island */
+.neo-dock .session-composer .composer-surface {
+  background: var(--ih-glass-panel);
+  backdrop-filter: blur(22px) saturate(1.28);
+  -webkit-backdrop-filter: blur(22px) saturate(1.28);
+  border-color: var(--ih-divider-strong);
+  border-radius: 18px;
+  box-shadow: var(--neo-shadow), var(--ih-specular-strong);
+  transition: border-color var(--ih-dur-micro) ease, box-shadow 220ms var(--ih-ease);
+}
+
+.neo-dock .session-composer .composer-surface:focus-within {
+  border-color: var(--ih-selected-border);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ih-accent) 32%, transparent), var(--neo-shadow), var(--ih-specular-strong);
+}
+
+/* High-Risk Full Access & Pending Verification Visual Distinction */
+.composer-approval-trigger:is([data-full-access], [data-mode='full-access']) {
+  background: color-mix(in srgb, var(--ih-warning) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ih-warning) 34%, transparent);
+  color: var(--ih-warning);
+  padding-inline: 8px;
+}
+
+.composer-approval-trigger[data-full-access-pending] {
+  background: color-mix(in srgb, var(--ih-warning) 11%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--ih-warning) 48%, transparent);
+  color: var(--ih-warning);
+  padding-inline: 8px;
+}
+
+.composer-approval-trigger:is([data-full-access], [data-full-access-pending], [data-mode='full-access']):hover {
+  background: color-mix(in srgb, var(--ih-warning) 20%, transparent);
+}
+
+/* Single Primary Button Smooth Morph (Stop Square <-> Send Circle) */
+.neo-conversation .neo-round.send,
+.neo-conversation .neo-round.neo-primary-stop {
+  transition: border-radius 200ms var(--ih-ease),
+              background-color var(--ih-dur-micro) ease,
+              color var(--ih-dur-micro) ease,
+              transform var(--ih-dur-micro) var(--ih-ease);
+}
+
+/* Decision Cards (Tool Approval & User Question) */
+.neo-question-card,
+.neo-approval-request {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(24px) saturate(1.3);
+  -webkit-backdrop-filter: blur(24px) saturate(1.3);
+  border-color: var(--ih-divider-strong);
+  border-radius: 18px;
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular-strong);
+  animation: ih-card-rise 220ms var(--ih-ease) both;
+}
+
+.neo-approval-request {
+  border-color: color-mix(in srgb, var(--ih-warning) 36%, var(--ih-divider-strong));
+}
+
+.neo-question-card footer,
+.neo-approval-request footer {
+  background: color-mix(in srgb, var(--ih-panel) 84%, transparent);
+}
+
+.neo-question-options button {
+  transition: background-color var(--ih-dur-micro) ease, border-color var(--ih-dur-micro) ease, transform var(--ih-dur-micro) var(--ih-ease);
+}
+
+.neo-question-options kbd {
+  transition: background-color var(--ih-dur-micro) ease, color var(--ih-dur-micro) ease, border-color var(--ih-dur-micro) ease;
+}
+
+/* --------------------------------------------------------------------------
+   6. Popovers, Menus, Quick Open Spotlight & Dialogs
+   -------------------------------------------------------------------------- */
+.neo-tools-menu,
+.neo-composer-add-menu.ih-menu-surface,
+.neo-row-menu.ih-menu-surface,
+.neo-file-menu,
+.composer-approval-menu,
+.neo-model-menu,
+.neo-lsp-popover,
+.neo-context-tip,
+.neo-message-copy,
+.neo-quote-actions,
+.neo-reference-ghost,
+.ih-menu-surface {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(24px) saturate(1.32);
+  -webkit-backdrop-filter: blur(24px) saturate(1.32);
+  border-color: var(--ih-divider-strong);
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular-strong);
+  animation: ih-pop-in 170ms var(--ih-ease) both;
+}
+
+.neo-tools-menu {
+  border-radius: 18px;
+}
+
+.neo-tools-groups button {
+  border-radius: 10px;
+}
+
+/* Ctrl+K Quick Open Spotlight */
+.neo-quick {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(28px) saturate(1.35);
+  -webkit-backdrop-filter: blur(28px) saturate(1.35);
+  border-color: var(--ih-divider-strong);
+  border-radius: 18px;
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular-strong);
+  animation: ih-modal-in 200ms var(--ih-ease) both;
+}
+
+.neo-quick::backdrop,
+.neo-session-diagnostics::backdrop,
+.neo-remove-provider::backdrop,
+.neo-settings-leave::backdrop {
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.settings-dialog,
+.neo-session-diagnostics,
+.neo-remove-provider,
+.neo-settings-leave {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(26px) saturate(1.32);
+  -webkit-backdrop-filter: blur(26px) saturate(1.32);
+  border-color: var(--ih-divider-strong);
+  border-radius: 18px;
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular-strong);
+  animation: ih-modal-in 210ms var(--ih-ease) both;
+}
+
+/* --------------------------------------------------------------------------
+   7. Right Tool Sidebar & All Preview / Reader / Terminal / Browser Surfaces
+   -------------------------------------------------------------------------- */
+.neo-divider::after {
+  transition: background-color var(--ih-dur-micro) ease, width var(--ih-dur-micro) ease;
+}
+
+.neo-rendered-file > .neo-file-navigation,
+.neo-pdf-controls,
+.neo-image-controls,
+.neo-browser-find,
+.neo-terminal-bar {
+  background: color-mix(in srgb, var(--ih-panel) 78%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-color: var(--ih-divider);
+}
+
+.neo-reading-markdown {
+  line-height: 1.78;
+}
+
+.neo-reading-quote {
+  background: var(--ih-glass-overlay);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-color: var(--ih-divider-strong);
+  border-radius: 10px;
+  box-shadow: var(--ih-overlay-shadow), var(--ih-specular);
+  animation: ih-card-rise 180ms var(--ih-ease) both;
+}
+
+/* --------------------------------------------------------------------------
+   8. All 10 Settings Pages, Coding Plan, Usage Statistics, Projects & Search
+   -------------------------------------------------------------------------- */
+.neo-settings-layout nav {
+  background: color-mix(in srgb, var(--ih-sidebar) 65%, transparent);
+  border-inline-end-color: var(--ih-divider);
+}
+
+.neo-settings-layout nav button {
+  border-radius: 10px;
+}
+
+.neo-settings-layout nav button[aria-current='page'] {
+  background: var(--neo-tint);
+  color: var(--ih-accent);
+  box-shadow: var(--ih-specular);
+}
+
+.neo-settings-layout > .neo-preferences,
+.neo-chat-permissions > .neo-preferences {
+  --pref-card: var(--ih-glass-panel);
+  --pref-rule: var(--ih-divider);
+  --pref-control: color-mix(in srgb, var(--ih-text) 5%, transparent);
+  --pref-strong: var(--ih-accent);
+  --pref-ink: var(--ih-primary-ink);
+}
+
+[data-theme='light'] .neo-settings-layout > .neo-preferences {
+  --pref-card: var(--ih-glass-panel);
+  --pref-strong: var(--ih-accent);
+  --pref-ink: var(--ih-primary-ink);
+}
+
+.neo-preferences .neo-pref-card,
+.neo-preferences .neo-permission-grants,
+.neo-preferences .neo-definition-wait,
+.neo-plan-account {
+  background: var(--pref-card);
+  border-color: var(--ih-divider);
+  border-radius: 15px;
+  box-shadow: var(--ih-specular);
+}
+
+.neo-preferences :is(select, input:not([type='checkbox'], [type='radio']), textarea) {
+  border-radius: 10px;
+  transition: border-color var(--ih-dur-micro) ease, box-shadow var(--ih-dur-micro) ease;
+}
+
+.neo-preferences :is(select, input:not([type='checkbox'], [type='radio']), textarea):focus {
+  border-color: var(--ih-accent);
+  box-shadow: 0 0 0 3px var(--neo-tint);
+}
+
+/* Smooth Spring Toggles (Settings, PTC, Windows Tray) */
+.neo-preferences input[type='checkbox'],
+.neo-preferences .neo-setting-row input.neo-background-switch,
+.neo-session-tools .neo-ptc-mode-track {
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.neo-preferences input[type='checkbox']::after,
+.neo-preferences .neo-setting-row input.neo-background-switch::after,
+.neo-session-tools .neo-ptc-mode-track > span {
+  transition: transform 200ms var(--ih-ease), background-color 180ms ease;
+}
+
+.neo-settings-target summary::after {
+  transition: transform 200ms var(--ih-ease);
+}
+
+/* Warm Theme Thumbnails in Appearance Page */
+.neo-theme-thumbnail {
+  --screen-side: #ebe6dc;
+  --screen-line: #cdc5b7;
+  --screen-bubble: #e39a7f;
+  background: #faf8f3;
+}
+
+.neo-theme-thumbnail.dark {
+  --screen-side: #282521;
+  --screen-line: #544e45;
+  --screen-bubble: #de7e5d;
+  background: #171512;
+}
+
+.neo-theme-thumbnail.system {
+  --screen-bubble: #de7e5d;
+  background: linear-gradient(120deg, #faf8f3 50%, #171512 50%);
+}
+
+/* Usage Statistics Warm-Harmonized Palette & Glass Hero */
+.neo-usage-statistics {
+  --series-input: #8bb6f8;
+  --series-output: #caa0f5;
+  --series-hit: #74cfa6;
+  --series-miss: #787268;
+  --usage-card: var(--ih-glass-panel);
+  --usage-line: var(--ih-divider);
+  --usage-select: var(--ih-glass-panel);
+}
+
+[data-theme='light'] .neo-usage-statistics {
+  --series-input: #2f68ba;
+  --series-output: #8154b9;
+  --series-hit: #167f5c;
+  --series-miss: #cec6b8;
+  --usage-card: var(--ih-glass-panel);
+}
+
+.neo-usage-summary {
+  background: var(--ih-glass-panel);
+  border: 1px solid var(--ih-divider-strong);
+  border-radius: 16px;
+  box-shadow: var(--ih-specular);
+}
+
+.neo-usage-overview > summary svg {
+  transition: transform 200ms var(--ih-ease);
+}
+
+.neo-usage-breakdown tbody tr {
+  transition: background-color var(--ih-dur-micro) ease;
+}
+
+/* Project Library & Workspace Start */
+.neo-workspace-start .neo-start-actions button:first-child,
+.project-library button.project-primary,
+.neo-project-editor button.project-primary {
+  background: var(--ih-accent);
+  color: var(--ih-primary-ink);
+  border-color: transparent;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ih-accent) 28%, transparent), var(--ih-specular);
+}
+
+.project-row {
+  transition: background-color var(--ih-dur-micro) ease;
+}
+
+.project-title .project-caret {
+  transition: opacity var(--ih-dur-micro) ease, transform var(--ih-dur-micro) var(--ih-ease);
+}
+
+.neo-search-results .neo-search-hit {
+  transition: background-color var(--ih-dur-micro) ease, border-color var(--ih-dur-micro) ease;
+}
+
+/* --------------------------------------------------------------------------
+   9. Strict Reduced-Motion Compliance
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .neo-workbench,
+  .neo-workbench *,
+  .neo-workbench *::before,
+  .neo-workbench *::after,
+  .neo-quick,
+  .settings-dialog,
+  .neo-session-diagnostics,
+  .neo-remove-provider,
+  .neo-settings-leave,
+  .ih-menu-surface {
+    animation: none !important;
+    transition: none !important;
+  }
+}
