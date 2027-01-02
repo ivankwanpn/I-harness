@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const releaseVersion = '0.2.2-neo-rc.16'
+const releaseVersion = '0.2.2'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -48,12 +48,17 @@ function syntheticCandidate() {
   }
 }
 
-it('uses the candidate desktop version and preserves stable and prerelease parsing', async () => {
+it('uses the stable desktop version and preserves stable and prerelease parsing', async () => {
   const desktop = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   expect(desktop.version).toBe(releaseVersion)
   const notices = await readFile(new URL('../../../THIRD_PARTY_NOTICES', import.meta.url), 'utf8')
   expect(notices).toContain('I-Harness v' + releaseVersion + ' | Windows x64')
   expect(notices).toContain('`pdfjs-dist` ' + desktop.dependencies['pdfjs-dist'])
+  expect(parseReleaseVersion('0.2.2-neo-rc.16')).toEqual({
+    version: '0.2.2-neo-rc.16',
+    core: '0.2.2',
+    quad: '0.2.2.0',
+  })
   for (const suffix of ['', '.local.1', '.local.2', '.local.3']) {
     const version = '0.2.2-neo-rc.2' + suffix
     expect(parseReleaseVersion(version)).toEqual({
@@ -457,7 +462,7 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
   }
 })
 
-it('keeps published release candidate docs on the unrestricted overlay policy and removes baseline references', async () => {
+it('keeps stable release docs on the unrestricted overlay policy and removes baseline references', async () => {
   const files = [
     ['../installer/README.md', 'installer README'],
     ['../../../docs/build.md', 'build docs'],
@@ -487,10 +492,13 @@ it('keeps published release candidate docs on the unrestricted overlay policy an
   }
 
   const current = await readFile(new URL('../../../docs/' + notesPath, import.meta.url), 'utf8')
-  expect(current).toContain('# I-Harness v' + releaseVersion + '（Windows x64 預先發佈版）')
+  expect(current).toContain('# I-Harness v' + releaseVersion + '（Windows x64 正式版）')
   const stable = await readFile(new URL('../../../docs/releases/v0.2.1.md', import.meta.url), 'utf8')
   expect(sha(stable.replace(/\r\n/g, '\n'))).toBe('f8db802901e3a46af2edc85f854148b6050d7b1824c7e192f5aec08f8a7f3eee')
   expect(current).toContain('/releases/tag/v0.2.1')
+  for (const version of [releaseVersion, '0.2.1']) {
+    expect(readme).toContain(`](https://github.com/ivankwanpn/I-harness/releases/tag/v${version})`)
+  }
   const download = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + releaseVersion + '/'
   for (const name of [
     'I-Harness-Setup-' + releaseVersion + '.exe',
@@ -499,6 +507,7 @@ it('keeps published release candidate docs on the unrestricted overlay policy an
     'SHA256SUMS.txt',
   ]) {
     const link = download + name
+    expect(readme).toContain('](' + link + ')')
     expect(current.split('](' + link + ')')).toHaveLength(3)
   }
   const [zh, en] = current.split('## English')

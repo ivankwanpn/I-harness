@@ -1,6 +1,10 @@
 # Windows x64 可攜版
 
-[v0.2.2-neo-rc.16 候選版草稿](releases/v0.2.2-neo-rc.16.md)（僅供本機試用，尚未公開） · [v0.2.1 正式版](releases/v0.2.1.md) · [從乾淨原始碼建置](build.md)。Neo 可攜版直接由原始碼與 `@ih-neo/*` 套件建置，不需要舊 IH Gateway 或 `IH_NEO_RUNTIME`。發佈檔的 `release-manifest.json` 和 `SHA256SUMS.txt` 可用來核對公開版本。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
+[v0.2.2 正式版](releases/v0.2.2.md) · [免安裝 ZIP](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.2/I-Harness-0.2.2-windows-x64-portable.zip) · [從乾淨原始碼建置](build.md)
+
+Windows 執行檔未簽章。請先核對 ZIP 的 [SHA-256 校驗碼](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.2/SHA256SUMS.txt)與[發佈清單](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.2/release-manifest.json)，再完整解壓到新資料夾，執行 `I-Harness.exe`。從 v0.2.1 或 0.2.2 候選版升級時，請先完成執行中的工作並從系統匣結束程式，不要覆蓋原資料夾。
+
+Neo 可攜版直接由原始碼與 `@ih-neo/*` 套件建置，不需要舊 IH Gateway 或 `IH_NEO_RUNTIME`。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
 
 ## 本機開發與歷史驗收
 
