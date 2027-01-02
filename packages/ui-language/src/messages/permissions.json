@@ -414,6 +414,14 @@
   "本回合記錄了 {count} 個檔案的編輯操作": ["本回合记录了 {count} 个文件的编辑操作", "This turn recorded edit operations on {count} {count|file|files}"],
   "依每次已記錄的編輯加總，非檔案最終淨變更": ["按每次已记录的编辑汇总，非文件最终净变更", "Summed from each recorded edit, not the final net change to the files"],
   "本回合記錄的編輯": ["本回合记录的编辑", "Edits recorded in this turn"],
+  "本回合共編輯 {total} 個檔案": ["本轮共编辑 {total} 个文件", "{total} {total|file|files} edited this turn"],
+  "主代理 {direct} 個 · 隊友另編輯 {additional} 個": ["主代理 {direct} 个 · 队友另编辑 {additional} 个", "Lead agent: {direct} · Teammates edited {additional} more"],
+  "主代理的檔案與增刪行數": ["主代理的文件与增删行数", "Lead agent’s files and line changes"],
+  "查看主代理編輯紀錄": ["查看主代理编辑记录", "View lead agent’s edits"],
+  "顯示主代理另外 {count} 個檔案": ["显示主代理另外 {count} 个文件", "Show {count} more {count|file|files} edited by the lead agent"],
+  "收合主代理檔案清單": ["折叠主代理文件列表", "Collapse lead agent’s file list"],
+  "重新整理主代理編輯紀錄": ["刷新主代理编辑记录", "Refresh lead agent’s edits"],
+  "預覽復原主代理的編輯": ["预览撤销主代理的编辑", "Preview undoing the lead agent’s edits"],
   "查看編輯紀錄": ["查看编辑记录", "View recorded edits"],
   "重新整理本回合記錄的編輯": ["刷新本回合记录的编辑", "Refresh edits recorded in this turn"]
 }

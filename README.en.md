@@ -4,7 +4,7 @@
 
 > **Windows x64 · v0.2.1** · [Release notes and downloads](docs/releases/v0.2.1.md#english). The Windows binaries are unsigned. Verify the SHA-256 checksums before installing.
 
-> [v0.2.2-neo-rc.15 draft release notes](docs/releases/v0.2.2-neo-rc.15.md#english) — **Local testing only.** The draft explains how to repeat checks for recent instructions and tool results as a long chat approaches the request size limit. If a tool reports an unknown outcome, check the file or receipt before retrying a write.
+> [v0.2.2-neo-rc.16 draft release notes](docs/releases/v0.2.2-neo-rc.16.md#english) — **Local testing only. This candidate is not public.** Check how Team groups progress and completion reports after you reopen a chat, how to verify a timed-out assignment from existing records, and how to count files edited by the main agent and the team without counting a file twice.
 
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 

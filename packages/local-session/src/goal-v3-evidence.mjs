@@ -2,12 +2,13 @@ import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
+import { isUnconfirmedToolCode } from '@ih-neo/core'
 import { judgeRun, judgeVitestRun } from '@ih-neo/proposal-verifier'
 import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { programReceipts } from './ptc-receipts.mjs'
 import { goalConstraintSource } from './session-goal-v3.mjs'
 import { continuationRequested, holdRequested } from './operator-stop.mjs'
-import { teammateChildSessionId } from './teammates-actor-host.mjs'
+import { assignedTurns } from './teammates-assignments.mjs'
 import { checkEvidence } from './teammate-verification.mjs'
 import {
   commandSucceeded, recoveryArgsDigest, recoveryFileKey, recoveryOperationKey, requiresRecordedApproval, toolNotStarted,
@@ -106,7 +107,7 @@ async function completionReads(history, source, ctx) {
 
 // Only tool requests and their own native results have standing. Inspected
 // program values, replay tools, model prose and summaries are never receipts.
-function operations(history, turn, { assignmentIndex, ...owner } = {}) {
+export function operations(history, turn, { assignmentIndex, ...owner } = {}) {
   const items = []
   if (!turn.start) return items
   const pending = new Map()
@@ -132,7 +133,8 @@ function operations(history, turn, { assignmentIndex, ...owner } = {}) {
     }
     if (fact.type === 'tool/request') {
       for (const [index, call] of fact.calls.entries()) {
-        if (call.name !== 'run_code' && !writes.has(call.name) && !verificationTools.has(call.name) && !checkEvidence(call.name) &&
+        if (call.name !== 'run_code' && call.name !== 'send_message' && call.name !== 'subagent' &&
+            !writes.has(call.name) && !verificationTools.has(call.name) && !checkEvidence(call.name) &&
             !shellTools.has(call.name)) continue
         pending.set(i + ':' + call.id, {
           name: call.name, args: json(call.argumentsJson), ref: { ...owner, anchor, callIndex: index },
@@ -143,7 +145,6 @@ function operations(history, turn, { assignmentIndex, ...owner } = {}) {
       continue
     }
     if (fact.type !== 'tool/result') continue
-    pending.delete(fact.request + ':' + fact.callId)
     const request = history.entryAt(fact.request)?.record.fact
     const callIndex = request?.calls?.findIndex(call => call.id === fact.callId)
     const original = request?.calls?.[callIndex]
@@ -151,14 +152,41 @@ function operations(history, turn, { assignmentIndex, ...owner } = {}) {
     const entries = original.name === 'run_code'
       ? programReceipts(original, fact)
       : [{ call: original, result: fact }]
-    for (const { call, result, index } of entries ?? []) {
+    const key = fact.request + ':' + fact.callId
+    // A malformed timeout cannot silently erase possible effects. Require
+    // the same independent journal verification as an interrupted program.
+    if (!entries && (fact.outcomeUnknown || isUnconfirmedToolCode(fact.errorCode) ||
+        fact.errorCode === 'PTC_RUN_TIMEOUT' || fact.errorCode === 'PTC_RUN_CANCELLED')) {
+      const row = pending.get(key)
+      if (row) items.push(row)
+    }
+    pending.delete(key)
+    let program
+    for (const { call, result, index, effect } of entries ?? []) {
       if (!supported.has(call.name)) continue
       const args = json(call.argumentsJson), value = json(result.content)
       // Never use a reference project or an unknown result for workspace evidence.
       if (call.name === 'read_file' && (args?.sourceId != null || value?.sourceId != null || result.outcomeUnknown)) continue
+      if (index && (call.name === 'wait_agent' || call.name === 'list_agents') && effect !== 'read') continue
+      let abandonedMessage = false, conflictingDispatch = false
+      if (index && (call.name === 'send_message' || call.name === 'subagent')) {
+        // Older PTC timeouts have no explicit outcomeUnknown. A conflicting
+        // effect (e.g. read) can make the generic projection look definitive.
+        // Check the original slot without changing the persisted receipt.
+        program ??= json(fact.content)
+        const step = program.calls[index - 1]
+        if (step.started === false && !step.outcomeUnknown && !isUnconfirmedToolCode(step.errorCode)) continue
+        const abandoned = step.status === 'abandoned' || step.outcome.kind === 'abandoned'
+        conflictingDispatch = abandoned && !result.outcomeUnknown
+        abandonedMessage = result.outcomeUnknown && call.name === 'send_message' && effect === 'execute' &&
+          !!program.runId.trim() && !!step.callId.trim() && step.status === 'abandoned' &&
+          step.outcome.kind === 'abandoned' && step.outcome.dispatched === true && step.dispatched === true &&
+          step.handlerInvoked === true && step.started === true && !step.notStarted
+      }
       items.push({
         name: call.name, args, result, value, at, sequence: i, callIndex, assignmentIndex,
-        ...(index && { outerCallId: fact.callId }),
+        ...(index && { outerCallId: fact.callId }), ...(abandonedMessage && { abandonedMessage }),
+        ...(conflictingDispatch && { conflictingDispatch }),
         ref: { ...owner, anchor, ...(index && { index }) },
       })
     }
@@ -329,50 +357,6 @@ function sources(history, goal, ctx, events) {
   const relevant = items.filter(row => !preempted.has(row) ||
     instructions.some(text => fileKey(text).toLowerCase().includes(fileKey(row.args.path).toLowerCase())))
   return { items: relevant, inputs, objectives, instructions, human: [...human, ...directions] }
-}
-
-// An accepted assignment belongs to the parent birth, member and original
-// input, even if the lead was offline when the child finished. Read only that
-// transcript, never relaunch an actor or use an arbitrary latest answer.
-async function childOperations(source, root, items, signal) {
-  const received = new Map()
-  const assignments = []
-  for (const { name, value, args, result, ref } of items) {
-    if (result.errorCode) continue
-    if (name === 'wait_agent' || name === 'list_agents') {
-      for (const agent of value?.agents ?? []) {
-        if (agent.parentId !== root.sessionId || !agent.lastReceipt?.turnId) continue
-        if (!received.has(agent.id)) received.set(agent.id, new Set())
-        received.get(agent.id).add(agent.lastReceipt.turnId)
-      }
-    } else if ((name === 'subagent' || name === 'send_message') && value?.accepted === true) {
-      const member = name === 'subagent' ? value.member : value.target
-      if (member?.parentId !== root.sessionId || !member.id) continue
-      assignments.push({ memberId: member.id, assignment: ref.anchor, assignmentIndex: ref.index,
-        message: name === 'subagent' ? args?.prompt : args?.message,
-        turnId: name === 'subagent' ? null : value.messageId })
-    }
-  }
-  const snapshots = new Map()
-  const rows = []
-  for (const { memberId, turnId, message, assignment, assignmentIndex } of assignments) {
-    const id = teammateChildSessionId(root, memberId)
-    if (!snapshots.has(id)) {
-      const child = await source.activityGeneration(id, signal)
-      if (!child || !source.isTeammateTranscript(id, child)) return
-      snapshots.set(id, child.history())
-    }
-    const history = snapshots.get(id)
-    const turn = turnId === null ? history.inputs[0] : history.inputs.find(t => t.inputId === turnId)
-    if (turn?.origin?.kind !== 'host' || turn.origin.purpose !== 'teammate' || turn.text !== message ||
-        !turn.start || ['queued', 'started'].includes(turn.status)) return
-    // A later follow-up can finish before the next roster read. Its stable
-    // message id links it independently of the earlier delivery.
-    if (turnId === null && received.has(memberId) && !received.get(memberId).has(turn.inputId) &&
-        !assignments.some(a => a.memberId === memberId && received.get(memberId).has(a.turnId))) return
-    rows.push(...operations(history, turn, { memberId, turnId: turn.inputId, assignment, assignmentIndex }))
-  }
-  return rows
 }
 
 // Text can require evidence, never supply evidence or grant file access.
@@ -1023,9 +1007,9 @@ async function inspect(source, goal, ctx, events) {
   const { inputs, items, objectives, instructions, human } = sources(history, goal, ctx, events)
   if (!inputs.has(ctx.inputId)) return missing('This turn is not linked to the current objective.')
   items.push(...liveReads)
-  const children = await childOperations(source, root, items, ctx.signal)
+  const children = await assignedTurns(source, root, items, ctx.signal)
   if (!children) return missing('Check the original teammate assignment and turn receipt.')
-  items.push(...children)
+  for (const { history, turn, ...owner } of children) items.push(...operations(history, turn, owner))
   const required = requirements(instructions)
   await resolveGuide(source, required.targets, items, instructions, human)
   const explicit = fileDirective(human, instructions, required.targets)

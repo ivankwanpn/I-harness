@@ -7,7 +7,7 @@ import { desktopModels } from './desktop-models.mjs'
 import { settingsTargets } from './settings-targets.mjs'
 import { sideParent } from './side-session.mjs'
 import { referenceTools } from './reference-tools.mjs'
-import { changeRevision, verifiedEditTargets } from './turn-locator.mjs'
+import { turnChangeHints, verifiedEditTargets } from './turn-locator.mjs'
 import { localSessionTitle } from '@ih-neo/session-title'
 import { videoReads } from './video-reads.mjs'
 import { waitForMcpLogin } from './mcp-login.mjs'
@@ -2354,8 +2354,10 @@ async function hostForWorkspace(
         actor.live.startedAt = displayed.startedAt
       if (isGoalV3RoundInput(fact.inputId))
         attachGoalOutcome(displayed, actor.session.input(fact.inputId), actor.entryAt)
-      if (fact.type === 'input/cancelled' && fact.inputId.startsWith('teammate:'))
-        attachRetiredReport(displayed, actor.execution.retiredTeamReports(openTextEventHistory(actor.log)))
+      if (fact.type === 'input/cancelled' && fact.inputId.startsWith('teammate:')) {
+        const snapshot = openTextEventHistory(actor.log)
+        attachRetiredReport(displayed, positionedReports(snapshot, actor.execution.retiredTeamReports(snapshot)))
+      }
       if (fact.type === 'input/admitted' && !['goal', 'host'].includes(fact.origin?.kind))
         displayed.title = localSessionTitle(fact.text || fact.references?.[0]?.name)
       const approvalOrigin = approvalOrigins
@@ -2556,7 +2558,7 @@ async function hostForWorkspace(
         // The live session subscribes only after reconciliation. Publish that
         // exact intervening prefix so the composer sees a continuous timeline.
         const snapshot = openTextEventHistory(log)
-        const reports = await location.retiredTeamReports(log, snapshot, teammateConfig(id).teamId)
+        const reports = positionedReports(snapshot, await location.retiredTeamReports(log, snapshot, teammateConfig(id).teamId))
         for (let r = priorHead + 1; r <= snapshot.headRevision; r++) {
           const { record } = snapshot.entryAt(r)
           if (record.fact.type === 'turn/interrupted' || record.fact.type === 'input/cancelled') {
@@ -3480,6 +3482,28 @@ async function hostForWorkspace(
       }
     })
   }
+  // Ownership comes exclusively from retiredTeamReports. Use the same
+  // snapshot to recover display coordinates, never to infer a new parent.
+  function positionedReports(snapshot, reports) {
+    if (!reports.size) return reports
+    const inputs = new Map(snapshot.inputs.map(i => [i.inputId, i]))
+    const steers = new Map(snapshot.steering?.map(s => [s.steerId, s]))
+    const positioned = new Map(reports)
+    for (const [id, report] of reports) {
+      if (!report.parent) continue
+      const input = inputs.get(id), parent = inputs.get(report.parent)
+      if (!parent?.start || input?.origin?.kind !== 'host' || input.origin.purpose !== 'teammate' ||
+          input.text !== report.text) continue
+      const position = { admitted: input.admitted, parentStart: parent.start }
+      const steer = steers.get(id)
+      if (steer?.inputId === report.parent && steer.start === parent.start && steer.status === 'applied' &&
+          steer.origin?.kind === 'host' && steer.origin.purpose === 'teammate' &&
+          steer.text === input.text && steer.admitted > input.admitted)
+        position.steered = steer.admitted
+      positioned.set(id, { ...report, position })
+    }
+    return positioned
+  }
   // A cancellation retires a wake, not the report. Attach the actual trusted
   // admission so paging and intervening replies cannot change how it renders.
   function attachRetiredReport(row, reports) {
@@ -3490,6 +3514,7 @@ async function hostForWorkspace(
       row.teammateReportText = report.text
       if (report.only) row.teammateReportOnly = true
       if (report.parent) row.teammateReportParent = report.parent
+      if (report.position) row.teammateReportPosition = report.position
     }
     return row
   }
@@ -3503,8 +3528,10 @@ async function hostForWorkspace(
   }
   async function goalSnapshot(id, log) {
     const snapshot = Object.freeze({ ...openTextEventHistory(log), sessionId: id })
-    if (snapshot.inputs.some(i => i.status === 'cancelled' && i.origin?.purpose === 'teammate'))
-      reportsBySnapshot.set(snapshot, await ws.location(id).retiredTeamReports(log, snapshot, teammateConfig(id).teamId))
+    if (snapshot.inputs.some(i => i.status === 'cancelled' && i.origin?.purpose === 'teammate')) {
+      const reports = await ws.location(id).retiredTeamReports(log, snapshot, teammateConfig(id).teamId)
+      reportsBySnapshot.set(snapshot, positionedReports(snapshot, reports))
+    }
     if (snapshot.hasToolApprovals) {
       try {
         const index = approvalHistory()
@@ -3562,10 +3589,12 @@ async function hostForWorkspace(
     if (snapshot) attachRetiredReport(row, reportsBySnapshot.get(snapshot))
     if (snapshot && isGoalV3RoundInput(record.fact.inputId) && record.fact.type.startsWith('turn/'))
       attachGoalOutcome(row, snapshot.inputs.find(i => i.inputId === record.fact.inputId), lookup)
-    const write = changeRevision(record, lookup, hasWorkspaceProgramEdits)
+    const hints = turnChangeHints(record, lookup, hasWorkspaceProgramEdits, programReceipts)
     const approvalOrigin = approvalIndex?.take(record.fact, false, approvalRevision)
     if (approvalOrigin) row.approvalOrigin = approvalOrigin
+    const write = hints?.changeRevision
     if (write) row.changeRevision = write
+    if (hints?.teamReview) row.teamReview = true
     if (record.fact.type === 'tool/result' && birth) {
       const entry = historyEntry
       if (

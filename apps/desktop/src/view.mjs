@@ -436,14 +436,40 @@ export function timelineRows(records, steering = [], historical = false, pending
     if (!retired && !admitted) continue
     const key = fact.type === 'steer/admitted' ? fact.steerId : fact.inputId
     const prior = teammateReports.get(key)
+    const position = retired && teammateReportParent && !teammateReportOnly ? record.teammateReportPosition : undefined
     teammateReports.set(key, {
-      revision: prior?.revision ?? revision,
+      revision: position?.admitted ?? prior?.revision ?? revision,
       text: prior?.text ?? (retired ? teammateReportText : fact.text),
       inline: teammateReportOnly === true || !!prior?.inline,
       parent: teammateReportParent ?? prior?.parent,
       steer: fact.type === 'steer/admitted' ? { inputId: fact.inputId, revision } : prior?.steer,
+      position,
     })
   }
+  function reportActivity(inputId, report, at) {
+    const owner = report.parent || inputId
+    const start = terminalStarts.get(owner) ?? report.position?.parentStart
+    return {
+      id: 'teammate-report:' + report.revision,
+      inputId,
+      // Only completed parents receive host coordinates. Even their end can
+      // be off-page; an admission before the consuming turn stays separate.
+      turn: report.parent && at < start ? undefined : { id: owner, complete: terminalStarts.has(owner) || !!report.position },
+      kind: 'other',
+      label: 'team',
+      title: uiText('收到隊友回報'),
+      detail: teammateReport(report.text),
+      seqs: at === report.revision ? [at] : [at, report.revision],
+    }
+  }
+  // Merge only verified arrivals with the visible journal. In particular an
+  // off-page steer belongs before the first record, not at its cancellation.
+  const arrivals = []
+  for (const [inputId, report] of teammateReports) {
+    if (report.position) arrivals.push(reportActivity(inputId, report, report.position.steered ?? report.revision))
+  }
+  arrivals.sort((a, b) => a.seqs[0] - b.seqs[0])
+  let nextArrival = 0
   const statuses = new Map(steering.map((s) => [s.steerId, s.status]))
   if (!historical) for (const item of pending) {
     const input = inputs.get(item.inputId)
@@ -470,6 +496,7 @@ export function timelineRows(records, steering = [], historical = false, pending
     repeat,
     outputRef,
     changeRevision,
+    teamReview,
     approvalOrigin,
     change: fileChange,
     program,
@@ -478,6 +505,8 @@ export function timelineRows(records, steering = [], historical = false, pending
     toolName,
     commandReceipt,
   } of records) {
+    while (nextArrival < arrivals.length && arrivals[nextArrival].seqs[0] <= revision)
+      rows.push(arrivals[nextArrival++])
     const turn = { id: f.inputId, complete: terminalStarts.has(f.inputId) }
     const goal = goalOrigin(f, origin)
     const message = (role, text, at = revision) => ({
@@ -513,34 +542,21 @@ export function timelineRows(records, steering = [], historical = false, pending
     const report = f.type === 'input/cancelled' ? teammateReports.get(f.inputId)
       : controlId && isTeammateNotice(f) ? teammateReports.get(controlId) : undefined
     if (report) {
-      // Keep the notice identity, but place an adopted steer where it reached
-      // its consumer. A notice predating that turn cannot anchor its work.
+      if (report.position) continue // Already scheduled by the verified arrival.
+      // Without host coordinates, keep the first visible identity and use
+      // only a visible steer addressed to the confirmed consumer.
       const parent = !report.inline && report.parent
       const position = parent && report.steer?.inputId === parent ? report.steer.revision : report.revision
       if (position !== revision) continue
       const inputId = controlId ?? f.inputId
-      const owner = parent || inputId
-      const identity = {
-        id: 'teammate-report:' + report.revision,
-        inputId,
-        turn: parent && revision < terminalStarts.get(parent)
-          ? undefined : { id: owner, complete: terminalStarts.has(owner) },
-      }
       if (report.inline) {
         rows.push({
           ...message('assistant', '**' + uiText('子代理回報') + '**\n\n' + teammateReport(report.text)),
-          ...identity,
+          id: 'teammate-report:' + report.revision,
+          inputId,
+          turn: { id: inputId, complete: terminalStarts.has(inputId) },
         })
-        continue
-      }
-      rows.push({
-        ...identity,
-        kind: 'other',
-        label: 'team',
-        title: uiText('收到隊友回報'),
-        detail: teammateReport(report.text),
-        seqs: revision === report.revision ? [revision] : [revision, report.revision],
-      })
+      } else rows.push(reportActivity(inputId, report, position))
       continue
     }
     if (f.type === 'input/admitted' && promptAt.has(f.inputId)) continue
@@ -842,7 +858,11 @@ export function timelineRows(records, steering = [], historical = false, pending
       })
       steps.set(f.inputId, revision)
     }
-    const edits = changeRevision && { changes: { start: f.start, inputId: f.inputId, changeRevision } }
+    const edits = changeRevision
+      ? { changes: { start: f.start, inputId: f.inputId, changeRevision } }
+      : teamReview && f.type === 'turn/end' && f.answer?.trim()
+        ? { changes: { start: f.start, inputId: f.inputId } }
+        : undefined
     const missingReply = missingGoalReply(f, goalReplyMissing)
     if (f.type === 'turn/end' && !missingReply && (f.answer || edits))
       rows.push({

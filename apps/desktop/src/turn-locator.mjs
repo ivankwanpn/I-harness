@@ -63,13 +63,14 @@ export function verifiedEditTargets(call, fact, programReceipts, visibleCalls) {
   if (targets.length) return targets
 }
 
-function wrote(record, lookup, programEdits) {
-  const f = record?.fact
-  if (f?.type !== 'tool/result') return false
-  const request = lookup(f.request)?.record.fact
-  if (request?.type !== 'tool/request' || request.inputId !== f.inputId || request.start !== f.start)
-    return false
-  const call = request.calls.find((c) => c.id === f.callId)
+function resultCall(f, lookup) {
+  const request = lookup(f.request)?.record
+  if (request?.revision !== f.request || request?.fact.type !== 'tool/request' ||
+      request.fact.inputId !== f.inputId || request.fact.start !== f.start) return
+  return request.fact.calls.find((c) => c.id === f.callId)
+}
+
+function wrote(call, f, programEdits) {
   if (call?.name === 'run_code') return programEdits?.(call, f) === true
   if (f.errorCode || !writes.has(call?.name)) return false
   if (call.name !== 'apply_symbol_rename') return true
@@ -80,20 +81,50 @@ function wrote(record, lookup, programEdits) {
   }
 }
 
-export function changeRevision(record, lookup, programEdits) {
+function acceptedAssignment(call, result) {
+  if ((call.name !== 'subagent' && call.name !== 'send_message') ||
+      result.errorCode || result.notStarted || result.outcomeUnknown) return false
+  try {
+    return JSON.parse(result.content)?.accepted === true
+  } catch {
+    return false
+  }
+}
+
+function mayHaveAssignment(call, result, programReceipts) {
+  if (call.name !== 'run_code') return acceptedAssignment(call, result)
+  // Only broker receipts, never guest output. The workspace can also reconcile
+  // a dispatched message whose reply was lost, using the original child turn.
+  return programReceipts?.(call, result)?.some(({ call, result, effect }) =>
+    acceptedAssignment(call, result) || (call.name === 'send_message' && effect === 'execute' &&
+      result.outcomeUnknown && !result.notStarted && result.content === 'abandoned'))
+}
+
+// Search the original history once, including results before the visible page.
+// An assignment can prompt a summary read, never a live chip or a write revision.
+export function turnChangeHints(record, lookup, programEdits, programReceipts) {
   if (!lookup) return
   const { fact, revision } = record
-  if (wrote(record, lookup, programEdits)) return revision
-  if (!terminal.has(fact.type) || !Number.isSafeInteger(fact.start) || fact.start < 1) return
-  for (let i = revision - 1; i > fact.start; i--) {
-    const candidate = lookup(i)?.record
-    if (
-      candidate?.fact.start === fact.start &&
-      candidate.fact.inputId === fact.inputId &&
-      wrote(candidate, lookup, programEdits)
-    )
-      return i
+  if (fact.type === 'tool/result') {
+    if (wrote(resultCall(fact, lookup), fact, programEdits)) return { changeRevision: revision }
+    return
   }
+  if (!terminal.has(fact.type) || !Number.isSafeInteger(fact.start) || fact.start < 1) return
+  const answered = fact.type === 'turn/end' && fact.answer?.trim()
+  let teamReview = false
+  for (let i = revision - 1; i > fact.start; i--) {
+    const result = lookup(i)?.record?.fact
+    if (result?.type !== 'tool/result' || result.start !== fact.start || result.inputId !== fact.inputId) continue
+    const call = resultCall(result, lookup)
+    if (!call) continue
+    if (wrote(call, result, programEdits)) return { changeRevision: i }
+    if (answered && !teamReview && mayHaveAssignment(call, result, programReceipts)) teamReview = true
+  }
+  if (teamReview) return { teamReview: true }
+}
+
+export function changeRevision(record, lookup, programEdits) {
+  return turnChangeHints(record, lookup, programEdits)?.changeRevision
 }
 
 export function turnTab({ birth, start, inputId }) {

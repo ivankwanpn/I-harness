@@ -257,6 +257,120 @@ it('uses two original child turns after the lead closes, including one delivered
   }))
 }, 30000)
 
+it('recovers a real timed-out PTC send after a cold open, without retrying or rewriting the abandoned receipt', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'neo-goal-lost-reply-'))
+  onTestFinished(() => rm(base, { recursive: true, force: true }))
+  const dir = path.join(base, 'work'), home = path.join(base, 'home')
+  await mkdir(dir)
+  await writeFile(path.join(dir, 'report.txt'), 'Reviewed')
+  const objective = 'Read report.txt'
+  const sent = [], reads = []
+  let birth, memberId, ref, original
+  const lead = async (workspace, inputId, tools, plan) => {
+    const loc = workspace.location(SESSION, { workspaceEdits: true })
+    const control = { sessionId: SESSION, birth, activation: () => 'disarmed',
+      canArm: () => true, arm: async () => true, wake: async () => {} }
+    const model = { binding, async generate(_request, emit) { return plan.shift() ?? end(emit) } }
+    return withResource(await loc.writer(true), async log => {
+      await withResource(await loc.execute(log, model, {
+        goalV3Coordinator: control, operatorTools: () => tools, requestApproval: async () => 'allow',
+      }), async actor => {
+        if (inputId === 'finish') {
+          // Only after checking the child receipt, acknowledge the held claim
+          // as interrupted on the cold writer. This does not confirm the send.
+          expect(actor.session.unconfirmedTurn).toBe('assign')
+          const interrupted = await actor.session.acknowledgeInterruption('assign', original.start, { deferQueue: true })
+          expect(interrupted).toMatchObject({ inputId: 'assign', start: original.start, status: 'interrupted' })
+        }
+        await actor.session.submit(inputId, objective, { origin: { kind: 'human' }, approval: 'ask-all', allowLiveTools: true })
+        if (inputId === 'assign') {
+          await expect(actor.session.settled(inputId)).rejects.toMatchObject({ code: 'TURN_OUTCOME_UNKNOWN', inputId })
+          expect(actor.session.unconfirmedTurn).toBe(inputId)
+          return
+        }
+        expect((await actor.session.settled(inputId)).status).toBe('completed')
+      })
+      return openTextEventHistory(log)
+    })
+  }
+  const results = history => history.page().events.filter(({ fact }) => fact.type === 'tool/result').map(e => e.fact)
+  const ptc = { mode: 'registry', execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 }
+  await withResource(await localWorkspace(dir, { home, ptc }), async ws => {
+    const loc = ws.location(SESSION, { workspaceEdits: true })
+    birth = await withResource(await loc.writer(false), log => log.records()[0].digest)
+    const release = Promise.withResolvers()
+    const service = await createTeammatesService({
+      workspace: ws, root: { sessionId: SESSION, birth }, config: CONFIG, ledgerRoot: path.join(base, 'ledger'),
+      approveTool: async () => 'allow',
+      rootSink: {
+        async deliverMessage(effect) { return { inputId: effect.messageId } },
+        async startTurn(effect) { return { turnId: effect.wakeId } },
+      },
+      modelFactory: () => ({ binding, async generate(request, emit) {
+        if (request.inputId.startsWith('teammate-message-') && !reads.includes(request.inputId)) {
+          reads.push(request.inputId)
+          return request.tools?.some(t => t.name === 'run_code')
+            ? call('run_code', { code: 'return await tools.read_file({path:"report.txt"})' })
+            : call('read_file', { path: 'report.txt' })
+        }
+        return end(emit)
+      } }),
+    })
+    try {
+      const { member } = await service.spawn({ role: 'reviewer', name: 'reader', description: 'Review',
+        prompt: 'Stand by.', operationId: 'spawn-reader' })
+      memberId = member.id
+      const wait = () => service.waitAgent({ targets: ['reader'], timeoutMs: 8000 })
+      expect((await wait()).agents[0].lastReceipt.status).toBe('completed')
+      // Let the actual tool dispatch and derive the id. Only hold its response
+      // to the broker past the PTC deadline; never inject a success into replay.
+      const tools = createTeammatesTools(service).map(tool => tool.definition.name !== 'send_message' ? tool : {
+        ...tool, async execute(args, ctx) {
+          const result = await tool.execute(args, ctx)
+          sent.push(JSON.parse(result.content).messageId)
+          await release.promise
+          return result
+        },
+      })
+      const first = await lead(ws, 'assign', tools, [
+        call('run_code', { code: 'return await tools.create_goal({objective:"Read report.txt"})' }),
+        call('run_code', { timeoutMs: 2000, code: 'await tools.list_agents({});' +
+          'return await tools.send_message({target:"reader",message:"Read report.txt"})' }),
+      ])
+      release.resolve()
+      expect(sent).toHaveLength(1)
+      original = results(first).at(-1)
+      expect(first.inputs).toMatchObject([{ inputId: 'assign', status: 'started', start: original.start, approval: 'ask-all' }])
+      expect(original).toMatchObject({ inputId: 'assign', errorCode: expect.stringMatching(/_OUTCOME_UNKNOWN$/) })
+      const program = JSON.parse(original.content)
+      expect(program).toMatchObject({ status: 'cancelled', reason: 'timeout' })
+      expect(program.calls[1]).toMatchObject({ tool: 'send_message', status: 'abandoned', started: true, outcomeUnknown: true })
+      expect(program.calls[1]).toMatchObject({ dispatched: true, handlerInvoked: true, outcome: { kind: 'abandoned' } })
+      expect((await wait()).agents[0].lastReceipt).toMatchObject({ status: 'completed', turnId: sent[0] })
+      const active = await (await ws.goalV3(SESSION, birth)).read()
+      expect(active.status).toBe('active')
+      ref = active.ref
+    } finally {
+      release.resolve()
+      await service.close()
+    }
+  })
+  await withResource(await localWorkspace(dir, { home }), async cold => {
+    const after = await lead(cold, 'finish', [], [call('update_goal', { goal_id: ref.id, revision: ref.revision, action: 'complete' })])
+    const facts = results(after)
+    expect(facts.map(fact => fact.callId)).toEqual(['run_code', 'run_code', 'update_goal'])
+    expect(facts[1]).toEqual(original)
+    expect(facts.at(-1).errorCode, facts.at(-1).content).toBeUndefined()
+    const goal = await (await cold.goalV3(SESSION, birth)).read()
+    expect(goal.status).toBe('complete')
+    expect(goal.completion.evidence.map(e => JSON.parse(e))).toMatchObject([
+      { kind: 'file', memberId, turnId: sent[0], assignment: expect.any(String) },
+    ])
+    expect(reads).toEqual(sent)
+    expect(sent).toHaveLength(1)
+  })
+}, 30000)
+
 it('requires the outer program to commit before using its write as completion evidence', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'neo-goal-ptc-'))
   onTestFinished(() => rm(base, { recursive: true, force: true }))

@@ -712,7 +712,7 @@ it.each([false, true])('requires a successful nested observation and its complet
 
 // Use real committed steering and model coordinates. The input is queued once;
 // delivering it during the lead's flight must not cause a second model turn.
-function carriedReports({ count = 1, textOverride, seen = true, fromHuman = false, otherBinding = false } = {}) {
+function carriedReports({ count = 1, textOverride, seen = true, fromHuman = false, otherBinding = false, progress = false } = {}) {
   const inputId = 'long-task', start = 2
   const binding = { version: 1, profile: 'p', model: 'main', fingerprint: 'd'.repeat(64) }
   const facts = [
@@ -731,20 +731,46 @@ function carriedReports({ count = 1, textOverride, seen = true, fromHuman = fals
   const rows = [presented(step, 'tools')], ids = []
   for (let i = 0; i < count; i++) {
     const after = next('observe-' + i, i === 0 ? 'wait_agent' : 'read_file', JSON.stringify(i === 0 ? wait : {}))
-    const key = 'teammate:' + id(i === 0 ? 'shown' : 'shown-' + i)
+    const key = progress ? 'teammate:teammate-report-' + i.toString(16).padStart(32, '0')
+      : 'teammate:' + id(i === 0 ? 'shown' : 'shown-' + i)
+    const body = progress ? JSON.stringify({ kind: 'progress', name: 'worker', message: 'Reviewing' }) : text
     ids.push(key)
-    facts.push({ ...notice, inputId: key, binding: otherBinding ? { ...binding, fingerprint: 'a'.repeat(64) } : binding })
+    facts.push({ ...notice, inputId: key, text: body, binding: otherBinding ? { ...binding, fingerprint: 'a'.repeat(64) } : binding })
     if (seen) {
-      facts.push({ type: 'steer/admitted', inputId, start, steerId: key, text: textOverride ?? text,
+      facts.push({ type: 'steer/admitted', inputId, start, steerId: key, text: textOverride ?? body,
         origin: fromHuman ? { kind: 'human' } : notice.origin })
       facts.push({ type: 'steer/applied', inputId, start, after, steerIds: [key] })
     }
     rows.push(presented(facts.length, i === count - 1 ? 'end' : 'tools'))
   }
-  // This wait result has identical text, but was not an applied host steer.
+  // The wait result was not itself an applied host steer.
   facts.push({ ...notice, binding }, { type: 'turn/end', inputId, start, answer: 'Done.' })
   return { log: journal(facts)(), inputId, ids, rows, facts }
 }
+
+it.each([
+  ['confirmed', {}, true],
+  ['different text', { textOverride: 'Reviewing' }, false],
+  ['different route', { otherBinding: true }, false],
+  ['unknown route', { unbound: true }, false],
+  ['human steering', { fromHuman: true }, false],
+  ['no steering', { seen: false }, false],
+  ['missing cut', { missingCut: true }, false],
+  ['retried request', { retry: true }, false],
+])('only attributes retired progress to a proven post-cut consumer: %s', async (_, options, adopted) => {
+  const { facts, rows, inputId, ids: [key] } = carriedReports({ ...options, progress: true })
+  if (options.unbound) for (const fact of facts) delete fact.binding
+  if (options.retry) rows[1].inputMeter.attempts = 2
+  if (options.missingCut) rows.shift()
+  const history = openTextEventHistory(journal([...facts, { type: 'input/cancelled', inputId: key }])())
+  const original = history.inputs.find(i => i.inputId === key)
+  const live = createTeamPresentationIndex()
+  for (const reading of rows) live.observe({ type: 'model/presentation', reading })
+  const expected = { text: original.text, ...(adopted && { parent: inputId }) }
+  expect(retiredTeamReports(history, root, teamId).resolve(live).get(key)).toEqual(expected)
+  const cold = await retiredTeamReports(history, root, teamId).read({ read: async () => rows })
+  expect(cold.get(key)).toEqual(expected)
+})
 
 async function deliveryPaths({ log, facts, rows }) {
   const history = openTextEventHistory(log)

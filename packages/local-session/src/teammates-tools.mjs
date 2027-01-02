@@ -22,13 +22,22 @@ function exactly(value, required, optional = []) {
   )
 }
 
-function callId(tool, ctx) {
+function stableCallId(tool, ctx) {
   const coordinates = [ctx?.sessionId, ctx?.inputId, ctx?.start, ctx?.request, ctx?.callId]
-  const digest =
-    coordinates.every((item) => typeof item === 'string' || Number.isSafeInteger(item)) && coordinates.every((item) => item !== undefined)
-      ? createHash('sha256').update(JSON.stringify(['ih-neo/teammates-tool-call/v1', tool, ...coordinates])).digest('hex').slice(0, 32)
-      : randomUUID().replaceAll('-', '')
+  if (!coordinates.every(item => typeof item === 'string' || Number.isSafeInteger(item))) return
+  const digest = createHash('sha256').update(JSON.stringify(['ih-neo/teammates-tool-call/v1', tool, ...coordinates])).digest('hex').slice(0, 32)
   return `teammate-${tool.replaceAll('_', '-')}-${digest}`
+}
+
+function callId(tool, ctx) {
+  return stableCallId(tool, ctx) ?? `teammate-${tool.replaceAll('_', '-')}-${randomUUID().replaceAll('-', '')}`
+}
+
+// Only live callers can mint a new id. Replay needs all five journal coordinates.
+export function recordedMessageId(ctx) {
+  if (!isNonEmpty(ctx?.sessionId) || !isNonEmpty(ctx.inputId) || !isNonEmpty(ctx.callId) ||
+      !Number.isSafeInteger(ctx.start) || ctx.start < 1 || !Number.isSafeInteger(ctx.request) || ctx.request <= ctx.start) return
+  return stableCallId('message', ctx)
 }
 
 function contextError(service, ctx) {

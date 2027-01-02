@@ -328,13 +328,36 @@ export function RecentDirectoryEdits({ view, inline = false }) {
   return <DirectoryEditSummary turn={turn} />
 }
 
+// The workspace alone verifies the deduplicated total. Neither the assignment
+// hint nor the number of reviewable rows can establish teammate activity.
+function teamCounts(data) {
+  if (!isRecordedEdits(data) || !data.teamEdits || data.hasUnconfirmedWrites || data.partial) return
+  const { total, direct, additional } = data.teamEdits
+  const rows = data.statistics?.files
+  if (![total, direct, additional, rows].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      !total || total !== direct + additional || direct > rows || (!direct && rows)) return
+  return data.teamEdits
+}
+
+function TeamEditSummary({ team }) {
+  return (
+    <div className="neo-team-edit-summary">
+      <strong>{uiText('本回合共編輯 {total} 個檔案', { total: format(team.total) })}</strong>
+      <span>{uiText('主代理 {direct} 個 · 隊友另編輯 {additional} 個', {
+        direct: format(team.direct), additional: format(team.additional),
+      })}</span>
+    </div>
+  )
+}
+
 function DirectoryEditSummary({ turn }) {
   const { ctx, anchor, data, live } = useSummary(turn)
   if (!isRecordedEdits(data) || !data.statistics?.files) return null
   const restored = data.files.filter((f) => f.restore === 'restored').length
-  const label = live ? uiText('本回合編輯') : restored === data.files.length && !data.hasUnconfirmedWrites
+  const status = live ? uiText('本回合編輯') : restored === data.files.length && !data.hasUnconfirmedWrites
     ? uiText('已復原 · 歷史差異')
     : restored ? uiText('最近編輯 · 部分已復原') : uiText('最近編輯')
+  const label = teamCounts(data) ? uiText('主代理') + ' · ' + status : status
   return (
     <section className="neo-recent-edits" aria-label={label}>
       <button type="button" onClick={() => ctx.open(anchor)} title={recordedEditsHint()}>
@@ -382,37 +405,40 @@ export function TurnChangeCard({ turn }) {
       {notice}
     </button>
   )
-  if (!data.statistics?.files) return note
+  const team = teamCounts(data)
+  if (!data.statistics?.files) return team ? (
+    <section className="neo-turn-changes" aria-label={uiText('本回合記錄的編輯')}>
+      <TeamEditSummary team={team} />
+    </section>
+  ) : note
   const files = data.files
   const recorded = isRecordedEdits(data)
   const hint = recorded ? recordedEditsHint() : undefined
+  const title = team ? uiText('主代理的檔案與增刪行數') : recorded
+    ? uiText('本回合記錄了 {count} 個檔案的編輯操作', { count: format(data.statistics.files) })
+    : uiText('已編輯 {count} 個檔案', { count: format(data.statistics.files) })
   return (
     <section
       className="neo-turn-changes"
       aria-label={recorded ? uiText('本回合記錄的編輯') : uiText('本回合編輯')}
     >
+      {team && <TeamEditSummary team={team} />}
       <header>
         <span className="neo-turn-file-icon">
           <FileDiff size={20} />
         </span>
         <div>
-          <strong>
-            {recorded
-              ? uiText('本回合記錄了 {count} 個檔案的編輯操作', {
-                  count: format(data.statistics.files),
-                })
-              : uiText('已編輯 {count} 個檔案', { count: format(data.statistics.files) })}
-          </strong>
+          <strong>{title}</strong>
           <Counts value={data.statistics} hint={hint} />
-          {recorded && <small className="neo-turn-stat-note" title={hint}>累計編輯行數</small>}
+          {recorded && <small className="neo-turn-stat-note" title={hint}>{uiText('累計編輯行數')}</small>}
         </div>
-        {canRewind && (
+        {canRewind && !team && (
           <button type="button" title="預覽復原本回合編輯" onClick={() => ctx.rewind(data)}>
             復原 <Undo2 size={14} />
           </button>
         )}
         <button type="button" className="neo-change-detail" onClick={() => ctx.open(anchor)}>
-          {recorded ? uiText('查看編輯紀錄') : uiText('查看變更')}
+          {team ? uiText('查看主代理編輯紀錄') : recorded ? uiText('查看編輯紀錄') : uiText('查看變更')}
         </button>
       </header>
       <div className="neo-turn-files">
@@ -427,7 +453,10 @@ export function TurnChangeCard({ turn }) {
       </div>
       {files.length > 3 && (
         <button type="button" aria-expanded={expanded} className="neo-change-more" onClick={toggle}>
-          {expanded ? '收合清單' : uiText('顯示另外 {count} 個檔案', { count: format(files.length - 3) })}
+          {expanded
+            ? team ? uiText('收合主代理檔案清單') : uiText('收合清單')
+            : team ? uiText('顯示主代理另外 {count} 個檔案', { count: format(files.length - 3) })
+              : uiText('顯示另外 {count} 個檔案', { count: format(files.length - 3) })}
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
       )}
@@ -493,19 +522,23 @@ function TurnReview({ turn, focus }) {
     }
   }, [bridge, method, request])
   const file = detail?.request === request ? detail : null
+  const team = teamCounts(data)
+  if (team?.direct === 0) return <TeamEditSummary team={team} />
   const recorded = isRecordedEdits(data)
   const hint = recorded ? recordedEditsHint() : undefined
   const hasFiles = data?.statistics?.files > 0
   const notice = hasFiles && reviewNotice(data)
-  const refresh = recorded ? uiText('重新整理本回合記錄的編輯') : uiText('重新整理本回合變更')
+  const title = team ? uiText('主代理的檔案與增刪行數') : uiText('本回合記錄的編輯')
+  const refresh = team ? uiText('重新整理主代理編輯紀錄')
+    : recorded ? uiText('重新整理本回合記錄的編輯') : uiText('重新整理本回合變更')
   return (
     <section
       className="neo-reviewed-file neo-turn-review"
-      aria-label={recorded ? uiText('本回合記錄的編輯') : uiText('本回合變更')}
+      aria-label={recorded ? title : uiText('本回合變更')}
     >
       <header>
         <span>
-          {live ? '進行中' : recorded ? uiText('本回合記錄的編輯') : '本回合'}
+          {live ? '進行中' : recorded ? title : '本回合'}
           {hasFiles && ' · ' + uiText('{count} 個檔案', { count: format(data.statistics.files) })}
         </span>
         {hasFiles && <Counts value={data.statistics} hint={hint} />}
@@ -556,7 +589,7 @@ function TurnReview({ turn, focus }) {
                 )}
                 {recorded && !live && entry?.restore === 'preview' && ctx.canRestore && (
                   <button className="neo-restore-file" type="button" onClick={() => ctx.restoreFile(request)}>
-                    <Undo2 size={13} /> 預覽復原
+                    <Undo2 size={13} /> {team ? uiText('預覽復原主代理的編輯') : '預覽復原'}
                   </button>
                 )}
                 {recorded && entry?.restore === 'restored' && <small className="neo-restored">已復原 · 歷史差異</small>}

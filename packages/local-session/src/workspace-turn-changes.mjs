@@ -5,6 +5,7 @@ import { isUnconfirmedToolCode } from '@ih-neo/core'
 import { localFailure } from './resource.mjs'
 import { programFailure, programReceipts } from './ptc-receipts.mjs'
 import { recoveryFileKey } from './tool-recovery.mjs'
+import { teamTurnChanges } from './team-turn-changes.mjs'
 
 // Turn changes for workspace chats. Workspace edits change files in place and
 // leave no Git proposal, so the review is derived from the committed tool
@@ -659,6 +660,7 @@ export async function workspaceTurnEdits(log, { birth, start, inputId }, live, s
   const steps = []
   const unknownFiles = new Set()
   let ended = false
+  let mayHaveAssignments = false
   for (let i = start + 1; i <= history.headRevision; i++) {
     if ((i & 255) === 0) {
       await scheduler.yield()
@@ -677,6 +679,9 @@ export async function workspaceTurnEdits(log, { birth, start, inputId }, live, s
       throw unconfirmed()
     const call = origin.calls.find((c) => c.id === f.callId)
     if (!call) throw unconfirmed()
+    // Skip a second pass over ordinary turns. Programs can contain assignments too.
+    if (call.name === 'run_code' || call.name === 'subagent' || call.name === 'send_message')
+      mayHaveAssignments = true
     if (call.name === 'run_code') {
       for (const step of programWrites(call, f, unknownFiles)) steps.push(step)
     } else if (workspaceWrites.has(call.name)) {
@@ -703,7 +708,7 @@ export async function workspaceTurnEdits(log, { birth, start, inputId }, live, s
       if (unknownFiles.has(recoveryFileKey('edit_workspace_file', step))) step.unconfirmedWrite = true
     }
   }
-  return { steps, version, history, hasUnconfirmedWrites }
+  return { steps, version, history, hasUnconfirmedWrites, mayHaveAssignments }
 }
 
 const recordedVersion = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -739,9 +744,10 @@ export function inversePreview(steps, filename) {
  * @param signal - cancellation signal.
  * @returns the summary, the file detail, or null when the turn changed no files.
  */
-export async function workspaceTurnChanges(log, request, live, signal, restores) {
+export async function workspaceTurnChanges(log, request, live, signal, restores, teamSource) {
   const { path, version: requested } = request
-  const { steps, version, hasUnconfirmedWrites } = await workspaceTurnEdits(log, request, live, signal)
+  const { steps, version, history, hasUnconfirmedWrites, mayHaveAssignments } =
+    await workspaceTurnEdits(log, request, live, signal)
   if (path !== undefined) {
     if (steps.length === 0) throw unconfirmed()
     if (!steps.some((step) => step.path === path) || version !== requested) throw changed()
@@ -753,7 +759,11 @@ export async function workspaceTurnChanges(log, request, live, signal, restores)
       ...(detail.truncated && { truncated: true }),
     }
   }
-  if (steps.length === 0) return null
+  // Counts never contribute steps, detail versions or restore targets.
+  const teamEdits = !live && teamSource && mayHaveAssignments && !hasUnconfirmedWrites
+    ? await teamTurnChanges(teamSource, history, { ...request, sessionId: log.sessionId }, signal)
+    : undefined
+  if (steps.length === 0 && !teamEdits) return null
   const files = new Map()
   for (const step of steps) {
     let file = files.get(step.path)
@@ -772,7 +782,7 @@ export async function workspaceTurnChanges(log, request, live, signal, restores)
     file.deletions += info.deletions
   }
   const rows = [...files.values()]
-  const restored = !live && restores ? await restores.completed({ ...request, version }) : new Set()
+  const restored = rows.length && !live && restores ? await restores.completed({ ...request, version }) : new Set()
   const blocked = new Set(steps.filter((step) => !canRestoreStep(step)).map((step) => step.path))
   let insertions = 0,
     deletions = 0
@@ -786,6 +796,7 @@ export async function workspaceTurnChanges(log, request, live, signal, restores)
     source: 'workspace',
     version,
     ...(hasUnconfirmedWrites && { hasUnconfirmedWrites }),
+    ...(teamEdits && { teamEdits }),
     files: rows,
     statistics: { files: rows.length, insertions, deletions, binary: 0 },
     canRewind: false,

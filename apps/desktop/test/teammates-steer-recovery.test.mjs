@@ -6,8 +6,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { openTextEventHistory } from '@ih-neo/commit-log-journal'
+import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { startLocalModels } from '@ih-neo/test-support'
-import { timelineRows } from '../src/view.mjs'
+import { groupActivities } from '../../../baseline/packages/desktop/src/renderer/session/activity-groups.ts'
+import { workStages } from '../../../baseline/packages/desktop/src/renderer/session/work-stages.ts'
+import { createDesktopHost } from '../src/host.mjs'
+import { earlierPage, initialView, timelineRows } from '../src/view.mjs'
 import { checkUsage } from './fixtures/team-check-report.mjs'
 import { startWorkspaceWorker } from './fixtures/workspace-worker.mjs'
 
@@ -364,6 +369,121 @@ it.each([
     newWakes: newWakes.length, newTurn: assigned.activeTurnId !== active.activeTurnId,
     afterTaskTokens: afterTask.knownTotalTokens }))
 }, 70000)
+
+it('keeps 19 completions and 10 progress reports in one lead stage across a detached cut and cold paging', async () => {
+  const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-team-cut-'))
+  onTestFinished(() => scratch.remove())
+  const workspace = path.join(scratch.path, 'project'), home = path.join(scratch.path, 'home')
+  await mkdir(workspace)
+  const sessionId = 'review', lead = 'primary'
+  const progress = Array.from({ length: 10 }, (_, i) => ({
+    inputId: 'teammate:teammate-report-' + i.toString(16).padStart(32, '0'),
+    text: JSON.stringify({ kind: 'progress', name: 'reviewer', message: 'Update ' + i }),
+  }))
+  const completions = Array.from({ length: 19 }, (_, i) => ({
+    inputId: 'teammate:~tm-c-' + i.toString(16).padStart(24, '0'),
+    text: JSON.stringify({ status: 'completed', answer: 'Result ' + i }),
+  }))
+  const reports = [...progress, ...completions]
+  const before = reports.slice(0, 3), after = reports.slice(3)
+  const ids = reports.map(r => r.inputId), requests = []
+  // Submit at actual model boundaries. The second tool forces a fresh cut;
+  // only the next batch of reports is carried by the detached view.
+  const read = {
+    effect: 'read',
+    definition: { name: 'sample', description: 'Read a sample', inputSchema: {
+      type: 'object', properties: { part: { type: 'integer' } }, additionalProperties: false,
+    } },
+    async execute({ part }) { return { content: part === 2 ? 'x'.repeat(24000) : 'small' } },
+  }
+  let submit
+  const model = {
+    binding: { version: 1, model: 'fixture', profile: null, fingerprint: 'd'.repeat(64) },
+    protocol: 'chat', activeContextReset: 'request-scope',
+    generate() { throw Error('unexpected unprepared dispatch') },
+    async prepare(req) {
+      const bodyBytes = Buffer.byteLength(JSON.stringify(req.messages))
+      return {
+        // Match the adapter's paired capacity fields. An undefined basis
+        // cannot round-trip through the presentation journal.
+        measurement: {
+          coverage: 'complete', bodyBytes, estimatedInputTokens: Math.ceil(bodyBytes / 4),
+          inputCeilingTokens: 3500, ceilingBasis: 'input-limit',
+        },
+        async generate(emit) {
+          const part = requests.push(req)
+          if (part >= 4 || req.inputId !== lead) { emit('Finished'); return { type: 'end' } }
+          const arrivals = part === 1 ? before : part === 3 ? after : []
+          for (const { inputId, text } of arrivals) await submit(inputId, text, { kind: 'host', purpose: 'teammate' })
+          return { type: 'tools', calls: [{ id: 'read-' + part, name: 'sample', argumentsJson: JSON.stringify({ part }) }] }
+        },
+      }
+    },
+  }
+  await withResource(await localWorkspace(workspace, { home, ptc: false }), async ws => {
+    const loc = ws.location(sessionId, { workspaceEdits: true })
+    await withResource(await loc.writer(false), async log => {
+      const notices = []
+      const options = {
+        teamNoticeId: 'desktop-team:' + sessionId, operatorTools: () => [read], maxRequestBytes: 14000,
+        onPresentation: event => notices.push(event),
+      }
+      await withResource(await loc.execute(log, model, options), async actor => {
+        submit = (id, text, origin) => actor.submit(id, text, model, true, undefined, undefined,
+          'ask-changes', undefined, undefined, false, origin)
+        await submit(lead, 'Review.', { kind: 'human' })
+        expect(await actor.session.settled(lead)).toMatchObject({ status: 'completed' })
+        expect(notices.filter(n => n.type === 'model/presentation-unconfirmed')).toEqual([])
+        const readings = notices.filter(n => n.type === 'model/presentation').map(n => n.reading)
+        expect(readings).toMatchObject(['tools', 'tools', 'tools', 'end'].map(outcome => ({
+          inputId: lead, status: 'completed', basis: 'input-limit', inputMeter: { attempts: 1, outcome },
+        })))
+        const retired = await Promise.all(ids.map(id => actor.session.settled(id)))
+        expect(retired.map(r => r.status)).toEqual(Array(29).fill('cancelled'))
+        expect(requests.map(r => r.inputId)).toEqual(Array(4).fill(lead))
+        const cut = requests[2].activeContext
+        expect(requests[1].activeContext).toBeUndefined()
+        expect(cut).toMatchObject({ mode: 'detached', step: requests[2].step })
+        expect(requests[3].activeContext).toEqual(cut)
+        for (const [request, batch] of [[requests[1], before], [requests[3], after]])
+          expect(request.messages.slice(-batch.length).map(m => m.content)).toEqual(batch.map(r => r.text))
+        const history = openTextEventHistory(log)
+        expect(history.inputs.filter(i => i.start).map(i => i.inputId)).toEqual([lead])
+        expect(history.steering.filter(s => s.status === 'applied').map(s => s.steerId)).toEqual(ids)
+        const live = actor.retiredTeamReports(history)
+        for (const report of reports) expect(live.get(report.inputId)).toEqual({ text: report.text, parent: lead })
+      })
+    })
+  })
+
+  // Reopen through the desktop host, not a fixture supplying report parents.
+  const config = { workspace, home, openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }) }
+  await withResource(await createDesktopHost(config, () => {}), async host => {
+    const cold = initialView(await host.request('open', { sessionId }))
+    expect(cold.records).toHaveLength(64)
+    expect(cold.records[0].revision).toBeGreaterThan(1)
+    expect(cold.pending).toEqual([])
+    const full = earlierPage(cold, await host.request('older', { sessionId, before: cold.nextBefore }))
+    expect(full.records[0].revision).toBe(1)
+    const admissions = new Map(full.records.filter(r => r.fact.type === 'input/admitted')
+      .map(r => [r.fact.inputId, r.revision]))
+    const reportIds = ids.map(id => 'teammate-report:' + admissions.get(id))
+    for (const view of [cold, full]) {
+      const items = groupActivities(timelineRows(view.records, view.steering))
+      const collapsed = workStages(items, new Map())
+      expect(collapsed.filter(r => r.kind === 'work-stage')).toMatchObject([{ id: 'work:' + lead }])
+      expect(collapsed.some(r => r.id.startsWith('teammate-report:'))).toBe(false)
+      const expanded = workStages(items, new Map([['work:' + lead, true]]))
+      const rows = expanded.filter(r => r.label === 'team')
+      expect(rows).toHaveLength(29)
+      expect(rows.map(r => r.inputId)).toEqual(ids)
+      expect(rows.map(r => r.id)).toEqual(reportIds)
+      expect(rows.every(r => r.turn?.id === lead)).toBe(true)
+    }
+    expect(full.records.filter(r => r.fact.type === 'turn/start')).toHaveLength(1)
+    expect(requests).toHaveLength(4)
+  })
+}, 60000)
 
 // Identical summaries must not couple two different child turns. Finish
 // the unrelated child first so its ordinary notification races the stop.

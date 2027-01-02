@@ -119,6 +119,47 @@ it('folds both confirmed wait results into the lead work, in admission order, li
   }
 })
 
+it('keeps A before B across the steer page boundary, even when B retires first', () => {
+  const a = teammate('a', 'Alpha'), b = teammate('b', 'Beta')
+  const lead = { inputId: 'lead', start: 2 }
+  const steer = ({ inputId: steerId, text, origin }) => ({ ...lead, type: 'steer/admitted', steerId, text, origin })
+  const events = [
+    { type: 'input/admitted', inputId: 'lead', text: 'Review' },
+    { type: 'turn/start', inputId: 'lead' },
+    { type: 'input/admitted', ...a },
+    { type: 'input/admitted', ...b },
+    steer(a),
+    { ...lead, type: 'steer/applied', steerIds: [a.inputId] },
+    { ...lead, type: 'tool/request', text: 'Between', calls: [{ id: 'check', name: 'read_file' }] },
+    { ...lead, type: 'tool/result', request: 7, callId: 'check', outputPreview: '{}' },
+    steer(b),
+    { ...lead, type: 'steer/applied', steerIds: [b.inputId] },
+    { ...lead, type: 'turn/end', answer: 'Done' },
+  ].map((fact, i) => ({ revision: i + 1, fact }))
+  events.push(
+    { ...retire(12, b, 'lead'), teammateReportPosition: { admitted: 4, steered: 9, parentStart: 2 } },
+    { ...retire(13, a, 'lead'), teammateReportPosition: { admitted: 3, steered: 5, parentStart: 2 } },
+  )
+  const tail = initialView({ events: events.slice(6) })
+  const full = earlierPage(tail, { events: events.slice(0, 6) })
+  const receipts = initialView({ events: events.slice(11) })
+  for (const view of [tail, full, receipts]) {
+    const items = groupActivities(timelineRows(view.records))
+    const expanded = workStages(items, new Map([['work:lead', true]]))
+    expect(expanded.map(r => r.id)).toEqual([
+      ...(view === full ? ['message:1'] : []), 'work:lead', 'teammate-report:3',
+      ...(view === receipts ? [] : ['message:7', 'tool:7:check']), 'teammate-report:4',
+      ...(view === receipts ? [] : ['message:11']),
+    ])
+    expect(expanded.filter(r => r.label === 'team')).toMatchObject([
+      { inputId: a.inputId, seqs: [5, 3], detail: 'Alpha' },
+      { inputId: b.inputId, seqs: [9, 4], detail: 'Beta' },
+    ])
+    for (const id of ['teammate-report:3', 'teammate-report:4']) expect(workStageIdOf(items, id)).toBe('work:lead')
+  }
+  expect(tail.records.map(r => r.revision)).toEqual([7, 8, 9, 10, 11, 12, 13])
+})
+
 it('keeps the original notice identity on a page starting at steering, even if the lead is still running', () => {
   const report = teammate('a', 'Report')
   const { inputId: steerId, origin, text } = report

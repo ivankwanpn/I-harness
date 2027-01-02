@@ -90,6 +90,16 @@
   margin:14px 0 5px;
   background:var(--ih-bg);
 }
+.neo-team-edit-summary {
+  display:grid;
+  gap:2px;
+  padding:10px 12px;
+  overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums;
+}
+.neo-team-edit-summary > span {color:var(--ih-muted);}
+.neo-team-edit-summary + header {border-top:1px solid var(--ih-divider);flex-wrap:wrap;}
+.neo-team-edit-summary + header .neo-change-detail {max-width:100%;overflow-wrap:anywhere;}
 .neo-turn-changes header {
   display:flex;
   align-items:center;

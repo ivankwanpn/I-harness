@@ -152,7 +152,7 @@ async function reviewProposal(withProposal, sources, request, live, signal) {
   })
 }
 
-export function turnChanges(withProposal, sources, withLog, restores) {
+export function turnChanges(withProposal, sources, withLog, restores, teamSource) {
   return function review(request, live, signal) {
     const { sessionId, birth, start, inputId, path, version } = request
     if (
@@ -173,7 +173,10 @@ export function turnChanges(withProposal, sources, withLog, restores) {
       const header = log.header()
       if (header.proposal !== undefined) return { kind: 'proposal' }
       if (header.workspaceEdits !== true) return { kind: 'none' }
-      return { kind: 'workspace', data: await workspaceTurnChanges(log, request, live, signal, restores) }
+      return {
+        kind: 'workspace',
+        data: await workspaceTurnChanges(log, request, live, signal, restores, teamSource),
+      }
     }).then((outcome) => {
       if (outcome.kind === 'proposal') return reviewProposal(withProposal, sources, request, live, signal)
       if (outcome.kind === 'workspace') return outcome.data

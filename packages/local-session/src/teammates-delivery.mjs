@@ -134,11 +134,14 @@ function observationSteps(history, turn, root, teamId, wanted, pending) {
         const entry = mail.get(inputId)
         if (!entry?.text || !wanted({ inputId, text: entry.text })) continue
         const { text, revision } = entry
-        // The original queued completion must already exist on this route.
+        // Progress is retired even when unread. Use its original admission
+        // for display attribution only, never as a new wake/delivery rule.
         const queued = history.inputs?.find(q => q.inputId === inputId)
         const lead = history.inputs?.find(t => t.inputId === turn.inputId && t.start === turn.start)
-        const matched = lead && queued && isTeamCompletion(queued) && queued.admitted < revision &&
+        const progress = queued?.status === 'cancelled' && isProgress(queued)
+        const matched = lead && queued && (isTeamCompletion(queued) || progress) && queued.admitted < revision &&
           queued.text === text && queued.binding?.fingerprint === lead.binding?.fingerprint
+        if (progress && (!matched || !lead.binding)) continue
         ids.set(inputId, { text, ...(matched && { steer: { admitted: revision, toolSteps } }) })
       }
       step = i

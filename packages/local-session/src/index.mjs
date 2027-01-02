@@ -3518,7 +3518,9 @@ export async function localWorkspace(directory, options = {}) {
       return plan
     },
     fileRestore,
-    turnChanges: turnChanges(withProposal, sources, withLog, fileRestore),
+    turnChanges: turnChanges(withProposal, sources, withLog, fileRestore, {
+      activityGeneration, isTeammateTranscript,
+    }),
     presets: sessionPresets({ location, extensions, load, sessionScope }),
     workflow: workflows({
       location,
